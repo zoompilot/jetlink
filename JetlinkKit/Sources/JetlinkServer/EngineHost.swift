@@ -118,6 +118,21 @@ public final class EngineHost: @unchecked Sendable {
   var lastSeenAt: TimeInterval = 0
   private var warmFailed = false
   let frameStats = FrameStats()
+  /// When add-on passes may use the GPU (AddonService): between frames.
+  public let addonGate = AddonGate()
+  /// One build or load on the device at a time, the driving model's or an add-on's.
+  let buildSlot = NSLock()
+  private weak var addonService: AddonService?
+  /// The add-on service, when this server runs one: the hello says so, and add-on ENGINE_REQs go to it.
+  var addons: AddonService? {
+    get { lock.withLock { addonService } }
+    set { lock.withLock { addonService = newValue } }
+  }
+
+  /// The driving model's engine is building or loading.
+  var drivingBusy: Bool {
+    lock.withLock { job?.state == .building }
+  }
   let log = ServerLog(category: "server")
 
   private var lastProgress: TimeInterval = 0
@@ -379,7 +394,9 @@ public final class EngineHost: @unchecked Sendable {
   private func run(_ job: Job, request: Request, entry: CacheEntry, modelPath: URL, spec: ModelSpec?) {
     var engine: (any Engine)?
     var fatal: (any Error)?
+    buildSlot.lock()
     do {
+      defer { buildSlot.unlock() }
       // One engine resident at a time: a build needs the memory.
       unload()
       // What the Neural Engine has compiled so far, to tell what this build or load adds.
@@ -416,7 +433,7 @@ public final class EngineHost: @unchecked Sendable {
       let loaded = try Ticker.during(interval: 1, Ticker.paced("warm", "warming up", took: 0, report: progressFn)) {
         try warm(warming, spec: ready)
       }
-      recordNeuralEngineCopies(entry, before: neuralEngineBefore)
+      Self.recordNeuralEngineCopies(entry, before: neuralEngineBefore)
       cache.pruneStale(protect: entry.path)
       engine = nil
       lock.lock()
@@ -488,9 +505,10 @@ public final class EngineHost: @unchecked Sendable {
 
   /// The Neural Engine's compiled copies this build and load added, kept in
   /// the artifact's sidecar so they go with it (NeuralEngineCache): gigabytes
-  /// that nothing else names. A copy CoreML reused adds nothing.
-  private func recordNeuralEngineCopies(_ entry: CacheEntry, before: Set<String>) {
-    let added = NeuralEngineCache.bundles().subtracting(before)
+  /// that nothing else names. A copy CoreML reused adds nothing. An add-on's
+  /// build and load record theirs the same way (AddonModel.prepare).
+  static func recordNeuralEngineCopies(_ entry: CacheEntry, before: Set<String>, in directories: [URL] = NeuralEngineCache.directories) {
+    let added = NeuralEngineCache.bundles(in: directories).subtracting(before)
     guard !added.isEmpty else { return }
     var meta = Artifact.sidecar(entry.path)
     let known = meta[NeuralEngineCache.sidecarKey] as? [String] ?? []

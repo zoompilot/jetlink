@@ -11,6 +11,9 @@
     import JetlinkLinux
     import JetlinkTRT
   #endif
+  #if canImport(JetlinkORT)
+    import JetlinkORT
+  #endif
 
   extension Log.Level: ExpressibleByArgument {}
 
@@ -61,6 +64,8 @@
     var clocks: String?
     @Option(help: "The nvpmodel power mode whose limits --clocks keeps to (MAXN_SUPER).")
     var powerMode: String?
+    @Flag(name: .customLong("no-addons"), help: "Serve no add-ons: leave the comma's add-on interfaces to another program.")
+    var noAddons = false
     @Flag(name: .customLong("no-preload"), help: "Do not load the engine loaded last before a comma asks.")
     var noPreload = false
     @Flag(name: .customLong("no-keepalive"), help: "Do not keep the GPU clocked up between frames (a Mac's onnxruntime).")
@@ -106,6 +111,7 @@
 
       let server: Server
       let controller: ServerController
+      var addonService: AddonService?
       do {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         server = try Server(
@@ -121,7 +127,24 @@
         // it downloads a model the comma asks for and has not got either.
         controller = ServerController(server: server, registry: Registry(layout: server.cache.layout))
         log.info("backend \(backend.name) \(backend.runtimeVersion) on \(backend.deviceTag()), cache \(root.path)")
+        // over USB a comma provisions its add-ons on the main link
+        if usb && !noAddons {
+          var addonBackend: any EngineBackend = backend
+          #if canImport(JetlinkORT)
+            if let ort = backend as? OrtBackend { addonBackend = ort.wholeModel() }
+          #endif
+          addonService = AddonService(host: server.host, backend: addonBackend, cacheRoot: root) { interface in
+            #if os(macOS)
+              USBAddonSource(kind: interface.kind)
+            #else
+              SysfsAddonSource(kind: interface.kind)
+            #endif
+          }
+          // before the server starts, so its first hello says add-ons are served
+          addonService?.attach()
+        }
         try server.start()
+        addonService?.start()
         // The installer waits for this line. It is said whatever the comma is
         // doing: a comma on the bus that nothing on it serves yet gets no
         // line of its own that says the server is up.
@@ -130,13 +153,15 @@
         log.error("cannot serve: \(error)")
         throw ExitCode.failure
       }
+      let stopAddons = addonService
       var hardware: (any PageHardwareSource)?
       #if os(Linux)
         hardware = PageHardware(cache: root, gpu: telemetry)
       #endif
-      let page = statusPort > 0 ? startPage(controller, hardware: hardware, log: log) : nil
+      let page = statusPort > 0 ? startPage(controller, hardware: hardware, addons: addonService, log: log) : nil
       stopOnSignals { signal in
         log.info("stopping on \(signal)")
+        stopAddons?.stop()
         // The comma's server, its engine and gadget first, so a frame in
         // flight is answered or cut before anything else goes, then the
         // status page, which shows the server stopping until the end.
@@ -156,7 +181,9 @@
     /// open page never starts a catalog fetch, a download or a build by
     /// itself. Without its page it stays off: the comma matters more than a
     /// page.
-    private func startPage(_ controller: ServerController, hardware: (any PageHardwareSource)?, log: ServerLog) -> PageServer? {
+    private func startPage(
+      _ controller: ServerController, hardware: (any PageHardwareSource)?, addons: AddonService?, log: ServerLog
+    ) -> PageServer? {
       let auth = webAuth.map { WebAuth(url: URL(fileURLWithPath: $0)) }
       var system: (any PageSystem)?
       #if os(Linux)
@@ -164,7 +191,8 @@
       #endif
       do {
         let page = try PageServer.start(
-          port: statusPort, controller: controller, version: productVersion(), hardware: hardware, auth: auth, system: system)
+          port: statusPort, controller: controller, version: productVersion(), hardware: hardware, auth: auth, system: system,
+          addons: addons)
         let signIn = auth == nil ? "read-only" : auth!.isConfigured ? "with sign-in" : "read-only until \(auth!.url.path) is written"
         log.info("web page on port \(page.port), \(signIn)")
         return page
