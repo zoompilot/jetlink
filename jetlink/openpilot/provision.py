@@ -20,6 +20,11 @@ loaded on the server. The owner stops a run at the onroad transition with
 SIGTERM, so every long wait polls `stop`; the server's build thread carries on
 regardless and modeld picks the engine up over its own link.
 
+A server whose hello lists `addons` is sent the fork's add-on models it has
+neither ready nor failed (Stock.addon_models), after the driving model
+whatever came of it, over the same link and the same upload, and builds them
+there; the hello after says what it has now, so the owner's record does too.
+
 What the owner cannot learn for itself it hears from the run: the server's
 hello, passed on over the loan (lending.Loan.note_server), and whether the
 round left work undone, which is the exit status: 0 when nothing is left,
@@ -29,6 +34,8 @@ from __future__ import annotations
 
 import argparse
 import signal
+import time
+from pathlib import Path
 
 from jetlink import protocol as P
 from jetlink.comma import gadget, lending
@@ -38,6 +45,8 @@ from jetlink.openpilot import link
 # The owner presented the gadget; a box that is asleep answers the bind in
 # about 8 s, one that is off never does and the next run will find it
 WAKE_TIMEOUT = 20.0
+# an add-on model is megabytes, built in seconds to a minute or two
+ADDON_BUILD_TIMEOUT = 600.0
 
 
 class ProvisioningRun:
@@ -48,6 +57,12 @@ class ProvisioningRun:
     self.loan = None
     self.stop = False
     self.fetch_failed = False
+    # what came of each add-on model this run, by interface triple then sha256 (note_addons)
+    self.addon_results: dict[str, dict[str, dict]] = {}
+    # a warp is built for this camera: without one only the add-ons are provisioned
+    self.driving = True
+    # a driving model was picked, as provide_driving found
+    self.picked = True
 
   # -- lifecycle ------------------------------------------------------------
 
@@ -138,22 +153,48 @@ class ProvisioningRun:
     return parts.models.shipped_model_path() is None
 
   def provision(self) -> bool:
-    """Make the Jetson ready for the picked model; a host is attached. The
-    hello settles which pick that is, the comma's or a newer one made on the
-    server. A server without the model downloads it itself; only one that
-    cannot (no internet, or too old) gets the bytes from the comma, fetched
-    here then."""
-    from jetlink.client import EngineMissing
+    """Make the Jetson ready for the picked model, then send it the add-on
+    models it lacks; a host is attached. The add-ons go whatever came of the
+    driving model, none picked, its build failed or no warp to drive it with,
+    as they need none of it. False while either has work left."""
     parts = self.parts
     parts.progress.report('connect', 0.0, 'connecting', code='connecting')
     hello = self.hello()
     self.log.warning("jetlink: server %s trt %s", hello.get('device'), hello.get('trt_version'))
+    driving_error = None
+    try:
+      finished = self.provide_driving(hello) if self.driving else True
+    except Exception as e:
+      if self.stop:
+        raise
+      # said by run(), once the add-ons have had their turn
+      driving_error, finished = e, False
+    if self.stop:
+      self.note_addons('stopped: the car started')
+      return False
+    finished = self.provide_addons(hello) and finished
+    if driving_error is not None:
+      raise driving_error
+    if finished and self.driving:
+      parts.progress.report('ready', 1.0, 'engine ready', code='engine_ready')
+    elif not self.driving or not self.picked:
+      # nothing of the driving model's to show: the add-ons' last progress would stay up
+      parts.progress.clear()
+    return finished
+
+  def provide_driving(self, hello: dict) -> bool:
+    """The picked model, as the hello settles which pick that is, the comma's
+    or a newer one made on the server. A server without the model downloads
+    it itself; only one that cannot (no internet, or too old) gets the bytes
+    from the comma, fetched here then."""
+    from jetlink.client import EngineMissing
+    parts = self.parts
     parts.models.adopt()
     entry = parts.models.selected_model()
+    self.picked = entry is not None
     if entry is None:
-      # no catalog yet; not an error
+      # no catalog yet; not an error. provision() clears the progress after the add-ons
       parts.spec.clear_ready()
-      parts.progress.clear()
       return False
     sha256, nbytes = link.identity(parts, entry)
 
@@ -181,8 +222,87 @@ class ProvisioningRun:
       self.hello()
       spec = ensure(model_path)
 
-    parts.progress.report('ready', 1.0, 'engine ready', code='engine_ready')
     self.log.warning("jetlink: engine ready for %s", spec.sha256[:16])
+    return True
+
+  def provide_addons(self, hello: dict) -> bool:
+    """Send the server the add-on models it lacks, one at a time, then say
+    hello so the owner keeps what it has now. False when one is left for the
+    next run: a link that failed, or a stop."""
+    missing = addons_missing(addon_models(self.parts), hello)
+    if not missing:
+      self.note_addons('JetLink has every add-on model' if isinstance(hello.get('addons'), dict)
+                       else 'JetLink is too old for add-ons')
+      return True
+    done = True
+    for addon in missing:
+      if self.stop:
+        self.note_addons('stopped: the car started')
+        return False
+      done = self.provide_addon(addon) and done
+    self.hello()
+    self.note_addons('sent the add-on models' if done else 'some add-on models are left for the next park')
+    return done
+
+  def note_addons(self, result: str) -> None:
+    """Say what this run made of the add-ons (gadget.ADDON_RUN), for a fork's
+    panel: the run's result and each model it sent, by interface triple then
+    sha256. Only with an add-on on."""
+    if not addon_models(self.parts):
+      return
+    # epoch seconds, for a panel to show
+    record = {'at': time.time(), 'result': result, 'models': self.addon_results}
+    self.log.warning("jetlink: add-ons: %s", result)
+    try:
+      gadget.write_record(gadget.ADDON_RUN, record)
+    except OSError:
+      self.log.exception("jetlink: could not write the add-on record")
+
+  def provide_addon(self, addon) -> bool:
+    """One add-on model: uploaded and built, or failed on the server, which
+    then says so in its hello and is not asked again. False only for what the
+    next run may fix."""
+    from jetlink.addons.wire import interface_triple
+    parts = self.parts
+    triple = interface_triple(addon.function.iface_class)
+
+    def result(state: str, detail: str = '') -> None:
+      self.addon_results.setdefault(triple, {})[addon.sha256] = {'name': addon.name, 'state': state, 'detail': detail}
+
+    path = Path(addon.path)
+    nbytes = path.stat().st_size if path.exists() else 0
+    upload = link.verified_upload(self.log, path, addon.sha256, nbytes)
+    if upload is None:
+      result('failed', "the comma's copy is missing or not the file it names")
+      return True
+
+    def progress(stage: str, frac: float, msg: str) -> None:
+      # the model is its interface and sha256; the name is only for the text
+      text = f"{addon.name}: {stage} {frac:.0%}"
+      args = {'name': addon.name, 'stage': stage, 'interface': triple, 'sha256': addon.sha256}
+      if stage == 'build':
+        # TensorRT says little while it builds: a percentage would sit at one value for minutes
+        text = f"{addon.name}: building on JetLink, several minutes"
+      if stage == 'upload':
+        parts.progress.report(stage, frac, text, code='addon_upload', args=args)
+      else:
+        parts.progress.report(stage, frac, text, code='addon_build', args=args)
+
+    from jetlink.client import AddonFailed, LinkError
+    self.log.warning("jetlink: sending the jetson add-on %s (%d KB, sha %s)", addon.name, nbytes >> 10, addon.sha256[:16])
+    try:
+      self.client.ensure_addon(addon.sha256, nbytes, upload, addon.function.iface_class, name=addon.name, progress=progress,
+                               build_timeout=ADDON_BUILD_TIMEOUT, should_stop=lambda: self.stop, port=addon.function.port)
+    except AddonFailed as e:
+      self.log.warning("jetlink: the jetson cannot run add-on %s: %s", addon.name, e)
+      result('failed', str(e))
+      return True
+    except LinkError as e:
+      self.log.warning("jetlink: add-on %s is left for the next run: %s", addon.name, e)
+      result('left', str(e))
+      return False
+    self.log.warning("jetlink: add-on %s ready on the jetson", addon.name)
+    result('ready')
     return True
 
   def hello(self) -> dict:
@@ -192,7 +312,10 @@ class ProvisioningRun:
     server's pick and whether it downloads for the comma (Models.heard)."""
     models = self.parts.models
     sent = models.hello_pick()
-    hello = models.heard(self.client.hello(timeout=10.0, pick=sent), sent)
+    # the add-ons turned off go: a server that serves them deletes what this leaves out
+    keep = addon_keep(self.parts)
+    extra = {'addons_keep': keep} if keep is not None else {}
+    hello = models.heard(self.client.hello(timeout=10.0, pick=sent, **extra), sent)
     if self.loan is not None:
       self.loan.note_server(hello)
     return hello
@@ -205,7 +328,7 @@ class ProvisioningRun:
     that can download it gets it itself when it is on; the comma fetches it
     now only for a Jetson that cannot (no internet when it was last here, or
     too old to say), so the build can start the moment it is."""
-    if not self.has_work():
+    if not self.driving or not self.driving_work():
       return
     if self.needs_download():
       if server_fetches():
@@ -218,11 +341,23 @@ class ProvisioningRun:
 
   def has_work(self) -> bool:
     """Is there a reason to wake the Jetson? Only things the link can fix count."""
+    return (self.driving and self.driving_work()) or self.addon_work()
+
+  def driving_work(self) -> bool:
+    """The driving model is not known to be ready on the server, or the pick moved."""
     spec = self.parts.spec.load()
     if spec is None or not self.parts.spec.engine_ready_for(spec.sha256):
       return True
     selected = self.parts.models.selected_model()
     return selected is not None and selected.get('oid') != spec.sha256
+
+  def addon_work(self) -> bool:
+    """An add-on model turned on that the server lacks, or one turned off that it still keeps."""
+    models, server = addon_models(self.parts), gadget.read_record(gadget.SERVER)
+    # no hello since boot: whether the server has them is not known until one
+    if models and not server:
+      return True
+    return bool(addons_missing(models, server)) or addons_extra(addon_keep(self.parts), server)
 
   def shutdown_jetson(self, reason: str) -> None:
     """hardwared is shutting the comma down and wants the Jetson off too.
@@ -274,9 +409,12 @@ class ProvisioningRun:
       return True
 
     # without a warp for this camera the engine would never run; the offroad
-    # alert says so, and waking the Jetson to build one would not change it
-    if not self.parts.warps.built():
+    # alert says so, and waking the Jetson to build one would not change it.
+    # The add-ons need no warp: they are still sent
+    self.driving = self.parts.warps.built()
+    if not self.driving and not self.addon_work():
       self.log.warning("jetlink: no warp built for this camera, nothing to provision for")
+      self.note_addons('JetLink has every add-on model')
       return True
 
     # Nothing to build, unless a model was picked on the server since: a
@@ -284,6 +422,7 @@ class ProvisioningRun:
     # a phone's cable, which is there only once the app dials in
     if not self.has_work() and not (gadget.host_attached() and gadget.link_kind(self.parts.settings.mode()) == 'usb'):
       self.log.warning("jetlink: nothing to provision")
+      self.note_addons('JetLink has every add-on model')
       return True
 
     finished = False
@@ -292,6 +431,7 @@ class ProvisioningRun:
         return False
       if not self.wait_for_jetson():
         self.log.warning("jetlink: no jetson within %.0f s, leaving it for the next run", WAKE_TIMEOUT)
+        self.note_addons(f'no JetLink computer answered within {WAKE_TIMEOUT:.0f} s')
         self.close_link()
         self.without_jetson()
         return False
@@ -299,9 +439,87 @@ class ProvisioningRun:
     except Exception:
       self.log.exception("jetlink: provisioning failed")
       self.parts.progress.report('failed', 1.0, 'see the log', code='failed')
+      self.note_addons('the run failed; see the log')
     finally:
       self.close_link()
     return finished
+
+
+def addon_models(parts) -> tuple:
+  """The fork's add-on models turned on now (Stock.addon_models); none on any doubt."""
+  return _hook(parts, 'addon_models') or ()
+
+
+def _hook(parts, name: str) -> tuple | None:
+  """A fork's add-on hook (Stock.addon_models, Stock.gadget_functions); None when it has none or it failed."""
+  hook = getattr(parts.op, name, None)
+  if not callable(hook):
+    return None
+  try:
+    return tuple(hook(parts.settings.params))
+  except Exception:
+    parts.log.exception("jetlink: %s failed, the jetson is sent and told nothing of add-ons", name)
+    return None
+
+
+def addon_keep(parts) -> dict | None:
+  """What a server may keep on each of the fork's add-on interfaces, for the
+  hello (addons_keep): class triple, then the sha256s turned on, an empty
+  list for an interface whose add-ons are all off. A server deletes the rest
+  there. None on any doubt, a hook missing or failing, or no add-on
+  declared: the server then deletes nothing."""
+  from jetlink.addons.wire import interface_triple
+  models, functions = _hook(parts, 'addon_models'), _hook(parts, 'gadget_functions')
+  if models is None or functions is None:
+    return None
+  keep = {interface_triple(f.iface_class): [] for f in functions}
+  for m in models:
+    triple = interface_triple(m.function.iface_class)
+    if triple in keep and m.sha256 not in keep[triple]:
+      keep[triple].append(m.sha256)
+  return keep or None
+
+
+def addons_extra(keep: dict | None, server: dict | None) -> bool:
+  """Does the server serve a model on one of keep's interfaces that is not in it?"""
+  addons = (server or {}).get('addons')
+  if not keep or not isinstance(addons, dict):
+    return False
+  serving = addons.get('serving') if isinstance(addons.get('serving'), dict) else {}
+  return any(set(serving.get(triple) or ()) - set(shas) for triple, shas in keep.items())
+
+
+def _serves(addons: dict, sha256: str, iface_class) -> bool:
+  """Does the server serve sha256 on iface_class's interface? Its hello's
+  `serving` says per interface: a model built for one add-on is not served on
+  another's until it is asked for there."""
+  from jetlink.addons.wire import interface_triple
+  serving = addons.get('serving') if isinstance(addons.get('serving'), dict) else {}
+  return sha256 in (serving.get(interface_triple(iface_class)) or ())
+
+
+def addons_missing(models, server: dict | None) -> list:
+  """The add-on models a server that serves add-ons has neither ready on
+  their own interface nor failed. None for one whose hello lists no
+  `addons`: an older server would take an add-on for its driving model."""
+  return [m for m in models if addon_state(m.sha256, server, m.function.iface_class) == 'missing']
+
+
+def addon_state(sha256: str, server: dict | None, iface_class) -> str | None:
+  """An add-on model on the server the comma last spoke to, as the owner
+  keeps its hello: ready (on iface_class's interface), failed,
+  missing, or unsupported for a server too old to serve add-ons. None before
+  any hello."""
+  if not server:
+    return None
+  addons = server.get('addons')
+  if not isinstance(addons, dict):
+    return 'unsupported'
+  if _serves(addons, sha256, iface_class):
+    return 'ready'
+  if sha256 in (addons.get('failed') or ()):
+    return 'failed'
+  return 'missing'
 
 
 def server_fetches() -> bool:
