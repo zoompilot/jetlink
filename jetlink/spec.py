@@ -96,7 +96,11 @@ class ModelSpec:
 
   @property
   def warped_shape(self) -> tuple[int, int, int, int]:
-    """What `warp` on the comma produces: narrow and wide stacked."""
+    """What `warp` on the comma produces: narrow and wide stacked. A stateful
+    graph says its frame's shape itself: (2, 6, H, W) today, and whatever a
+    full-frame graph takes (camera buffers as they are)."""
+    if self.stateful:
+      return tuple(self.input_shapes[STATEFUL_FRAME])
     h, w = self.model_hw
     return (2, 6, h, w)
 

@@ -79,7 +79,7 @@ class FakeClient:
     # client raises, the link kept
     self.not_finite: set[int] = set()
 
-  def infer_begin(self, data, packed, frame_id, reset=False, want_state=False, skip_if_busy=False):
+  def infer_begin(self, data, packed, frame_id, reset=False, want_state=False, skip_if_busy=False, preloaded=False):
     self.skippable.append(skip_if_busy)
     if skip_if_busy and frame_id in self.busy:
       return None
@@ -483,6 +483,137 @@ class TestTelemetry(ModelStateTest):
     self.run_frames(STATEFUL, n=3, client=client, after_enqueue=callback)
     self.assertEqual(client.asked, [True, True, True])
     self.assertEqual(callback.call_count, 3)
+
+
+class FakeAhead:
+  """ahead.AheadWarp as the model state uses it: `early` names the link frame
+  ids whose image went ahead."""
+
+  def __init__(self, early=()):
+    self.early = set(early)
+    self.taken, self.planned = [], []
+    self.stopped = None
+    self.closed = False
+    self.stops = 0
+    self.used = 0
+
+  def take(self, bufs, transforms, frame_id):
+    self.taken.append(frame_id)
+    if frame_id in self.early and self.stopped is None:
+      self.used += 1
+      return SimpleNamespace(frame_id=frame_id)
+    return None
+
+  def stop(self):
+    self.stops += 1
+
+  def plan(self, transforms, frame_id):
+    self.planned.append(frame_id)
+
+  def off(self):
+    return self.stopped
+
+  def summary(self):
+    return {'off': self.stopped}
+
+  def close(self):
+    self.closed = True
+
+
+class PreloadingClient(FakeClient):
+  """A client whose infer_begin takes a frame that went ahead."""
+
+  def __init__(self):
+    super().__init__()
+    self.preloaded = []
+
+  def infer_begin(self, data, packed, frame_id, reset=False, want_state=False, skip_if_busy=False, preloaded=False):
+    self.preloaded.append((frame_id, data is None, preloaded))
+    return super().infer_begin(b'' if data is None else data, packed, frame_id, reset, want_state, skip_if_busy)
+
+  def close(self):
+    pass
+
+
+class TestAhead(ModelStateTest):
+  def state(self, ahead):
+    spec = spec_for(STATEFUL)
+    client = PreloadingClient()
+    state = self.make(spec, client)
+    state.ahead = ahead
+    return state, client
+
+  def test_a_frame_that_went_ahead_is_not_warped_or_sent_again(self):
+    ahead = FakeAhead(early={2, 3})
+    state, client = self.state(ahead)
+    self.frames(state, 4)
+    # frames 1 and 4 the old way, warp and all; 2 and 3 as a request with no image
+    self.assertEqual(client.preloaded, [(1, False, False), (2, True, True), (3, True, True), (4, False, False)])
+    self.assertEqual(len(state.warp.started), 2)
+    # asked for every frame, and the next set up once each was on its way
+    self.assertEqual(ahead.taken, [1, 2, 3, 4])
+    self.assertEqual(ahead.planned, [2, 3, 4, 5])
+
+  def test_when_the_early_warp_stops_the_history_starts_over_once(self):
+    ahead = FakeAhead(early={2, 3, 4, 5})
+    state, client = self.state(ahead)
+    self.frames(state, 2)
+    ahead.stopped = 'rows 10-20 changed after they were read'
+    self.frames(state, 3)
+    self.assertEqual([frame[3] for frame in client.sent], [True, False, True, False, False])   # reset on 1 and on 3
+    self.assertEqual([p[2] for p in client.preloaded], [False, True, False, False, False])
+    self.assertTrue(any('changed after they were read' in line for line in self.log.lines()))
+
+  def test_over_a_phones_cable_nothing_goes_ahead_until_there_is_an_output_to_hold(self):
+    # there a frame ahead goes as datagrams and can be lost with a piece of
+    # its image: only a frame modeld can publish its last output for
+    ahead = FakeAhead()
+    state, client = self.state(ahead)
+    client.t.datagrams = True
+    self.frames(state, 3)
+    # frame 1 went with nothing to hold, so nothing was set up for frame 2
+    self.assertEqual(ahead.planned, [3, 4])
+    # and over USB, where nothing is lost, every frame is set up
+    ahead = FakeAhead()
+    state, client = self.state(ahead)
+    self.frames(state, 3)
+    self.assertEqual(ahead.planned, [2, 3, 4])
+
+  def test_an_early_warp_that_stops_before_any_frame_went_ahead_resets_nothing(self):
+    # a camera whose timing would not measure, seconds into the drive: the
+    # host's history is modeld's own frames, and stays
+    ahead = FakeAhead()
+    state, client = self.state(ahead)
+    self.frames(state, 2)
+    ahead.stopped = 'ValueError: the rows do not land on a line'
+    self.frames(state, 3)
+    self.assertEqual([frame[3] for frame in client.sent], [True, False, False, False, False])   # the join's reset alone
+    self.assertTrue(any('the rows do not land on a line' in line for line in self.log.lines()))
+
+  def test_a_retired_model_stops_its_early_warp_and_keeps_its_link(self):
+    ahead = FakeAhead()
+    state, client = self.state(ahead)
+    closed = []
+    client.close = lambda: closed.append(True)
+    # the frame loop's: nothing waits, and the thread is still there to be waited out
+    state.stop_ahead(wait=False)
+    self.assertEqual((ahead.stops, ahead.closed), (1, False))
+    self.assertIs(state.ahead, ahead)
+    # the join thread's
+    state.stop_ahead()
+    self.assertTrue(ahead.closed)
+    self.assertIsNone(state.ahead)
+    self.assertEqual(closed, [])
+    # and once is enough
+    state.stop_ahead()
+    state.close()
+    self.assertEqual(closed, [True])
+
+  def test_closing_stops_the_thread_before_the_link(self):
+    ahead = FakeAhead()
+    state, _ = self.state(ahead)
+    state.close()
+    self.assertTrue(ahead.closed)
 
 
 if __name__ == '__main__':

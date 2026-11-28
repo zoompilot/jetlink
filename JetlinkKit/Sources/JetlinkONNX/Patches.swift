@@ -156,6 +156,20 @@ enum Patches {
     retype(&g.outputs, retyped)
   }
 
+  /// After `patchUint8Inputs`: `name` goes back to a uint8 input with a Cast
+  /// right behind it, so the host stages the camera's bytes as they came and
+  /// the device makes the fp16 the rest of the graph reads. Half the bytes to
+  /// copy to the device, and no cast on the host's CPU.
+  static func castFrameInput(_ g: inout Graph, _ name: String) -> Bool {
+    guard let k = g.inputs.firstIndex(where: { $0.key == name }), g.inputs[k].elemType == DataType.float16 else { return false }
+    let cast = "\(name)__f16"
+    rename(&g, inputs: name, to: cast)
+    g.nodes.insert(
+      Node(inputs: [name], outputs: [cast], name: "\(name)__cast", opType: "Cast", attributes: [.int("to", Int64(DataType.float16))]), at: 0)
+    g.inputs[k].type?.tensor?.elemType = DataType.uint8
+    return true
+  }
+
   private static func retype(_ values: inout [ValueInfo], _ names: Set<String>) {
     for i in values.indices where names.contains(values[i].key) {
       var type = values[i].type ?? TypeInfo()

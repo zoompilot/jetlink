@@ -132,6 +132,9 @@ public struct ModelSpec: Sendable, Equatable {
 
   /// What `warp` on the comma produces: narrow and wide stacked.
   public var warpedShape: [Int] {
+    // a stateful graph says its frame's shape itself: (2, 6, H, W) today, and
+    // whatever a full-frame graph takes (camera buffers as they are)
+    if stateful, let frame = input(ModelConstants.statefulFrame) { return frame }
     let (h, w) = modelHW
     return [2, 6, h, w]
   }

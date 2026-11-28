@@ -175,6 +175,8 @@ class Warp:
     self._tfm = np.frombuffer(self._view('M_inv'), dtype=np.float32).reshape(tfm_shape)
     self._replay = jit.captured
     self._inputs = [self._tensors[name].uop.base for name in WARP_INPUT_NAMES]
+    # this warp as tables the CPU runs, by transforms (gather_map)
+    self._tables: dict[bytes, GatherMap] = {}
 
   def _view(self, name: str) -> memoryview:
     """The CPU's view of an input buffer, not a copy of it."""
@@ -189,6 +191,162 @@ class Warp:
     self._tfm[0] = tfm
     self._tfm[1] = big_tfm
     self._replay(self._inputs, {})
+
+
+  def start_rows(self, frame: int, big_frame: int, tfm, big_tfm, ranges) -> None:
+    """start(), copying in only what the warp reads: `ranges` is, for each
+    camera, the (offset, length) byte ranges of its buffer that hold the
+    crop's rows. For a frame the ISP is still writing (ahead.AheadWarp): its
+    other rows are not there yet, and are the last frame's meanwhile."""
+    for at, source, spans in zip(self._at, (frame, big_frame), ranges, strict=True):
+      for offset, length in spans:
+        length = min(length, self._frame_size - offset)
+        if length > 0:
+          ctypes.memmove(at + offset, source + offset, length)
+    self._tfm[0] = tfm
+    self._tfm[1] = big_tfm
+    self._replay(self._inputs, {})
+
+
+  def gather_map(self, tfm, big_tfm) -> GatherMap:
+    """This warp under these transforms (float32 arrays) as a table the CPU
+    can run (GatherMap), to be learned a pass at a time. The same table each
+    time for the same transforms, so what is learned outlives a hand-back
+    and the join after it. Two are kept: the one in use, and the one being
+    learned once calibration has moved."""
+    key = tfm.tobytes() + big_tfm.tobytes()
+    table = self._tables.get(key)
+    if table is None:
+      if len(self._tables) >= 2:
+        self._tables.pop(next(iter(self._tables)))
+      table = self._tables[key] = GatherMap(self, tfm, big_tfm)
+    return table
+
+  def run_on(self, frames, tfm, big_tfm):
+    """The warp of `frames`, both cameras' bytes as one (2 x frame size)
+    array, as a copy: for learning a GatherMap, never a driving frame."""
+    import numpy as np
+    self._frames.reshape(-1)[:] = frames
+    self._tfm[0] = tfm
+    self._tfm[1] = big_tfm
+    self._replay(self._inputs, {})
+    self.wait()
+    return np.frombuffer(self.output, dtype=np.uint8).copy()
+
+  @property
+  def frame_size(self) -> int:
+    return self._frame_size
+
+
+class GatherMap:
+  """A warp under one pair of transforms as a table: for every byte of its
+  output, which byte of which camera's buffer it is. With it the CPU makes
+  the warped frame by lookup, 0.4 ms a camera on a comma, with no GPU: a GPU
+  busy with driver monitoring holds an early warp up for milliseconds.
+
+  The table is learned from the warp's own JIT, not written beside it: the
+  JIT warps three frames whose bytes are the three bytes of their own
+  position, which reads back where every output byte comes from, then a
+  frame of all 255s, which shows the bytes it fills from nothing, and last a
+  random frame, which the table must reproduce exactly. A warp that blends
+  pixels fails that check and is `refused`: it stays on the GPU. One pass a
+  step(), each about a warp's work, so learning fits between frames.
+  """
+  PASSES = 5
+
+  def __init__(self, warp, tfm, big_tfm):
+    import numpy as np
+    self._warp = warp
+    self._tfm = (np.array(tfm, dtype=np.float32), np.array(big_tfm, dtype=np.float32))
+    self._pass = 0
+    self._bytes: list = []
+    self.ready = False
+    self.refused: str | None = None
+    self._index: list = []
+    self._filled: list = []
+
+  @staticmethod
+  def _patterns(warp):
+    """The learning frames, made once a warp: position byte 0, 1 and 2, all
+    255s, and noise."""
+    import numpy as np
+    made = getattr(warp, '_gather_patterns', None)
+    if made is None:
+      n = 2 * warp.frame_size
+      at = np.arange(n, dtype=np.uint32)
+      made = [(at >> shift).astype(np.uint8) for shift in (0, 8, 16)]
+      made.append(np.full(n, 255, np.uint8))
+      made.append(np.random.default_rng(0).integers(0, 256, n, dtype=np.uint8))
+      warp._gather_patterns = made
+    return made
+
+  @classmethod
+  def prepare(cls, warp) -> None:
+    """Make the learning frames now: 16 MB of arrays, tens of ms to fill,
+    which must not land on a driving frame. For the thread that builds the
+    model state, before the frame loop has it."""
+    cls._patterns(warp)
+
+  def step(self) -> bool:
+    """One learning pass on the GPU, about a warp's work: the only part
+    that uses the warp. True once every pass is in and finish() can make
+    the table (or there is nothing left to do)."""
+    if self.ready or self.refused is not None or self._pass >= self.PASSES:
+      return True
+    patterns = self._patterns(self._warp)
+    self._bytes.append(self._warp.run_on(patterns[self._pass], *self._tfm))
+    self._pass += 1
+    return self._pass >= self.PASSES
+
+  def finish(self) -> None:
+    """The table from the passes, or `refused`. A few ms of arithmetic that
+    uses nothing of the warp: not for whoever holds it."""
+    import numpy as np
+    if self.ready or self.refused is not None or len(self._bytes) < self.PASSES:
+      return
+    patterns = self._patterns(self._warp)
+    b0, b1, b2, ones, noise = self._bytes
+    self._bytes = []
+    size = self._warp.frame_size
+    index = b0.astype(np.int64) | (b1.astype(np.int64) << 8) | (b2.astype(np.int64) << 16)
+    filled = ones != 255                       # not a byte of the frame: what the warp writes where it has none
+    index[filled] = 0
+    expect = patterns[4][index]
+    expect[filled] = ones[filled]
+    if not np.array_equal(expect, noise):
+      self.refused = 'the warp is not a lookup of single pixels'
+      return
+    half = len(index) // 2
+    tables, fills = [], []
+    for cam in range(2):
+      part = index[cam * half:(cam + 1) * half] - cam * size
+      mask = filled[cam * half:(cam + 1) * half]
+      if ((part < 0) | (part >= size))[~mask].any():
+        self.refused = "a camera's half of the output reads the other camera"
+        return
+      part[mask] = 0
+      tables.append(part)
+      fills.append((np.flatnonzero(mask), ones[cam * half:(cam + 1) * half][mask]) if mask.any() else None)
+    self._index, self._filled = tables, fills
+    self.ready = True
+
+  def rows(self, stride: int, height: int) -> list[tuple[int, int]]:
+    """For each camera, the first and one past the last Y row the table reads."""
+    out = []
+    for index in self._index:
+      y = index[index < stride * height]
+      out.append((int(y.min() // stride), int(y.max() // stride) + 1) if len(y) else (0, height))
+    return out
+
+  def take(self, frame, big_frame, out) -> None:
+    """The warped frame into `out` (2 x half the output, uint8), from the
+    two camera buffers as arrays."""
+    import numpy as np
+    for cam, source in enumerate((frame, big_frame)):
+      np.take(source, self._index[cam], out=out[cam], mode='wrap')
+      if self._filled[cam] is not None:
+        where, values = self._filled[cam]
+        out[cam][where] = values
 
 
 def make_coherent(out) -> None:

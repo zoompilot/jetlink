@@ -63,6 +63,60 @@ public enum Wire {
     /// The client stops using the link and says why, with what it measured;
     /// no reply. The connection may stay for a later hello.
     case leave = 19
+    /// Pieces of the next frame, sent while the camera is still reading it
+    /// out: frame_id, total, count, flags, then (offset, length) per piece, then
+    /// the pieces' bytes. No reply. The INFER_REQ that follows carries
+    /// Flag.framePreloaded and no image.
+    case framePart = 20
+    /// Debug: sums over the frame as staged, to check a streamed frame.
+    case frameSum = 21
+    case frameSumResp = 22
+  }
+
+  /// A FRAME_PART's head, `protocol.pack_frame_part`: '<IIII' (frame id, the
+  /// bytes all the frame's parts carry, how many pieces this one has, flags),
+  /// then '<II' a piece (where it goes in the frame, its length), then the
+  /// pieces' bytes in that order.
+  struct FramePart {
+    let frameID: UInt32
+    let total: Int
+    /// The frame starts over with this part: a frame partly streamed and then
+    /// sent whole. `protocol.FRAME_PART_RESTART`.
+    let restart: Bool
+    private let count: Int
+    private let body: UnsafeRawBufferPointer
+
+    /// Nil for a body that is not one: shorter than its head says, more
+    /// pieces than a part may carry, or pieces that run past its end.
+    init?(_ body: UnsafeRawBufferPointer) {
+      guard body.count >= Pinned.framePartSize, let base = body.baseAddress else { return nil }
+      func word(_ offset: Int) -> UInt32 { UInt32(littleEndian: base.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) }
+      frameID = word(0)
+      total = Int(word(4))
+      count = Int(word(8))
+      restart = word(12) & Pinned.framePartRestart != 0
+      self.body = body
+      guard count <= Pinned.framePartMaxPieces else { return nil }
+      var end = Pinned.framePartSize + count * Pinned.framePieceSize
+      guard end <= body.count else { return nil }
+      for i in 0..<count {
+        end += Int(word(Pinned.framePartSize + i * Pinned.framePieceSize + 4))
+      }
+      guard end <= body.count else { return nil }
+    }
+
+    /// Each piece in turn: where it goes in the frame, its bytes, how many.
+    func pieces(_ take: (_ offset: Int, _ bytes: UnsafeRawPointer, _ count: Int) throws -> Void) rethrows {
+      let base = body.baseAddress!
+      var data = Pinned.framePartSize + count * Pinned.framePieceSize
+      for i in 0..<count {
+        let at = Pinned.framePartSize + i * Pinned.framePieceSize
+        let offset = Int(UInt32(littleEndian: base.loadUnaligned(fromByteOffset: at, as: UInt32.self)))
+        let length = Int(UInt32(littleEndian: base.loadUnaligned(fromByteOffset: at + 4, as: UInt32.self)))
+        try take(offset, base + data, length)
+        data += length
+      }
+    }
   }
 
   public struct Flag: OptionSet, Sendable {
@@ -75,6 +129,8 @@ public enum Wire {
     /// On INFER_REQ: keep hidden_state in the response, for a comma logging
     /// the whole output vector.
     public static let wantHidden = Flag(rawValue: 1 << 2)
+    /// On INFER_REQ: the frame came as FRAME_PARTs; the payload has no image.
+    public static let framePreloaded = Flag(rawValue: 1 << 3)
     /// One pad byte follows the payload; see packetMultiple.
     public static let padded = Flag(rawValue: 1 << 7)
   }

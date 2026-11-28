@@ -233,6 +233,51 @@ hand-back stalls a frame or two, so those drops restart the filter's warmup:
       run_count = 0
 ```
 
+### The early warp
+
+Optional. A comma's ISP writes a frame into its VisionIPC buffer row by row
+while the sensor reads out, and camerad publishes it a few milliseconds after
+the last row. With VisionIPC clients of its own, Jetlink warps each frame as
+soon as the rows its crop reads are in the buffer, sends the image ahead of
+its request, and a host that runs the model in two halves starts on it then
+([link protocol](link-protocol.md#link-protocol), "Frames ahead of their
+request"). The frame the host runs is the one modeld's warp would have made:
+an early frame is used only when camerad published exactly the buffers it was
+made from under the same transforms, and anything else is warped and sent when
+modeld brings it, as before. It runs over the USB link and over a phone's
+cable (as datagrams); a phone over Wi-Fi sends frames as it always has.
+
+The adapter hands over the cameras, since Jetlink imports nothing of
+openpilot's. Add to the adapter class:
+
+```python
+    def camera_clients(self):
+      import time
+      from msgq.visionipc import VisionIpcClient
+      from openpilot.cereal.visionipc import VisionStreamType
+      available = VisionIpcClient.available_streams('camerad', False)
+      if not available:
+        return None
+      kinds = [VisionStreamType.VISION_STREAM_WIDE_ROAD]
+      if VisionStreamType.VISION_STREAM_NARROW_ROAD in available:
+        kinds.insert(0, VisionStreamType.VISION_STREAM_NARROW_ROAD)
+      clients = [VisionIpcClient('camerad', kind, True) for kind in kinds]
+      end = time.monotonic() + 5.0
+      for client in clients:
+        while not client.connect(False):
+          if time.monotonic() > end:
+            return None
+          time.sleep(0.05)
+      return clients[0], clients[-1]
+```
+
+It returns the clients for the two cameras the model reads, main and extra
+as modeld pairs them (the same one twice on a device with one road camera),
+connected and conflating, or `None`. Without the method, or with `None`,
+nothing changes. `JETLINK_AHEAD=0` in modeld's environment turns it off;
+`JETLINK_AHEAD_VERIFY=1` warps every early frame again when modeld brings it
+and counts the ones that differ, for a bench.
+
 `HOOKS.state(model)` is the big model's state, one of `STATES`. Publish it if
 your fork has a message for it (zoompilot: `modelDataV2SP.acceleratorState`);
 without one, `HOOKS.runtime()` carries it.

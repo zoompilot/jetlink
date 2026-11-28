@@ -30,6 +30,14 @@ public enum Pinned {
   public static let datagramHeaderSize: Int = 20
   /// jetlink.protocol.DATAGRAM_PAYLOAD
   public static let datagramPayload: Int = 65000
+  /// jetlink.protocol.FRAME_PART_SIZE
+  public static let framePartSize: Int = 16
+  /// jetlink.protocol.FRAME_PIECE_SIZE
+  public static let framePieceSize: Int = 8
+  /// jetlink.protocol.FRAME_PART_MAX_PIECES
+  public static let framePartMaxPieces: Int = 64
+  /// jetlink.protocol.FRAME_PART_RESTART
+  public static let framePartRestart: UInt32 = 1
   /// jetlink.transport.tcp.DEFAULT_PORT
   public static let defaultPort: UInt16 = 5599
   /// jetlink.protocol.Msg
@@ -51,12 +59,16 @@ public enum Pinned {
     ("SHUTDOWN_REQ", 17),
     ("SHUTDOWN_RESP", 18),
     ("LEAVE", 19),
+    ("FRAME_PART", 20),
+    ("FRAME_SUM", 21),
+    ("FRAME_SUM_RESP", 22),
   ]
   /// jetlink.protocol.Flag
   public static let flags: [(name: String, value: UInt32)] = [
     ("RESET_QUEUES", 1),
     ("WANT_STATE", 2),
     ("WANT_HIDDEN", 4),
+    ("FRAME_PRELOADED", 8),
     ("PADDED", 128),
   ]
   /// jetlink.protocol.Status

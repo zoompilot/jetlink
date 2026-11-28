@@ -54,6 +54,22 @@ public enum CoreMLPreparation {
     /// One model for TensorRT or the CPU: model.onnx, tinygrad's ops
     /// stripped and the images fp16, nothing else changed.
     case plain
+    /// `.plain`, cut where the vision trunk ends: vision.onnx and
+    /// policy.onnx, for a TensorRT engine that starts the trunk as soon as
+    /// a frame is staged and the policy when its request comes.
+    case plainSplit
+  }
+
+  /// What type the image inputs keep in a `.plain` preparation.
+  public enum Images: String, Sendable {
+    /// Every uint8 input retyped to fp16, the head Cast dropped (TensorRT 10.3
+    /// takes no uint8 input).
+    case fp16
+    /// As the model came: uint8 inputs, uint8 queues, the head Cast.
+    case uint8
+    /// `.fp16`, then the stateful frame input back to uint8 with a Cast
+    /// behind it: the host copies bytes, the device casts.
+    case cast
   }
 
   public struct Part: Sendable, Equatable {
@@ -116,6 +132,7 @@ public enum CoreMLPreparation {
 
   public static func prepare(
     source: URL, into directory: URL, layout: Layout,
+    images: Images = .fp16,
     policyOnNeuralEngine: Bool = false,
     visionWeightLimit: Int64? = nil,
     cacheKey: (String) -> String,
@@ -124,13 +141,14 @@ public enum CoreMLPreparation {
     let data = try Data(contentsOf: source, options: .alwaysMapped)
     return try data.withUnsafeBytes { buf in
       try prepare(
-        Source(bytes: buf), into: directory, layout: layout, policyOnNeuralEngine: policyOnNeuralEngine,
+        Source(bytes: buf), into: directory, layout: layout, images: images, policyOnNeuralEngine: policyOnNeuralEngine,
         visionWeightLimit: visionWeightLimit, cacheKey: cacheKey, progress: progress)
     }
   }
 
   private static func prepare(
     _ src: Source, into directory: URL, layout: Layout,
+    images: Images,
     policyOnNeuralEngine: Bool,
     visionWeightLimit: Int64?,
     cacheKey: (String) -> String,
@@ -139,14 +157,18 @@ public enum CoreMLPreparation {
     var (model, g) = try Decode.preparable(src)
 
     let stripped = try Patches.stripTinygradOps(&g, &model.opsets)
-    let retyped = Patches.needsPatch(g)
+    let retyped = Patches.needsPatch(g) && images != .uint8
     if retyped {
       try Patches.patchUint8Inputs(&g)
+      if images == .cast {
+        _ = Patches.castFrameInput(&g, "new_img")
+      }
     }
     var gathers = 0
     var gemms = 0
     var tiles = 0
-    if layout != .plain {
+    let plain = layout == .plain || layout == .plainSplit
+    if !plain {
       gathers = try Patches.normalizeGatherIndices(&g, src)
       gemms = try Patches.gemmWithTransposedWeight(&g, src)
       tiles = try Patches.expandToTile(&g, src)
@@ -160,7 +182,7 @@ public enum CoreMLPreparation {
     var masks = 0
     var folds = 0
     var slices = 0
-    if policyOnNeuralEngine, layout != .plain {
+    if policyOnNeuralEngine, !plain {
       masks = try Patches.maskedFillAsAdd(&g, src)
       folds = Patches.foldMatMulAxes(&g)
       slices = try Patches.constantGathersAsSlices(&g, src)
@@ -173,10 +195,13 @@ public enum CoreMLPreparation {
       let (vision, policy) = try Split.visionPolicy(model)
       let pieces = try visionWeightLimit.map { try Split.chunks(vision, limit: $0) } ?? [vision]
       parts = pieces.enumerated().map { ($0.offset == 0 ? "vision" : "vision\($0.offset + 1)", $0.element) } + [("policy", policy)]
+    case .plainSplit:
+      let (vision, policy) = try Split.visionPolicy(model)
+      parts = [("vision", vision), ("policy", policy)]
     case .whole, .aneWhole, .plain:
       parts = [("model", model)]
     }
-    for i in parts.indices where layout != .plain {
+    for i in parts.indices where !plain {
       // _with_cache_key: any key already there goes, the part's own is added last.
       parts[i].model.props.removeAll { $0.key == cacheKeyProp || $0.key == "CACHE_KEY" }
       parts[i].model.props.append(Prop(raw: nil, key: cacheKeyProp, value: cacheKey(parts[i].name)))
