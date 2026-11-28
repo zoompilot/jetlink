@@ -98,7 +98,8 @@ public final class TrtBackend: EngineBackend {
       var prepared: CoreMLPreparation.Report
       do {
         prepared = try CoreMLPreparation.prepare(source: model, into: directory, layout: split ? .plainSplit : .plain, images: images, cacheKey: { _ in "" })
-      } catch where split {
+      } catch {
+        guard split else { throw error }
         log.warning("this model does not split into a vision trunk and a policy (\(error)); building it whole")
         split = false
         prepared = try CoreMLPreparation.prepare(source: model, into: directory, layout: .plain, images: images, cacheKey: { _ in "" })
