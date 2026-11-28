@@ -154,10 +154,11 @@ struct AddonTests {
     #expect(!gate.admit(cost: 20_000_000, wait: 0), "the second, while the first holds the gap")
     let second = DispatchSemaphore(value: 0)
     let admitted = Flag()
-    DispatchQueue.global().async {
+    // its own thread: the shared pool may be busy with other suites' blocking tests
+    Thread {
       admitted.set(gate.admit(cost: 20_000_000, wait: 1))
       second.signal()
-    }
+    }.start()
     Thread.sleep(forTimeInterval: 0.05)
     // the first pass took 25 ms: the next frame is now 15 ms away
     ticks.advance(ms: 25)
@@ -185,31 +186,40 @@ struct AddonTests {
   @Test("At 20 Hz with 15 ms frames, a request at any point in the period gets a gap within the comma's budget")
   func gateSweep() {
     let cost: UInt64 = 8_000_000
-    let wait = AddonService.gapWait(cost: cost, spent: 0)
-    var served = 0
-    for offset in stride(from: 0, to: 50, by: 2) {
-      let gate = AddonGate()
-      let frames = DispatchQueue(label: "frames")
-      let done = DispatchSemaphore(value: 0)
-      frames.async {
-        for _ in 0..<4 {
-          gate.frameStarted()
-          Thread.sleep(forTimeInterval: 0.015)
-          gate.frameEnded()
-          Thread.sleep(forTimeInterval: 0.035)
-        }
-        done.signal()
+    for offset in stride(from: UInt64(0), to: 50, by: 2) {
+      let ticks = Ticks()
+      let gate = AddonGate(clock: { ticks.now })
+      // 15 ms frames, one every 50 ms
+      for _ in 0..<4 {
+        gate.frameStarted()
+        ticks.advance(ms: 15)
+        gate.frameEnded()
+        ticks.advance(ms: 35)
       }
-      Thread.sleep(forTimeInterval: 0.100 + Double(offset) / 1000)
-      let started = Date()
-      if gate.admit(cost: cost, wait: wait) {
-        gate.passEnded()
-        if Date().timeIntervalSince(started) + Double(cost) / 1e9 < 0.050 { served += 1 }
+      // the next frame starts and frames go on; the request comes `offset` ms
+      // into the period, and a gap can open only as it comes or as a frame ends
+      gate.frameStarted()
+      var at: UInt64 = 0
+      func step(to ms: UInt64) {
+        ticks.advance(ms: ms - at)
+        at = ms
       }
-      done.wait()
+      let frames: [(ms: UInt64, event: () -> Void)] = [(15, gate.frameEnded), (50, gate.frameStarted), (65, gate.frameEnded)]
+      for frame in frames where frame.ms <= offset {
+        step(to: frame.ms)
+        frame.event()
+      }
+      step(to: offset)
+      var admittedAt: UInt64? = gate.admit(cost: cost, wait: 0) ? offset : nil
+      for frame in frames where frame.ms > offset && admittedAt == nil {
+        step(to: frame.ms)
+        frame.event()
+        if gate.admit(cost: cost, wait: 0) { admittedAt = frame.ms }
+      }
+      if admittedAt != nil { gate.passEnded() }
+      let done = admittedAt.map { $0 - offset + cost / 1_000_000 }
+      #expect(done.map { $0 < 50 } == true, "a request \(offset) ms into the period is done \(done.map { "\($0) ms" } ?? "never") after it came")
     }
-    // real sleeps: a loaded runner misses a few; a gate that never waits serves about half
-    #expect(served >= 20, "\(served) of 25 offsets served")
   }
 
   @Test("A request's transfer comes out of its wait for a gap, so even a yield answers inside the comma's budget")
@@ -366,10 +376,10 @@ struct AddonTests {
     let fd = try #require(comma.acceptConnection()?.fd)
     defer { Sys.close(fd) }
     let done = DispatchSemaphore(value: 0)
-    DispatchQueue.global().async {
+    Thread {
       _ = try? service.serve(served, pipes: pipes)
       done.signal()
-    }
+    }.start()
 
     var request = Array("JAQ1".utf8)
     for v: UInt32 in [7, model.tag] { withUnsafeBytes(of: v.littleEndian) { request += $0 } }

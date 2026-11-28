@@ -63,7 +63,7 @@ final class SocketPipes: BulkPipes, @unchecked Sendable {
 
   func write(from buffer: UnsafeRawPointer, count: Int, timeout: TimeInterval) throws -> Int {
     guard try wait(Int16(POLLOUT), timeout) else { return 0 }
-    var vector = iovec(iov_base: UnsafeMutableRawPointer(mutating: buffer), iov_len: count)
+    var vector = iovec(iov_base: UnsafeMutableRawPointer(mutating: buffer), iov_len: numericCast(count))
     let sent = Sys.writev(fd, &vector, 1)
     if sent >= 0 { return sent }
     if errno == EAGAIN || errno == EINTR { return 0 }
