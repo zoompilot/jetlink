@@ -16,6 +16,9 @@ final class Session: @unchecked Sendable {
   private var greeted = false
   private var lastSeq: UInt32 = 0
   private(set) var request: Request?
+  /// The add-on model this session asked for last, by interface: its uploads go
+  /// there until the next ENGINE_REQ, which never replaces `request`.
+  private var addonRequest: (request: Request, kind: [UInt8], port: UInt16?, name: String?)?
   private(set) var frames = 0
   /// The frames this session served, for its summary when it ends.
   private var trips = SessionTrips()
@@ -86,8 +89,10 @@ final class Session: @unchecked Sendable {
 
   /// Sent from the job thread. The comma may have given up and fallen back;
   /// the build continues either way.
-  func progress(_ stage: String, _ frac: Double, _ msg: String) {
-    try? sendJSON(.progress, seq: 0, ["stage": stage, "frac": pythonRound(frac, 4), "msg": msg])
+  /// `extra` marks an add-on's progress (`addon`, `sha256`): the session may
+  /// have been handed to a client that is not waiting on it, modeld most often.
+  func progress(_ stage: String, _ frac: Double, _ msg: String, extra: [String: Any] = [:]) {
+    try? sendJSON(.progress, seq: 0, ["stage": stage, "frac": pythonRound(frac, 4), "msg": msg].merging(extra) { a, _ in a })
   }
 
   /// The worker finished. Tell the client that is here now, whoever it is.
@@ -96,6 +101,12 @@ final class Session: @unchecked Sendable {
   func engineUpdate() {
     onMessage?()
     try? respondEngine(0)
+  }
+
+  /// An add-on's build ended: its ENGINE_RESP, which the comma tells from the driving model's by sha256.
+  func addonUpdate(_ state: [String: Any]) {
+    onMessage?()
+    try? sendJSON(.engineResp, seq: 0, state)
   }
 
   /// The connection is gone. The engine stays.
@@ -248,6 +259,7 @@ final class Session: @unchecked Sendable {
     greeted = true
     lastSeq = message.seq
     request = nil
+    addonRequest = nil
     frames = 0
     host.lock.lock()
     host.loaded?.staging.newClient()
@@ -258,6 +270,10 @@ final class Session: @unchecked Sendable {
   }
 
   private func onHello(_ message: Message, client hello: [String: Any]?) throws {
+    // the add-ons it turned off go before the answer, which then says so
+    if let keep = hello?["addons_keep"] as? [String: Any] {
+      host.addons?.keep(keep)
+    }
     let (sha, skip) = wanted()
     var response: [String: Any] = [
       "protocol": Int(Wire.version),
@@ -278,6 +294,10 @@ final class Session: @unchecked Sendable {
     ]
     for (key, value) in host.backend.describe() {
       response[key] = value
+    }
+    // its presence says add-on ENGINE_REQs are taken: an older server would replace its driving model with one
+    if let addons = host.addons {
+      response["addons"] = addons.helloState()
     }
     // Over a phone's cable, frames may come as datagrams: a new token each
     // hello, so pieces of the last session's frames count for nothing
@@ -309,11 +329,48 @@ final class Session: @unchecked Sendable {
       try error(message.seq, "bad_request", "ENGINE_REQ needs sha256 and nbytes")
       return
     }
+    if let addon = d["addon"] as? [String: Any] {
+      try onAddonReq(message, sha: sha, nbytes: nbytes, addon: addon)
+      return
+    }
+    addonRequest = nil
     let skip = (d["frame_skip"] as? NSNumber)?.intValue ?? ModelConstants.defaultFrameSkip
     let request = try Request(sha256: sha, nbytes: nbytes, frameSkip: skip, fetch: (d["fetch"] as? Bool) ?? false, ref: d["ref"] as? String)
     self.request = request
     try sendJSON(.engineResp, seq: message.seq, host.request(request, session: self))
   }
+
+  /// An add-on model, for its interface: never the driving model's request, nor its engine.
+  private func onAddonReq(_ message: Message, sha: String, nbytes: Int64, addon: [String: Any]) throws {
+    guard host.addons != nil else {
+      try error(message.seq, "no_addons", "this server serves no add-ons")
+      return
+    }
+    guard let kind = (addon["interface"] as? String).flatMap(AddonWire.interfaceClass) else {
+      try error(message.seq, "bad_request", "an add-on needs its interface, like ff/56/41")
+      return
+    }
+    let request = try Request(sha256: sha, nbytes: nbytes, frameSkip: ModelConstants.defaultFrameSkip)
+    let name = addon["name"] as? String
+    let port = (addon["port"] as? NSNumber).flatMap { UInt16(exactly: $0.intValue) }
+    addonRequest = (request, kind, port, name)
+    try requestAddon(message.seq)
+  }
+
+  /// The add-on asked for last, as the add-on server answers for it.
+  private func requestAddon(_ seq: UInt32) throws {
+    guard let service = host.addons, let addon = addonRequest else {
+      try error(seq, "no_addons", "this server serves no add-ons")
+      return
+    }
+    let request = addon.request
+    try sendJSON(
+      .engineResp, seq: seq,
+      service.request(sha256: request.sha256, nbytes: request.nbytes, kind: addon.kind, port: addon.port, name: addon.name, session: self))
+  }
+
+  /// Where an upload goes: the add-on asked for last, else the driving model.
+  private var uploading: Request? { addonRequest?.request ?? request }
 
   private func respondEngine(_ seq: UInt32) throws {
     let (sha, skip) = wanted()
@@ -321,7 +378,7 @@ final class Session: @unchecked Sendable {
   }
 
   private func onUploadChunk(_ message: Message) throws {
-    guard let request else {
+    guard let request = uploading else {
       try error(message.seq, "no_model", "send ENGINE_REQ first")
       return
     }
@@ -350,7 +407,7 @@ final class Session: @unchecked Sendable {
   }
 
   private func onUploadDone(_ message: Message) throws {
-    guard let request else {
+    guard let request = uploading else {
       try error(message.seq, "no_model", "send ENGINE_REQ first")
       return
     }
@@ -366,6 +423,10 @@ final class Session: @unchecked Sendable {
       return
     }
     progress("upload", 1, "verified")
+    if addonRequest != nil {
+      try requestAddon(message.seq)
+      return
+    }
     try sendJSON(.engineResp, seq: message.seq, host.request(request, session: self))
   }
 
@@ -376,14 +437,17 @@ final class Session: @unchecked Sendable {
   /// host (status, a build's progress, the control channel) should wait with it.
   private func onInfer(_ message: Message) throws {
     let (sha, skip) = wanted()
+    host.addonGate.frameStarted()
     host.lock.lock()
     guard let loaded = host.loaded, loaded.sha256 == sha, loaded.spec.frameSkip == skip, !host.benchmarking else {
       host.lock.unlock()
+      host.addonGate.frameEnded()
       try respond(message.seq, InferReply(status: .notReady))
       return
     }
     let reply = infer(loaded, message)
     host.lock.unlock()
+    host.addonGate.frameEnded()
 
     let state: Data? = reply.wantsState ? host.telemetry.json() : nil
     let sendStarted = DispatchTime.now().uptimeNanoseconds
