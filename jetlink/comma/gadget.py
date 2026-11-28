@@ -180,6 +180,9 @@ SERVER = Path("/dev/shm/jetlink/server.json")
 # second and on every handover: whether the big model drives, for a reader
 # with no modelV2 (status.runtime). modeld's close() leaves it stopping
 MODELD = Path("/dev/shm/jetlink/modeld.json")
+# what the last provisioning run made of the add-ons, for a fork's panel: when,
+# what came of the run, and each model it sent (provision.ProvisioningRun.note_addons)
+ADDON_RUN = Path("/dev/shm/jetlink/addons.json")
 # how often modeld rewrites that record without a handover
 RECORD_PERIOD = 1.0
 # how long a host that stopped reading configured still counts as there: long
@@ -375,15 +378,27 @@ def wait_for_host(timeout: float, bounce=None, should_stop=None, report=None, mo
     time.sleep(HOST_POLL)
 
 
-def setup_gadget(ios: bool) -> bool:
+def setup_gadget(ios: bool, functions=()) -> bool:
   """Create the gadget, for USB or iOS: there is none yet, or the setting
   moved between the two. The script records "ok" or the reason itself, in
   GADGET_STATUS, so a failure here reaches the offroad alert. Off AGNOS
-  there is nothing to create it with, and this is a False."""
-  if not root.run('gadget', *(['--ios'] if ios else [])):
+  there is nothing to create it with, and this is a False.
+
+  `functions` are a fork's extra interfaces (jetlink.comma.functions), for
+  USB only. The script changes which are linked only while the UDC is unbound,
+  dropping any it was not given."""
+  extra = [arg for fn in functions for arg in ('--function', fn.name)]
+  if not root.run('gadget', *(['--ios'] if ios else []), *extra):
     return False
   log.warning("jetlink: gadget set up for %s", 'iOS' if ios else 'USB')
   return link_configured()
+
+
+def linked_functions() -> frozenset[str]:
+  """The extra functions the gadget's config links (jetlink.comma.functions), by name."""
+  names = {p.name[len('ffs.'):] for p in (GADGET_PATH / 'configs' / 'c.1').glob('ffs.*')}
+  from jetlink.comma.functions import JETLINK_FUNCTION
+  return frozenset(names - {JETLINK_FUNCTION})
 
 
 def built_for_ios() -> bool:

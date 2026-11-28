@@ -66,6 +66,10 @@ class Sent(NamedTuple):
   sent_at: float
 
 
+class AddonFailed(LinkError):
+  """The server cannot build or run an add-on model: it says so in its hello from now on."""
+
+
 class EngineMissing(LinkError):
   """The server has no engine and this caller has no ONNX to upload.
 
@@ -94,6 +98,10 @@ class JetlinkClient:
     self.seq = 0
     self.spec: ModelSpec | None = None
     self.progress_cb: ProgressFn | None = None
+    # the model _provide waits on: an add-on's progress (marked `addon`) for
+    # another is not ours. The server sends it to whoever holds the session,
+    # which a parked run hands to modeld when a drive starts mid-build
+    self._providing: str | None = None
     self._engine_state: dict | None = None
     self._should_stop: StopFn = lambda: False
     self.dead = False
@@ -177,6 +185,8 @@ class JetlinkClient:
     """Handle the messages the server may send at any time."""
     if msg.msg_type == P.Msg.PROGRESS:
       p = json.loads(bytes(msg.payload))
+      if p.get('addon') and p.get('sha256') != self._providing:
+        return
       if self.progress_cb:
         self.progress_cb(p.get('stage', ''), float(p.get('frac', 0.0)), p.get('msg', ''))
     elif msg.msg_type == P.Msg.ENGINE_RESP:
@@ -227,17 +237,21 @@ class JetlinkClient:
 
   # -- handshake ------------------------------------------------------------
 
-  def hello(self, timeout: float = 5.0, pick: dict | None = None) -> dict:
+  def hello(self, timeout: float = 5.0, pick: dict | None = None, addons_keep: dict | None = None) -> dict:
     """Introduce this client. The server starts its session over on a hello,
     so this is also how a new owner of the gadget takes over one the server
     never saw end; see Session.greet in JetlinkServer. `pick` is the comma's
     own big-model pick with its age and its date by the comma's clock, {ref,
     sha256, nbytes, name, age_s, at}; the answer's `pick` is the newer of it
-    and the server's (PickStore)."""
+    and the server's (PickStore). `addons_keep` is what a server that serves
+    add-ons may keep on each interface it names (provision.addon_keep): it
+    deletes the rest; an older one ignores it."""
     seq = self._next_seq()
     client = {'nonce': self.nonce, 'name': self.name}
     if pick is not None:
       client['pick'] = pick
+    if addons_keep is not None:
+      client['addons_keep'] = addons_keep
     try:
       link = self.t.link_info()
     except Exception:
@@ -325,17 +339,50 @@ class JetlinkClient:
     `progress(stage, frac, msg)` has stage in
     download/upload/patch/parse/build/load. `should_stop` is polled during long waits.
     """
-    self.progress_cb = progress
-    self._should_stop = should_stop or (lambda: False)
     self.spec = None
-    self._engine_state = None
-
-    seq = self._next_seq()
     request = {'sha256': sha256, 'nbytes': nbytes, 'frame_skip': frame_skip}
     if fetch:
       request['fetch'] = True
     if ref:
       request['ref'] = ref
+    self._provide(request, onnx_path, nbytes, progress, build_timeout, should_stop)
+    spec = ModelSpec.from_dict(self._engine_state['spec'])
+    if spec.sha256 != sha256:
+      raise LinkError(f"server answered for {spec.sha256[:16]}, we asked for {sha256[:16]}")
+    self.spec = spec
+    return spec
+
+  def ensure_addon(self, sha256: str, nbytes: int, onnx_path: str | Path, interface: tuple[int, int, int], name: str = '',
+                   progress: ProgressFn | None = None, build_timeout: float = 900.0, should_stop: StopFn | None = None,
+                   port: int | None = None) -> None:
+    """Make an add-on model ready on its gadget interface, as ensure_engine
+    does the driving model: the same upload, progress and states, but the
+    driving engine stays loaded. `port` is where the comma listens for it when
+    the cable is a network. Only for a server whose hello lists `addons`:
+    an older one would take it for a driving model. AddonFailed when the server
+    cannot build or run it; LinkError for anything the next run may fix, a
+    failure the server says to retry included."""
+    from jetlink.addons.wire import interface_triple
+    addon = {'interface': interface_triple(interface), 'name': name}
+    if port is not None:
+      addon['port'] = port
+    try:
+      self._provide({'sha256': sha256, 'nbytes': nbytes, 'addon': addon}, onnx_path, nbytes, progress, build_timeout, should_stop)
+    except LinkError as e:
+      state = self._engine_state or {}
+      # retry: a failure that may not last, or a build that gave way to the driving model's
+      if state.get('state') == 'failed' and not state.get('retry'):
+        raise AddonFailed(str(e)) from e
+      raise
+
+  def _provide(self, request: dict, onnx_path, nbytes: int, progress, build_timeout: float, should_stop) -> None:
+    self.progress_cb = progress
+    self._should_stop = should_stop or (lambda: False)
+    self._engine_state = None
+    sha256 = request['sha256']
+    self._providing = sha256
+
+    seq = self._next_seq()
     self.t.send_json(P.Msg.ENGINE_REQ, seq, request)
     resp = json.loads(bytes(self._expect(P.Msg.ENGINE_RESP, seq, 60.0).payload))
     self._engine_state = resp
@@ -355,11 +402,6 @@ class JetlinkClient:
         raise
       self._upload(Path(onnx_path), nbytes, int(self._engine_state.get('chunk') or CHUNK))
       self._await_ready(build_timeout)
-    spec = ModelSpec.from_dict(self._engine_state['spec'])
-    if spec.sha256 != sha256:
-      raise LinkError(f"server answered for {spec.sha256[:16]}, we asked for {sha256[:16]}")
-    self.spec = spec
-    return spec
 
   def _stopped(self) -> None:
     if self._should_stop():
@@ -391,7 +433,7 @@ class JetlinkClient:
     while True:
       st = (self._engine_state or {}).get('state')
       if st == 'ready':
-        if 'spec' not in (self._engine_state or {}):
+        if 'spec' not in (self._engine_state or {}) and not self._engine_state.get('addon'):
           raise LinkError("server reported ready without a model spec")
         return
       if st == 'failed':

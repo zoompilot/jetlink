@@ -29,8 +29,10 @@ run is started with, so it needs no ADAPTER_MODULE.
 """
 from __future__ import annotations
 
+import logging
 import os
 import time
+from dataclasses import replace
 from functools import cached_property
 from pathlib import Path
 
@@ -70,6 +72,10 @@ class Stock:
   WARP_DIR = 'openpilot/selfdrive/modeld/models'
   WARP_NAME = 'driving_warp_{cam_w}x{cam_h}_tinygrad.pkl'
   OWNER_LOG = Path('/data/log/jetlink-owner.log')
+  # the fork's add-ons (jetlink.addons.addon.Addon, docs/addons.md): their
+  # interfaces go on the gadget, their models to the Jetson, and their
+  # settings into KEYS.addons
+  ADDONS: tuple = ()
 
   def __init__(self):
     # nothing imported here: owner_config() builds one in the owner
@@ -84,7 +90,8 @@ class Stock:
   # the interface's members, over the class attributes a fork sets
   @property
   def keys(self) -> Keys:
-    return self.KEYS
+    settings = tuple(a.setting for a in self.ADDONS if a.setting and a.setting not in self.KEYS.addons)
+    return replace(self.KEYS, addons=self.KEYS.addons + settings) if settings else self.KEYS
 
   @cached_property
   def log(self):
@@ -249,9 +256,35 @@ class Stock:
     op = cls()
     # the provisioning run starts in the checkout with it on the path, where
     # the launch script links jetlink in
-    return OwnerConfig(params_dir=op.params_dir(), keys=op.keys, chestnut_ids=cls.CHESTNUT_IDS,
+    from jetlink.openpilot.settings import FileParams
+    params_dir = op.params_dir()
+    try:
+      functions = tuple(cls.gadget_functions(FileParams(params_dir)))
+    except Exception:
+      # an add-on only ever takes work off the comma: a fork's bug here must not take the link down
+      logging.getLogger(__name__).exception("jetlink: gadget_functions failed, building the gadget without extras")
+      functions = ()
+    from jetlink.comma.functions import shared_ports
+    for message in shared_ports(functions):
+      logging.getLogger(__name__).warning("jetlink: %s", message)
+    return OwnerConfig(params_dir=params_dir, keys=op.keys, chestnut_ids=cls.CHESTNUT_IDS,
                        adapter=cls.ADAPTER_MODULE or cls.__module__, cwd=Path(BASEDIR), env={'PYTHONPATH': BASEDIR},
-                       log_file=cls.OWNER_LOG)
+                       log_file=cls.OWNER_LOG, functions=functions)
+
+  @classmethod
+  def gadget_functions(cls, params) -> tuple:
+    """The extra interfaces the owner puts on the gadget, read once as it
+    starts: ADDONS' by default, or a fork's pick from its own settings. params
+    is a jetlink.openpilot.settings.FileParams on the params store."""
+    return tuple(a.function for a in cls.ADDONS)
+
+  @classmethod
+  def addon_models(cls, params) -> tuple:
+    """The add-on models turned on now (interface.AddonModel), which a
+    provisioning run sends a Jetson that serves add-ons and lacks them. params
+    is a jetlink.openpilot.settings.FileParams on the params store; their
+    toggles go in KEYS.addons, so a change starts a run. ADDONS' by default."""
+    return tuple(m for a in cls.ADDONS for m in a.addon_models(params))
 
   @classmethod
   def main(cls) -> None:

@@ -170,6 +170,48 @@ that param, with the model's `sha256` and `ref` where it has them, so the
 fork's list can show what drives. The param's write time is when the choice
 was made: write it only when the user chooses.
 
+### Extra USB interfaces
+
+A fork's own interfaces on the gadget, next to Jetlink's, come from its
+add-ons: declare them as `ADDONS` on the adapter ([addons.md](addons.md#offload-a-model)).
+To follow a setting instead, override `gadget_functions(cls, params)`, which
+the owner calls once as it starts; `params` reads the params store as files
+(`jetlink.openpilot.settings.FileParams`):
+
+```python
+  class Adapter(Stock):
+    @classmethod
+    def gadget_functions(cls, params):
+      return (mymodel().function,) if params.get_bool('MyForkModelOnJetson') else ()
+```
+
+A change takes effect when the owner next starts, a reboot most simply.
+
+This needs a Jetlink release that has `jetlink.addons`; on an older
+one the import fails and every hook answers as the link off.
+
+Each is a vendor interface with one bulk OUT and one bulk IN endpoint. The
+name is 1 to 16 of `a-z0-9`; the class triple is how the host finds it, so it
+is vendor-specific, `(0xFF, subclass, protocol)`, and not Jetlink's
+`(0xFF, 0xFF, 0xFF)`. Jetlink links each one after its
+own interface, so Jetlink stays interface 0, mounts it at `/dev/ffs-<name>`,
+and the owner writes its descriptors and holds its `ep0`. The add-on opens
+only `ep1` (host to comma) and `ep2` (comma to host), and only once a host
+has configured the gadget (`jetlink.comma.gadget.host_attached()`): opening an
+endpoint before that costs the gadget until the comma reboots. On the host,
+claim the interface by its class triple; Jetlink's server claims only its own.
+
+For a model the Jetson serves, use [add-ons](addons.md#offload-a-model): an
+`Addon` in the adapter's `ADDONS`, which declares its interface for you, and
+`Addon.wrap` where the model loads. The Jetson gets the model while parked;
+there is no server of your own to write.
+
+USB only: a gadget built for an iPhone has none. One that cannot be described
+is logged and left out until the owner restarts, and Jetlink comes up without
+it; so is one whose `ep0` stays busy for 10 s, because an add-on from before
+still has its endpoints open. Changing which are linked unbinds the gadget, so the owner does it only
+while nothing holds the link.
+
 ## manager
 
 Upstream's `PythonProcess` never starts a process again once it has died. The
