@@ -12,6 +12,7 @@
 #   sudo scripts/comma/jetlink-usbmux.sh setup [--install] [--mode3]
 #   scripts/comma/jetlink-usbmux.sh speed
 #   scripts/comma/jetlink-usbmux.sh pair
+#   scripts/comma/jetlink-usbmux.sh preflight
 #   scripts/comma/jetlink-usbmux.sh status
 #   sudo scripts/comma/jetlink-usbmux.sh stop
 set -euo pipefail
@@ -34,6 +35,7 @@ BIN_DIR=${JETLINK_BIN_DIR:-/data/jetlink/bin}
 USBMUXD_SOCKET=${JETLINK_USBMUXD_SOCKET:-/var/run/usbmuxd}
 USBMUXD_PID=${JETLINK_USBMUXD_PID:-/dev/shm/jetlink-usbmuxd.pid}
 USBMUXD_MODE_FILE=${JETLINK_USBMUXD_MODE_FILE:-/dev/shm/jetlink-usbmuxd.mode}
+AGNOS_VERSION_FILE=${JETLINK_AGNOS_VERSION_FILE:-/VERSION}
 
 APPLE_VID=05ac
 
@@ -43,7 +45,7 @@ if [[ -d "$BIN_DIR" ]]; then
 fi
 
 usage() {
-  echo "usage: $0 setup [--install] [--mode3] | speed | pair | status | stop" >&2
+  echo "usage: $0 setup [--install] [--mode3] | speed | pair | preflight | status | stop" >&2
   exit 2
 }
 
@@ -293,6 +295,44 @@ cmd_pair() {
   idevicepair pair
 }
 
+cmd_preflight() {
+  local want_mode=${1:-variant-a} agnos_ver="unknown" mux_bin="" mux_ver="" pair_ver=""
+  if [[ -r "$AGNOS_VERSION_FILE" ]]; then
+    agnos_ver=$(trim_sysfs "$AGNOS_VERSION_FILE")
+  fi
+  echo "Preflight: kernel $(uname -r), AGNOS ${agnos_ver:-unknown}"
+
+  if [[ ! -e "$UDC_GLUE/mode" ]]; then
+    echo "jetlink-usbmux: note: UDC glue path $UDC_GLUE/mode not present (host-only or updated kernel?)"
+  fi
+
+  if mux_bin=$(command -v usbmuxd 2>/dev/null); then
+    mux_ver=$(usbmuxd --version 2>&1 | head -n 1 || true)
+    echo "Preflight usbmuxd: $mux_bin (${mux_ver:-version unknown})"
+    if [[ "$mux_bin" != "$BIN_DIR/"* && "$mux_bin" == /usr/* ]]; then
+      echo "jetlink-usbmux: WARNING: $mux_bin lives on rootfs and may not survive AGNOS OTA updates; stage static binary under $BIN_DIR" >&2
+    fi
+    if command -v strings >/dev/null 2>&1; then
+      if grep -q "USBMUXD_DEFAULT_DEVICE_MODE" < <(strings "$mux_bin" 2>/dev/null); then
+        echo "Preflight Mode 3 support: yes (USBMUXD_DEFAULT_DEVICE_MODE present)"
+      elif [[ "$want_mode" == "mode-3" ]]; then
+        echo "jetlink-usbmux: WARNING: $mux_bin lacks USBMUXD_DEFAULT_DEVICE_MODE support for --mode3; update usbmuxd" >&2
+      else
+        echo "Preflight Mode 3 support: absent in $mux_bin (Variant A unaffected)"
+      fi
+    fi
+  else
+    echo "Preflight usbmuxd: missing"
+  fi
+
+  if command -v idevicepair >/dev/null 2>&1; then
+    pair_ver=$(idevicepair --version 2>&1 | head -n 1 || true)
+    echo "Preflight idevicepair: $(command -v idevicepair) (${pair_ver:-version unknown})"
+  else
+    echo "Preflight idevicepair: missing"
+  fi
+}
+
 cmd_setup() {
   local do_install=0 want_mode="variant-a" arg
   for arg in "$@"; do
@@ -306,12 +346,14 @@ cmd_setup() {
   restore_host_mode
   setup_persistent_lockdown
   ensure_usbmuxd_binaries "$do_install"
+  cmd_preflight "$want_mode" || true
   start_usbmuxd "$want_mode"
   cmd_speed || true
 }
 
 cmd_status() {
   local mode="unknown" count=0 target="(not a symlink)" active_mode=""
+  cmd_preflight || true
   if [[ -e "$UDC_GLUE/mode" ]]; then
     mode=$(trim_sysfs "$UDC_GLUE/mode")
   fi
@@ -371,6 +413,7 @@ case "$cmd" in
   setup) cmd_setup "$@" ;;
   speed) cmd_speed ;;
   pair) cmd_pair ;;
+  preflight) cmd_preflight ;;
   status) cmd_status ;;
   stop) cmd_stop ;;
   *) usage ;;

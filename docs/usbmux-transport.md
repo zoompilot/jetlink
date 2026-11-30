@@ -138,6 +138,29 @@ Verified in CI-equivalent local tests and macOS `127.0.0.1` loopback benchmarks 
 
 Live comma 3X/four + powered 10 Gbps USB 3 hub + on-device iPhone A/B hardware benchmarks (`usbmuxd` vs. CDC-NCM) remain to be run on physical hardware.
 
+## Upstream dependency tracking & updates
+
+Because `usbmuxd` host mode depends on external contracts (`libimobiledevice/usbmuxd`, `commaai/agnos-builder` + kernel `tici_defconfig`, and `zoompilot/jetlink`), this branch includes automated tracking and maintenance tools under `scripts/upstream/`:
+
+- **[`scripts/upstream/USBMUX_PINS.json`](../scripts/upstream/USBMUX_PINS.json)**: Pins tested upstream commits for `usbmuxd`, `agnos-builder`, `agnos-kernel-sdm845`, `agnos_version`, and `zoompilot/jetlink` (plus `watched_jetlink_paths`).
+- **[`scripts/upstream/fetch_usbmux_deps.sh`](../scripts/upstream/fetch_usbmux_deps.sh)**: Sparse, blobless read-only checkout of upstream headers/configs (`--latest` to inspect upstream HEAD).
+- **[`scripts/upstream/check_usbmux_deps.py`](../scripts/upstream/check_usbmux_deps.py)**:
+  - `check <dir>`: Verifies `usbmuxd` socket path, result/message enums, plist keys, `USBMUXD_DEFAULT_DEVICE_MODE`, `/var/lib/lockdown`, and AGNOS `VERSION`, rootfs bundling, and kernel `CONFIG_USB_DWC3` / `CONFIG_USB_CONFIGFS_*` / `CONFIG_USB_NET_CDC_NCM`. Exits non-zero with remediation steps on any breaking `IMPACT`.
+  - `update-pins <dir>`: Refuses to advance pins while `IMPACT` exists; updates `USBMUX_PINS.json` cleanly once compatible.
+  - `sync-jetlink`: Reports new upstream `zoompilot/jetlink` commits and highlights any overlap with `watched_jetlink_paths` before rebasing.
+- **`scripts/comma/jetlink-usbmux.sh preflight`**: Prints AGNOS `VERSION`, kernel release, `usbmuxd` persistence check (`/data/jetlink/bin` vs. rootfs), and binary `USBMUXD_DEFAULT_DEVICE_MODE` capability.
+- **[`.github/workflows/upstream-usbmux.yml`](../.github/workflows/upstream-usbmux.yml)**: Runs pinned checks on PRs and weekly scheduled checks against upstream HEAD on the fork, opening/closing a tracking issue automatically on breaking changes.
+
+```bash
+# Audit against latest upstream usbmuxd + AGNOS and advance pins if clean
+scripts/upstream/fetch_usbmux_deps.sh /tmp/usbmux-deps --latest
+python3 scripts/upstream/check_usbmux_deps.py check /tmp/usbmux-deps
+python3 scripts/upstream/check_usbmux_deps.py update-pins /tmp/usbmux-deps
+
+# Check zoompilot/jetlink upstream drift before rebasing
+python3 scripts/upstream/check_usbmux_deps.py sync-jetlink --remote origin --branch main --fetch
+```
+
 ## References & credits
 
 - **Ethan Huang**, [*iPhone USB Speed Measurement with usbmuxd*](https://ethanhuang13.plus/iphone-usb-speed-measurement-with-usbmuxd/) — real-world `iperf3` throughput table across USB 3.2 Gen 2 (6.12 Gb/s), USB 3.0 hub (3.21 Gb/s), Apple USB 2.0 cable (303 Mb/s), and 100 Mbps Ethernet (93.8 Mb/s).
