@@ -18,10 +18,13 @@ public struct SessionPlan: Sendable, Equatable {
   public let usesGPU: Bool
   /// Runs on the Neural Engine or an NPU, so the CPU keep-warm helps it.
   public let usesNeuralEngine: Bool
+  /// Whether this session can load natively through Core ML (decided at build
+  /// time in `sessions.json`; nil for legacy caches probes at load time).
+  public let native: Bool?
 
   public init(
     model: URL, provider: String?, options: [String: String] = [:], threads: Int = 1, label: String,
-    usesGPU: Bool = false, usesNeuralEngine: Bool = false
+    usesGPU: Bool = false, usesNeuralEngine: Bool = false, native: Bool? = nil
   ) {
     self.model = model
     self.provider = provider
@@ -30,13 +33,14 @@ public struct SessionPlan: Sendable, Equatable {
     self.label = label
     self.usesGPU = usesGPU
     self.usesNeuralEngine = usesNeuralEngine
+    self.native = native
   }
 
   /// A CoreML session on `computeUnits` ("CPUAndNeuralEngine", "CPUAndGPU"
   /// or "ALL"), with CoreML's compiled model kept in `cacheDirectory` so a
   /// load does not compile again. The provider options are the ones the
   /// Python backend passes (backends/ort/__init__.py).
-  public init(model: URL, computeUnits: String, cacheDirectory: URL?) {
+  public init(model: URL, computeUnits: String, cacheDirectory: URL?, native: Bool? = nil) {
     let neuralEngine = computeUnits == "CPUAndNeuralEngine" || computeUnits == "ALL"
     var options = [
       "ModelFormat": "MLProgram",
@@ -52,7 +56,7 @@ public struct SessionPlan: Sendable, Equatable {
     }
     self.init(
       model: model, provider: "CoreML", options: options, label: "CoreML(\(computeUnits))",
-      usesGPU: computeUnits == "CPUAndGPU" || computeUnits == "ALL", usesNeuralEngine: neuralEngine)
+      usesGPU: computeUnits == "CPUAndGPU" || computeUnits == "ALL", usesNeuralEngine: neuralEngine, native: native)
   }
 }
 
@@ -73,8 +77,8 @@ public final class OrtEngine: EngineCore, @unchecked Sendable {
   public override var notes: String { "CPU keep-warm \(keepsCPUWarm ? "on" : "off")" }
   public override var coolsWhenIdle: Bool { usesNeuralEngine }
 
-  private let chain: [OrtSession]
-  private var bindings: [[OrtBinding]] = []  // [parity][session]
+  private let chain: [any EngineSession]
+  private var bindings: [[any EngineBinding]] = []  // [parity][session]
   /// How many of the chain's first sessions read only the frame, the state
   /// the engine loops and what the sessions before them made: the vision
   /// trunk, which `runAhead()` runs as soon as the frame is staged.
@@ -87,15 +91,21 @@ public final class OrtEngine: EngineCore, @unchecked Sendable {
   private let usesNeuralEngine: Bool
 
   /// `keepAlive` keeps the GPU clocked up between frames, `keepCPUWarm` the
-  /// CPU; each only where a plan runs on that unit.
-  public init(plans: [SessionPlan], device: String, keepAlive: Bool = true, keepCPUWarm: Bool = true) throws {
+  /// CPU; each only where a plan runs on that unit. When `nativeCoreML` is
+  /// true on Apple platforms, compiled single-subgraph Core ML sessions run
+  /// directly via Core ML instead of ONNX Runtime.
+  public init(plans: [SessionPlan], device: String, keepAlive: Bool = true, keepCPUWarm: Bool = true, nativeCoreML: Bool = true) throws {
     self.device = device
-    var chain: [OrtSession] = []
+    var chain: [any EngineSession] = []
     for plan in plans {
-      chain.append(try OrtSession(model: plan.model, provider: plan.provider, options: plan.options, threads: plan.threads))
+      if nativeCoreML, plan.native != false, let native = CoreMLSession.make(plan: plan) {
+        chain.append(native)
+      } else {
+        chain.append(try OrtSession(model: plan.model, provider: plan.provider, options: plan.options, threads: plan.threads, label: plan.label))
+      }
     }
     self.chain = chain
-    self.providers = plans.map(\.label)
+    self.providers = chain.map(\.label)
 
     // What the host stages: every session's inputs no earlier session
     // produces. What it can read: every session's outputs no later one reads.
@@ -148,9 +158,9 @@ public final class OrtEngine: EngineCore, @unchecked Sendable {
   /// other way round. The next_state_ output has no buffer of its own.
   private func rebind(_ pairs: [(input: String, output: String)]) throws {
     let outputOf = Dictionary(uniqueKeysWithValues: pairs.map { ($0.output, $0.input) })
-    var sets: [[OrtBinding]] = []
+    var sets: [[any EngineBinding]] = []
     for p in 0..<(pairs.isEmpty ? 1 : 2) {
-      var set: [OrtBinding] = []
+      var set: [any EngineBinding] = []
       for session in chain {
         let ins = session.inputs.map { ($0, buffer($0.name, parity: p)!) }
         let outs = session.outputs.map { spec -> (TensorSpec, UnsafeMutableRawPointer) in
@@ -158,7 +168,7 @@ public final class OrtEngine: EngineCore, @unchecked Sendable {
           // writes the buffer the state_ input reads next run
           return (spec, buffer(input, parity: p ^ 1)!)
         }
-        set.append(try OrtBinding(session: session, inputs: ins, outputs: outs))
+        set.append(try session.bind(inputs: ins, outputs: outs))
       }
       sets.append(set)
     }

@@ -54,16 +54,37 @@ final class OrtEnvironment: @unchecked Sendable {
   }
 }
 
+/// One loaded execution session (either onnxruntime or native Core ML).
+protocol EngineSession: AnyObject, Sendable {
+  var inputs: [TensorSpec] { get }
+  var outputs: [TensorSpec] { get }
+  var label: String { get }
+  func bind(
+    inputs: [(TensorSpec, UnsafeMutableRawPointer)],
+    outputs: [(TensorSpec, UnsafeMutableRawPointer)]
+  ) throws -> any EngineBinding
+}
+
+/// Caller-owned buffers bound to one session's inputs and outputs.
+protocol EngineBinding: AnyObject, Sendable {
+  func run() throws
+}
+
 /// One onnxruntime session: a model file, an execution provider with its
 /// options, and the inputs and outputs it declares.
-final class OrtSession: @unchecked Sendable {
+final class OrtSession: EngineSession, @unchecked Sendable {
   let pointer: OpaquePointer
   let inputs: [TensorSpec]
   let outputs: [TensorSpec]
+  let label: String
 
   /// `provider` nil runs the session on the CPU alone. `config` is session
   /// config entries on top of jetlink's own; `threads` the intra-op pool.
-  init(model: URL, provider: String?, options: [String: String] = [:], config: [String: String] = [:], threads: Int = 1) throws {
+  init(
+    model: URL, provider: String?, options: [String: String] = [:], config: [String: String] = [:], threads: Int = 1,
+    label: String = "ORT"
+  ) throws {
+    self.label = label
     let env = try OrtEnvironment.shared()
     var session: OpaquePointer?
     var strings: [UnsafeMutablePointer<CChar>?] = []
@@ -106,6 +127,13 @@ final class OrtSession: @unchecked Sendable {
     jl_session_release(pointer)
   }
 
+  func bind(
+    inputs: [(TensorSpec, UnsafeMutableRawPointer)],
+    outputs: [(TensorSpec, UnsafeMutableRawPointer)]
+  ) throws -> any EngineBinding {
+    try OrtBinding(session: self, inputs: inputs, outputs: outputs)
+  }
+
   private static func describe(_ session: OpaquePointer, output: Bool) throws -> [TensorSpec] {
     try TensorSpec.described(count: jl_session_io_count(session, output ? 1 : 0)) { index, name, type, dims, rank in
       try OrtError.check(jl_session_io_info(session, output ? 1 : 0, index, &name, name.count, &type, &dims, dims.count, &rank))
@@ -114,7 +142,7 @@ final class OrtSession: @unchecked Sendable {
 }
 
 /// Caller-owned buffers bound to one session's inputs and outputs.
-final class OrtBinding {
+final class OrtBinding: EngineBinding, @unchecked Sendable {
   private let pointer: OpaquePointer
 
   init(session: OrtSession, inputs: [(TensorSpec, UnsafeMutableRawPointer)], outputs: [(TensorSpec, UnsafeMutableRawPointer)]) throws {
