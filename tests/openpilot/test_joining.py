@@ -47,6 +47,11 @@ class FakeModel:
     # the large model's: why it should hand back after its last frame
     # (model_state's hold rules and the proof after a swap)
     self.behind = None
+    # stop_ahead's `wait`, call by call (model_state.JetlinkModelState.stop_ahead)
+    self.ahead_stops = []
+
+  def stop_ahead(self, wait=True):
+    self.ahead_stops.append(wait)
 
   def run(self, bufs, transforms, inputs, after_enqueue=None):
     self.calls += 1
@@ -498,6 +503,44 @@ class JoiningTest(JoiningBase):
     self.assertFalse(self.big.closed, 'a live link was closed')
     self.big.client.leave.assert_called_once()
     self.big.client.close.assert_not_called()
+
+  def test_a_retired_model_stops_sending_frames_ahead_though_its_link_is_kept(self):
+    # the early warp's thread writes to the link and holds the cameras: it
+    # stops with its model, at once on the frame loop without waiting, and is
+    # waited out by the join thread before the goodbye goes over the link
+    s = self._driving(dead=False)
+    s.frame_drop_ratio = joining.DROP_LIMIT * 2
+    at_leave = []
+    self.big.client.leave.side_effect = lambda *args, **kwargs: at_leave.append(list(self.big.ahead_stops))
+    with mock.patch.object(joining, 'REJOIN_DELAY_QUICK', 0.05):
+      self.assertEqual(self._run(s), {'from': 'small'})
+      self.assertTrue(wait_for(lambda: self.big.client.leave.called))
+    self.assertEqual(at_leave, [[False, True]])
+    self.assertFalse(self.big.closed, 'a live link was closed')
+
+  def test_frames_go_ahead_only_over_a_link_that_never_waits_and_keeps_their_order(self):
+    from jetlink.openpilot import ahead
+    from jetlink.transport.base import Transport
+    from jetlink.transport.ffs import FfsTransport
+    self.assertTrue(FfsTransport.frames_ahead)
+    self.assertFalse(Transport.frames_ahead)
+    client = SimpleNamespace(frame_parts=True, t=SimpleNamespace(frames_ahead=False))
+    early = mock.Mock(**{'off.return_value': None})
+    with mock.patch.object(ahead, 'AheadWarp', return_value=early) as made:
+      # a socket's stream: its send can wait, with the frame loop behind it
+      self.assertIsNone(joining._ahead('cameras', client, 'warp', (8, 8), mock.Mock()))
+      made.assert_not_called()
+      client.t.frames_ahead = True
+      self.assertIs(joining._ahead('cameras', client, 'warp', (8, 8), mock.Mock()), early)
+      # a camera whose rows changed after they were read, earlier this drive: off from the start, so none
+      early.off.return_value = 'RowsChanged: frame 9: rows 250-580 changed after they were read'
+      self.assertIsNone(joining._ahead('cameras', client, 'warp', (8, 8), mock.Mock()))
+      early.off.return_value = None
+      # and still only for a host that takes parts, with cameras to read
+      client.frame_parts = False
+      self.assertIsNone(joining._ahead('cameras', client, 'warp', (8, 8), mock.Mock()))
+      client.frame_parts = True
+      self.assertIsNone(joining._ahead(None, client, 'warp', (8, 8), mock.Mock()))
 
   def test_a_dead_link_is_closed_and_a_live_one_kept_whatever_went_wrong(self):
     # the client knows whether it is dead; the joining state only asks. A

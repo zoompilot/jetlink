@@ -160,6 +160,12 @@ open class EngineCore: Engine, @unchecked Sendable {
     try run()
   }
 
+  /// Nothing, for an engine that runs the model in one piece.
+  @discardableResult
+  open func runAhead() throws -> Bool { false }
+
+  open func invalidateAhead() {}
+
   /// The engine's own work for one `run()`.
   open func execute() throws {
     preconditionFailure("\(type(of: self)) does not execute")

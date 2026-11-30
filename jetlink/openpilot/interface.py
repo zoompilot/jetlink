@@ -166,6 +166,15 @@ class ModelSide(WorkerSide, Protocol):
     frame thread at a hand-back, so it zeroes the history in place and
     allocates and compiles nothing; warp.reset_queues makes one."""
 
+  def camera_clients(self) -> tuple[Any, Any] | None:
+    """Optional (OPTIONAL): VisionIPC clients of jetlink's own for the two
+    cameras the model reads, (main, extra) as modeld pairs them, connected and
+    conflating; `extra` is `main` on a device with one road camera. With them
+    jetlink warps a frame as soon as the rows its crop reads are in the
+    buffer, before camerad publishes it (ahead.AheadWarp). None, or an adapter
+    without this, is every frame warped when modeld brings it. Asked on the
+    join's thread; only the frame loop reads from the clients after."""
+
   def model_warp(self, small: Any, cam_w: int, cam_h: int, model_w: int, model_h: int) -> FrameWarp | None:
     """Optional (OPTIONAL): the warp the link sends frames through, warmed,
     or None for openpilot's driving warp pickle at warp_path (warp.Warp). For
@@ -243,7 +252,7 @@ class FrameWarp(Protocol):
 # the protocols, where a name would be a member itself; a type checker still
 # asks for these, as typing has no optional member
 OPTIONAL: dict[type, tuple[str, ...]] = {
-  ModelSide: ('small_reset', 'model_warp'),
+  ModelSide: ('small_reset', 'model_warp', 'camera_clients'),
   SmallModel: ('desire_key', 'numpy_inputs', 'lat_delay', 'PLANPLUS_CONTROL'),
   JoinedModel: ('get_action_from_model', 'constants', 'LAT_SMOOTH_SECONDS', 'LONG_SMOOTH_SECONDS', 'lat_delay'),
 }

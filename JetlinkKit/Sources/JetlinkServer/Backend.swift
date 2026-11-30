@@ -59,6 +59,16 @@ public protocol Engine: AnyObject {
   /// without what keeps the clocks up beside a comma's frames.
   func runIdle() throws
   func warm() throws -> String
+  /// Starts whatever of the model reads only the frame, which is staged, and
+  /// returns without waiting; the next `run()` does the rest. For an engine
+  /// that cannot (one plan, one session) this is nothing and `run()` is the
+  /// whole model, as it is when this was not called.
+  /// True when something was started.
+  @discardableResult
+  func runAhead() throws -> Bool
+  /// The frame was staged again since `runAhead()`: what it started is not
+  /// this frame's, and `run()` starts over.
+  func invalidateAhead()
   /// Logs the engine's own timing so far: a benchmark's end.
   func flushTiming()
   func close()
@@ -98,6 +108,9 @@ extension Engine {
   public var accelerator: String { "" }
   public var coolsWhenIdle: Bool { false }
   public func runIdle() throws { try run() }
+  @discardableResult
+  public func runAhead() throws -> Bool { false }
+  public func invalidateAhead() {}
   public func flushTiming() {}
 }
 
