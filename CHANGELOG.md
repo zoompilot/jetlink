@@ -1,4 +1,20 @@
 <!-- Each release: a "Jetlink vX.Y.Z" heading underlined with =, newest first. A release that changes the fork contract ends with a **Forks** group (docs/publishing.md). -->
+Jetlink v0.10.3
+===============
+**iPhone & iPad**
+* **Supports more devices.** Older phones that were not fast enough may now run. 33 ms on my iPhone 13 mini!
+* **Keep CPU Awake Tuning.** CPU Awake is tuned to only activate whilst in-between frames. This saves heat and reduces latency so re-enable if you turned it off. Thanks @moltenglue!
+
+**Mac**
+* **Neural Engine Only is default.** It is now the fastest on all Macs. 24 ms on an M1 Pro.
+* **Keep CPU Awake Tuning.** CPU Awake is tuned to only activate whilst in-between frames. This saves heat and reduces latency so re-enable if you turned it off. Thanks @moltenglue!
+
+**General Updates & Fixes**
+* **Frames start sooner.** The comma can send a frame's image ahead of the rest of its request to reduce end-to-end latency. On a comma four with a Jetson, a frame reaches the planner about 9 ms sooner (47 ms to 37 ms) with the Jetson's split plan on (`JETLINK_TRT_SPLIT=1`).
+
+**Forks**
+* API stays 4. New and optional: `camera_clients()` on the adapter lets Jetlink warp each frame as its rows arrive and send it ahead; without it nothing changes. Keep the transforms you pass to `model.run()` the same, bit for bit, while calibration is not moving. See [porting](https://github.com/zoompilot/jetlink/blob/main/docs/porting.md#the-early-warp).
+
 Jetlink v0.10.2
 ===============
 **iPhone & iPad**
