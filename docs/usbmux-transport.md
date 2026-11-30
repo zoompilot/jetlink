@@ -12,11 +12,28 @@ Reversing USB roles removes `u_ether` from the hot path:
 - **iPhone / iPad stays in standard USB Device mode.**
 - **`usbmuxd` on the comma** drives USB 3 bulk transfers via `libusb` and tunnels straight to a standard `127.0.0.1:5599` loopback TCP listener inside the iOS app.
 
-Because `usbmuxd` streams over raw USB 3 bulk pipes (~6.12 Gbps / ~765 MB/s measured on USB 3 iPhones) instead of `u_ether`:
+## Measured iPhone USB speeds over `usbmuxd`
 
-- A 393 KB frame takes ~0.5 ms on the wire, without UDP JFRM fallback.
-- Multi-megabyte full-frame payloads (e.g., 4 MB inputs) stay well inside the 46–50 ms per-frame driving budget.
-- The iOS app uses only public POSIX loopback sockets via `TCPListener` (`127.0.0.1:5599`) — zero USBDriverKit extensions, zero MFi hardware, and zero private iOS APIs.
+Independent `iperf3` benchmarks over `usbmuxd` by [Ethan Huang (*iPhone USB Speed Measurement with usbmuxd*)](https://ethanhuang13.plus/iphone-usb-speed-measurement-with-usbmuxd/) demonstrate why every USB hop matters and why `usbmuxd` bulk pipes sustain full-frame model payloads:
+
+| Connection & Hardware Setup | Measured Throughput ([Ethan Huang](https://ethanhuang13.plus/iphone-usb-speed-measurement-with-usbmuxd/)) | Effective Byte Rate | Derived Wire Time: 393 KB (`INFER_REQ`) | Derived Wire Time: 4 MiB (Full Frame) | Jetlink Impact |
+| --- | --- | --- | --- | --- | --- |
+| **USB 3.2 Gen 2 (10 Gb/s cable, iPhone 16 Pro Max)** | **6.12 Gb/s** | ~765 MB/s | ~0.5 ms | ~5.5 ms | Ideal headroom inside the 46–50 ms driving budget |
+| **USB 3.0 Hub (5 Gb/s rated)** | **3.21 Gb/s** | ~401 MB/s | ~1.0 ms | ~10.5 ms | Fast enough for 393 KB & 4 MiB, limited by 5 Gb/s hub |
+| **USB 2.0 (Apple stock bundled cable)** | **303 Mb/s** | ~37.9 MB/s | ~10.4 ms | ~111 ms | Triggers Jetlink USB 2 warning; cannot sustain 20 Hz full frames |
+| **100 Mbps Ethernet (comparison baseline)** | **93.8 Mb/s** | ~11.7 MB/s | ~33.5 ms | ~358 ms | Reference wired LAN baseline |
+
+*Note: Derived wire times divide Jetlink payload sizes (`393,304 B` and `4,194,304 B`) by Ethan Huang's measured `iperf3` link throughput and exclude framing/inference overhead. Avoid Apple's bundled USB 2.0 charging cables — Ethan Huang measured 303 Mb/s even below USB 2.0's 480 Mb/s signaling ceiling due to protocol overhead.*
+
+## Transport & protocol comparison
+
+| Path | USB Roles (Comma / iPhone) | Wire Mechanism | Notes & Tradeoffs |
+| --- | --- | --- | --- |
+| **Default Jetlink CDC-NCM (TCP)** | Device (`u_ether`) / Host | TCP over USB CDC-NCM (`192.168.60.1:5599`) | ~272 TCP segments per 393 KB frame (`7.35 ms/frame` on bench; [Link Protocol](link-protocol.md#frames-over-a-phones-cable)) |
+| **Default Jetlink CDC-NCM (UDP `JFRM`)** | Device (`u_ether`) / Host | ~7 equal UDP datagrams + TCP replies | Cuts comma stack cost from `7.35 ms` to `4.3 ms/frame` ([Link Protocol](link-protocol.md#frames-over-a-phones-cable)); default for current 393 KB models |
+| **Variant A: Direct `usbmuxd` (this branch)** | Host (`libusb`) / Device | Direct `/var/run/usbmuxd` plist `Connect` → `127.0.0.1:5599` | Same raw `usbmux` TCP tunnel used by Xcode and [PhotoTransfer](https://github.com/tzulunyeh/PhotoTransfer/blob/main/README.md); skips PTP/AFC bottlenecks and eliminates `iproxy` double-copy overhead |
+| **Variant B: `usbmuxd --mode3`** | Host (`cdc_ncm`) / Device (`AppleUSBDeviceNCMData`) | `USBMUXD_DEFAULT_DEVICE_MODE=3` + IP/UDP `JFRM` | Fallback A/B path per [Synacktiv](https://synacktiv.com/publications/ios-a-journey-in-the-usb-networking-stack) if Variant A TCP buffering jitters on AGNOS |
+| **Image Capture (PTP) / iMazing (AFC)** | Host / Device | PTP / Apple File Conduit | Documented by [PhotoTransfer](https://github.com/tzulunyeh/PhotoTransfer/blob/main/README.md) as severely bottlenecked for large transfers; unsuitable for 20 Hz inference |
 
 ## Opt-in design ("Full Frame Experimental Network")
 
@@ -25,10 +42,10 @@ Normal Jetlink setups are unchanged:
 - **Default (`OFF`)**: `PhoneSettings.fullFrameExperimentalNetwork` is `false`. The iOS app continues to dial the comma over the CDC-NCM USB network interface (`192.168.60.1:5599`), and `jetlink/comma/jetlink-root.sh` is untouched.
 - **Experimental (`ON`)**: Under **Settings > Connection > Full Frame Experimental Network**, toggling it on:
   - Stops CDC-NCM dialing in `PhoneServer` and binds `TCPListener` strictly to `127.0.0.1:5599` (`TCP_NODELAY = 1`, 4 MB send/receive socket buffers, pre-allocated zero-copy `FrameReader`).
-  - Does not expose a LAN socket and does not require iOS Local Network permission.
+  - Uses only public POSIX loopback sockets (`TCPListener`) — zero USBDriverKit extensions, zero MFi hardware, zero private iOS APIs, no LAN socket exposure, and no Local Network permission prompt.
   - Shows **Listening on USB (usbmuxd)** → **Connected via usbmuxd (USB 3)** in the app status views and Settings.
 
-## Architecture
+## Architecture & iOS USB device modes
 
 ### Variant A (primary): Direct `/var/run/usbmuxd` tunnel
 
@@ -42,24 +59,41 @@ Normal Jetlink setups are unchanged:
   └─ Jetlink iOS App (TCPListener strictly on 127.0.0.1:5599, TCP_NODELAY)
 ```
 
-Key design choices:
-
 - **No `iproxy` process hop**: `UsbmuxClient` speaks the binary/plist `usbmuxd` protocol (`ListDevices`, `Listen`, `Connect`) directly over `/var/run/usbmuxd` from Python (`jetlink/comma/usbmux_transport.py`), wraps the upgraded socket directly in `UsbmuxTransport(StreamTransport)`, and avoids copying multi-megabyte frames twice through an extra `iproxy` localhost proxy.
 - **Protocol v3 verbatim**: Reuses the 32-byte `JLNK` header, `INFER_REQ`, and `INFER_RESP` framing without changes.
 - **Stdlib-only comma module**: `jetlink/comma/usbmux_transport.py` imports only Python's standard library and `jetlink.transport.base`, matching the comma's minimal resident dependency footprint.
 - **Persistent lockdown trust**: `scripts/comma/jetlink-usbmux.sh` maps `/var/lib/lockdown` to `/data/jetlink/lockdown` (symlink or bind mount fallback on read-only AGNOS rootfs) so tapping **Trust This Computer** persists across comma reboots and updates.
-- **USB 3 speed & pairing diagnostics**: Both `jetlink-usbmux.sh speed` and `detect_apple_usb_speed()` inspect `/sys/bus/usb/devices/*/speed` for Apple VID `05ac` and warn immediately on 480 Mbps USB 2 fallback or unpaired devices.
 - **Event-driven auto-reconnect**: `UsbmuxReconnector` runs a background `Listen` monitor on `/var/run/usbmuxd` so cable bumps or replugs recover immediately without polling stalls.
 
-### Variant B (optional A/B): `USBMUXD_DEFAULT_DEVICE_MODE=3`
+### iOS extended USB function modes (`usbmuxd`)
 
-If a specific AGNOS kernel or device exhibits TCP buffering jitter, `scripts/comma/jetlink-usbmux.sh setup --mode3` launches `usbmuxd` with `USBMUXD_DEFAULT_DEVICE_MODE=3` so Linux's host-side `cdc_ncm` driver can be A/B benchmarked against Variant A without removing CDC-NCM gadget support.
+Modern iOS exposes selectable vendor USB configurations via `kVendorRequestSelectExtendedFunction` ([Synacktiv](https://synacktiv.com/publications/ios-a-journey-in-the-usb-networking-stack)):
 
-## Hardware setup
+| `USBMUXD_DEFAULT_DEVICE_MODE` | iOS USB Configuration | Jetlink Usage |
+| --- | --- | --- |
+| Default (Mode 1) | Standard `usbmux` bulk endpoints | **Variant A (Primary)** — direct `/var/run/usbmuxd` TCP tunnel via `libusb` |
+| Mode 2 | Valeria (QuickTime screen/audio streaming) | Unused |
+| Mode 3 (`--mode3`) | CDC-NCM (`AppleUSBDeviceNCMControl` / `AppleUSBDeviceNCMData`) | **Variant B (Optional A/B)** — Linux host-side `cdc_ncm` via `scripts/comma/jetlink-usbmux.sh setup --mode3` |
 
-1. Comma 3X or comma four with the AUX USB-C port left in USB Host mode (`jetlink-usbmux.sh setup` tears down any active CDC-NCM gadget cleanly via `jetlink-root.sh teardown`).
-2. **Powered 10 Gbps USB 3.2 Gen 2 hub** with external USB-C PD power input between the comma and iPhone/iPad so the iPhone charges from the hub's supply rather than drawing current from the comma's AUX VBUS.
-3. **10 Gbps USB 3 data cables** on every hop (standard USB 2 charging cables drop negotiation to 480 Mbps).
+## Hardware & sysfs USB speed verification
+
+Every hop must support USB 3 (see [compatible iOS devices](iphone-app.md#usb-3-matters)):
+
+| Requirement / Hop | USB 3 (Target) | USB 2 Fallback (Avoid) |
+| --- | --- | --- |
+| **Comma port** | Comma 3X / comma four AUX port in USB Host mode (`jetlink-usbmux.sh setup` runs `teardown`) | Left in CDC-NCM peripheral gadget mode |
+| **Power & hub** | **Powered 10 Gbps USB 3.2 Gen 2 hub** with external USB-C PD input (prevents AUX VBUS brownout) | Bus-powered hub or USB 2 hub |
+| **Cables** | **10 Gbps USB 3** data cables on every hop | Bundled iPhone USB 2 charging cable (caps at 480 Mbps / ~303 Mb/s actual) |
+| **iOS devices** | iPhone 15 Pro and later Pro models; USB-C iPad Pro / iPad Air / iPad mini | Non-Pro USB-C iPhones, standard iPad (10th gen / A16) |
+
+Both `scripts/comma/jetlink-usbmux.sh speed` and `detect_apple_usb_speed()` verify `/sys/bus/usb/devices/*/speed` for Apple VID `0x05ac`:
+
+| Linux `sysfs` `speed` | Mapped `LinkMedium` (`usb_speed`) | Behavior |
+| --- | --- | --- |
+| `10000` | `usb3` (`super-speed-plus`) | USB 3.2 Gen 2 ready |
+| `5000` | `usb3` (`super-speed`) | USB 3.0 ready |
+| `480` | `usb2` (`high-speed`) | Logs USB 2 warning; check 10 Gbps hub and cables |
+| `12` / `1.5` | `usb1` (`full-speed` / `low-speed`) | Logs slow USB 1.x warning |
 
 ## Commands
 
@@ -92,13 +126,23 @@ sudo scripts/comma/jetlink-usbmux.sh setup --mode3
 
 ## Verification status
 
-Verified in CI-equivalent local tests and loopback benchmarks before device/comma hardware testing:
+Verified in CI-equivalent local tests and macOS `127.0.0.1` loopback benchmarks before comma + iPhone hardware testing:
 
-- **Python tests (`tests/test_usbmux_transport.py`)**: 13/13 passing against mocked `/var/run/usbmuxd` (`ListDevices` USB filtering, `htons(5599)`, protocol v3 393 KB `INFER_REQ` + 8 KB `INFER_RESP` round-trip, `RESULT_CONNREFUSED` retries, `Listen` attach, `UsbmuxReconnector` `< 1.5 s` recovery, sysfs USB 3/USB 2 detection, pairing diagnostics, stdlib-only `-I` import isolation, synthetic `bench_link.py --usbmux`, and `jetlink-usbmux.sh`).
-- **Swift tests (`JetlinkKitTests` + `JetlinkServerTests`)**: 223/223 passing (`LinkEvent.isLoopback`, `LinkMedium` with `"transport": "usbmux"`, and `loopbackUsbmuxServer` verifying `127.0.0.1` loopback serving + 4 MB payloads with no UDP datagrams).
-- **Live `jetlink-server` loopback (`127.0.0.1`)**:
-  - 384 KiB @ 20 Hz: p50 `0.36 ms`, p99 `0.56 ms`, max `0.63 ms`, `0/90` frames > 46 ms.
-  - 4096 KiB (4 MiB) @ 20 Hz: p50 `0.98 ms`, p99 `1.71 ms`, max `1.75 ms`, `0/32` frames > 46 ms.
-- **iOS device build (`xcodebuild`)**: `** BUILD SUCCEEDED **`.
+| Check / Benchmark | Result | Notes |
+| --- | --- | --- |
+| `tests/test_usbmux_transport.py` | **13/13 passed** | Mocked `/var/run/usbmuxd` (`ListDevices`, `htons(5599)`, v3 393 KB/8 KB round-trip, `RESULT_CONNREFUSED` retry, `Listen` attach, `UsbmuxReconnector` `< 1.5 s` recovery, sysfs speed, lockdown trust diagnostics, stdlib `-I` isolation, `bench_link.py --usbmux`, `jetlink-usbmux.sh`) |
+| `JetlinkKitTests` + `JetlinkServerTests` | **223/223 passed** | `LinkEvent.isLoopback`, `LinkMedium` (`transport: usbmux`), `loopbackUsbmuxServer` (4 MiB payload + golden `tiny_queued` replay, no UDP datagrams) |
+| Live `jetlink-server` loopback (384 KiB @ 20 Hz, 90 frames) | **p50 0.36 ms · p99 0.56 ms · max 0.63 ms** | `127.0.0.1` Swift server baseline (`0/90` frames > 46 ms); excludes physical USB wire latency |
+| Live `jetlink-server` loopback (4096 KiB @ 20 Hz, 32 frames) | **p50 0.98 ms · p99 1.71 ms · max 1.75 ms** | `127.0.0.1` Swift server baseline (`0/32` frames > 46 ms); excludes physical USB wire latency |
+| `xcodebuild` (generic iOS device) | **Build succeeded** | Clean with zero warnings in modified files |
 
-Live comma + powered 10 Gbps USB 3 hub + on-device iPhone A/B measurements remain to be run on hardware.
+Live comma 3X/four + powered 10 Gbps USB 3 hub + on-device iPhone A/B hardware benchmarks (`usbmuxd` vs. CDC-NCM) remain to be run on physical hardware.
+
+## References & credits
+
+- **Ethan Huang**, [*iPhone USB Speed Measurement with usbmuxd*](https://ethanhuang13.plus/iphone-usb-speed-measurement-with-usbmuxd/) — real-world `iperf3` throughput table across USB 3.2 Gen 2 (6.12 Gb/s), USB 3.0 hub (3.21 Gb/s), Apple USB 2.0 cable (303 Mb/s), and 100 Mbps Ethernet (93.8 Mb/s).
+- **tzulunyeh**, [*PhotoTransfer*](https://github.com/tzulunyeh/PhotoTransfer/blob/main/README.md) — demonstrating wire-speed iOS USB 3.2 Gen 2 streaming via `usbmux` TCP tunnels (avoiding PTP/Image Capture and AFC/iMazing bottlenecks).
+- **Synacktiv**, [*iOS: a journey in the USB networking stack*](https://synacktiv.com/publications/ios-a-journey-in-the-usb-networking-stack) — documenting iOS USB extended function modes (`USBMUXD_DEFAULT_DEVICE_MODE=3`, `AppleUSBDeviceNCMControl` / `AppleUSBDeviceNCMData`).
+- **libimobiledevice**, [`usbmuxd`](https://github.com/libimobiledevice/usbmuxd) — open-source USB multiplexing daemon and plist socket protocol.
+- **comma.ai**, [*openpilot 0.11.2 release*](https://blog.comma.ai/0112release/) — motivating higher-bandwidth transport for future full-frame driving models.
+- **zoompilot / Jetlink**, [Link protocol](link-protocol.md) and [Set up Jetlink on iPhone or iPad](iphone-app.md) — CDC-NCM baseline (`7.35 ms` TCP vs. `4.3 ms` UDP `JFRM`) and compatible USB 3 hardware guide.
