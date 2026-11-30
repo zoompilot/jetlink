@@ -1,4 +1,14 @@
 <!-- Each release: a "Jetlink vX.Y.Z" heading underlined with =, newest first. A release that changes the fork contract ends with a **Forks** group (docs/publishing.md). -->
+Jetlink v0.10.4
+===============
+**Mac**
+* **Neural Engine Only is fast again on newer Macs.** Since v0.10.2 an M5 Max ran half of every model on the CPU, about 80 ms a frame. It is now about 11 ms.
+* **The whole model runs on the Neural Engine.** That is 2 ms a frame faster on an M5 Max than it has been before, and 1 ms faster on an M1 Pro.
+* The model is prepared again the first time it loads on Neural Engine Only.
+
+**iPhone & iPad**
+* The model is prepared again the first time it loads on Neural Engine Only, with the same changes as the Mac.
+
 Jetlink v0.10.3
 ===============
 **iPhone & iPad**
