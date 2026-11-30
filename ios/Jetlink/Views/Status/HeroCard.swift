@@ -9,6 +9,7 @@ struct StatusActions {
   var retry: () -> Void = {}
   var openSettings: () -> Void = {}
   var refreshCatalog: () -> Void = {}
+  var enterDrivingMode: () -> Void = {}
 }
 
 /// The main card: the headroom while the comma is served, and otherwise

@@ -1,14 +1,17 @@
 import JetlinkKit
 import JetlinkUI
 import SwiftUI
+import UIKit
 
 /// Is this iPhone or iPad fast enough, and does it stay fast enough? The
 /// loaded model at the comma's pace on the device alone.
 struct BenchmarkScreen: View {
   @Environment(AppModel.self) private var app
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+  @Environment(\.scenePhase) private var scenePhase
   @State private var refusal: String?
   @State private var starting = false
+  @State private var savedBrightness: CGFloat?
   /// What Compare Processors would add on disk, asked before it starts.
   @State private var comparePrompt: ComparePrompt?
 
@@ -96,6 +99,94 @@ struct BenchmarkScreen: View {
             ShareLink(item: text, preview: SharePreview("Jetlink Benchmark"))
           }
         }
+      }
+      .fullScreenCover(isPresented: Binding(get: { app.benchmarkDimmed }, set: { app.benchmarkDimmed = $0 })) {
+        dimmedBenchmarkOverlay
+      }
+      .onChange(of: running) { _, active in
+        if !active && app.benchmarkDimmed {
+          app.benchmarkDimmed = false
+        }
+      }
+    }
+  }
+
+  private var activeScreen: UIScreen? {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    return (scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)?.screen
+  }
+
+  private func dimScreen() {
+    app.updateIdleTimer(forceRefresh: true)
+    guard let screen = activeScreen else { return }
+    if savedBrightness == nil {
+      savedBrightness = screen.brightness
+    }
+    screen.brightness = min(screen.brightness, 0.05)
+    app.updateIdleTimer(forceRefresh: true)
+  }
+
+  private func restoreBrightness() {
+    guard let brightness = savedBrightness, let screen = activeScreen else { return }
+    screen.brightness = brightness
+    savedBrightness = nil
+  }
+
+  private var dimmedBenchmarkOverlay: some View {
+    ZStack {
+      Color.black.ignoresSafeArea()
+      VStack(spacing: 16) {
+        Spacer()
+        Text("Benchmark Running")
+          .font(.headline)
+          .foregroundStyle(Color.white.opacity(0.42))
+        if let event {
+          Text("\(BenchmarkClock.text(event.elapsed)) of \(BenchmarkClock.text(event.total))")
+            .font(.title3.monospacedDigit())
+            .foregroundStyle(Color.white.opacity(0.32))
+          if let frame = event.frame {
+            Text("P50 \(FrameBudgetView.ms(frame.p50)) · P99 \(FrameBudgetView.ms(frame.p99))")
+              .font(.subheadline.monospacedDigit())
+              .foregroundStyle(Color.white.opacity(0.26))
+          }
+        }
+        let thermal = app.device.health.thermal
+        if thermal == .serious || thermal == .critical {
+          Label("Phone \(thermal.title)", systemImage: thermal.symbol)
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(thermal == .critical ? Color.red.opacity(0.7) : Color.orange.opacity(0.7))
+        }
+        Spacer()
+        Button {
+          app.benchmarkDimmed = false
+        } label: {
+          Label("Show Benchmark", systemImage: "sun.max.fill")
+            .font(.body.weight(.semibold))
+            .foregroundStyle(Color.white.opacity(0.55))
+            .frame(maxWidth: 300, minHeight: 52)
+            .background(
+              RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Color.white.opacity(0.2), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .padding(.bottom, 24)
+      }
+      .padding(.horizontal, 24)
+    }
+    .statusBarHidden(true)
+    .preferredColorScheme(.dark)
+    .onAppear { dimScreen() }
+    .onDisappear {
+      restoreBrightness()
+      if app.benchmarkDimmed {
+        app.benchmarkDimmed = false
+      }
+    }
+    .onChange(of: scenePhase) { _, phase in
+      if phase == .active {
+        dimScreen()
+      } else {
+        restoreBrightness()
       }
     }
   }
@@ -228,7 +319,17 @@ struct BenchmarkScreen: View {
   private func progress(_ event: BenchmarkEvent) -> some View {
     VStack(alignment: .leading, spacing: 12) {
       figures(event)
-      cancelButton(cancel)
+      HStack(spacing: 12) {
+        Button {
+          app.benchmarkDimmed = true
+        } label: {
+          Label("Dim Screen", systemImage: "moon.fill")
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.glass)
+        .controlSize(.large)
+        cancelButton(cancel)
+      }
     }
   }
 
