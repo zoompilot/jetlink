@@ -180,6 +180,8 @@ public final class OrtBackend: EngineBackend {
   public let keepAlive: Bool
   /// Keep the CPU warm between the frames the Neural Engine or the NPU runs.
   public let keepCPUWarm: Bool
+  /// Load validated single-subgraph Core ML sessions directly through Apple's Core ML framework.
+  public let nativeCoreML: Bool
   private let preparer: any ModelPreparer
   private let chip: String
   private let log = ServerLog(category: "ort")
@@ -187,11 +189,14 @@ public final class OrtBackend: EngineBackend {
   /// `chip` names what the artifacts are valid for: on Android the SoC's
   /// model, "SM8650" (Build.SOC_MODEL), which a QNN context is compiled for.
   /// Nil is the Apple chip on Apple platforms and "cpu" elsewhere.
-  public init(profile: OrtProfile, preparer: any ModelPreparer, keepAlive: Bool = true, keepCPUWarm: Bool = true, chip: String? = nil) {
+  public init(
+    profile: OrtProfile, preparer: any ModelPreparer, keepAlive: Bool = true, keepCPUWarm: Bool = true, nativeCoreML: Bool = true, chip: String? = nil
+  ) {
     self.profile = profile
     self.preparer = preparer
     self.keepAlive = keepAlive
     self.keepCPUWarm = keepCPUWarm
+    self.nativeCoreML = nativeCoreML
     self.chip = HostChip.resolve(chip)
   }
 
@@ -245,9 +250,9 @@ public final class OrtBackend: EngineBackend {
 
   /// A session of `unit` on `model`, with today's options: the performance
   /// mode is a setting, not part of the artifact.
-  func plan(_ unit: OrtUnit, model: URL, cache: URL?) -> SessionPlan {
+  func plan(_ unit: OrtUnit, model: URL, cache: URL?, native: Bool? = nil) -> SessionPlan {
     switch unit {
-    case .coreML(let units): SessionPlan(model: model, computeUnits: units, cacheDirectory: cache)
+    case .coreML(let units): SessionPlan(model: model, computeUnits: units, cacheDirectory: cache, native: native)
     case .htp: SessionPlan(model: model, provider: "QNN", options: providerOptions(unit), label: "QNN(htp)", usesNeuralEngine: true)
     case .qnnGPU: SessionPlan(model: model, provider: "QNN", options: providerOptions(unit), label: "QNN(gpu)", usesGPU: true)
     case .cpu: SessionPlan(model: model, provider: nil, threads: HostChip.cpuThreads, label: "CPU")
@@ -258,7 +263,8 @@ public final class OrtBackend: EngineBackend {
     manifest.map { entry in
       plan(
         OrtUnit(entry: entry)!, model: artifact.appending(path: entry["model"] as! String),
-        cache: (entry["cache"] as? String).map { artifact.appending(path: $0, directoryHint: .isDirectory) })
+        cache: (entry["cache"] as? String).map { artifact.appending(path: $0, directoryHint: .isDirectory) },
+        native: entry["native"] as? Bool)
     }
   }
 
@@ -358,7 +364,7 @@ public final class OrtBackend: EngineBackend {
       report(stage, frac, msg)
     }
     let engine = try Ticker.during(interval: 2, tick) {
-      try OrtEngine(plans: plans(staged, manifest), device: deviceTag(), keepAlive: false, keepCPUWarm: false)
+      try OrtEngine(plans: plans(staged, manifest), device: deviceTag(), keepAlive: false, keepCPUWarm: false, nativeCoreML: false)
     }
     defer { engine.close() }
     let (converted, compiled) = progress.measure()
@@ -376,7 +382,23 @@ public final class OrtBackend: EngineBackend {
     if freed > 0 {
       log.info("removed \(formatBytes(freed)) of converted model the compiled one replaces")
     }
-    var meta = OrtArtifact.meta(self, manifest: manifest, providers: engine.providers, model: model, started: started)
+    // Decide native Core ML eligibility once at build time and record it in
+    // `sessions.json`, so loads do not probe `MLModel` speculatively.
+    var updatedManifest = manifest
+    for index in updatedManifest.indices {
+      guard case .coreML(let units) = OrtUnit(entry: updatedManifest[index]),
+        let modelFile = updatedManifest[index]["model"] as? String,
+        let cache = updatedManifest[index]["cache"] as? String
+      else { continue }
+      let fastPrediction = units == "CPUAndNeuralEngine" || units == "ALL"
+      updatedManifest[index]["native"] = CoreMLSession.canRunNatively(
+        model: staged.appending(path: modelFile),
+        cache: staged.appending(path: cache, directoryHint: .isDirectory),
+        computeUnits: units,
+        fastPrediction: fastPrediction)
+    }
+    try OrtArtifact.writeManifest(updatedManifest, in: staged)
+    var meta = OrtArtifact.meta(self, manifest: updatedManifest, providers: engine.providers, model: model, started: started)
     if let limit = profile.visionWeightLimit {
       meta["vision_weight_limit"] = limit
     }
@@ -452,7 +474,7 @@ public final class OrtBackend: EngineBackend {
     }
     let what = profile.usesCoreML ? "the CoreML model" : "the model"
     let (engine, seconds) = try Artifact.load(artifact, meta: meta, what: what, report: report) {
-      try OrtEngine(plans: plans(artifact, manifest), device: deviceTag(), keepAlive: keepAlive, keepCPUWarm: keepCPUWarm)
+      try OrtEngine(plans: plans(artifact, manifest), device: deviceTag(), keepAlive: keepAlive, keepCPUWarm: keepCPUWarm, nativeCoreML: nativeCoreML)
     }
     log.info("onnxruntime sessions on \(profile.rawValue) in \(String(format: "%.1f", seconds)) s: \(engine.providers.joined(separator: " then "))")
     return engine
