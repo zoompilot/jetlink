@@ -128,8 +128,10 @@ public final class TCPTransport: @unchecked Sendable {
 
   /// A port and a new token for the comma to send frames to as datagrams,
   /// or nil off the cable: only CDC-NCM (`medium == .usb`) is offered them.
-  /// USB Host-mode usbmuxd tunnels report `.usb3`/`.usb2` over loopback and
-  /// bypass `u_ether`'s segment bottleneck, so they stay on TCP directly.
+  /// CDC-NCM reaches ~4.3 ms/frame at best on 393 KB frames with UDP JFRM
+  /// (~7.35 ms over TCP) because of Linux 4.9 `u_ether`; USB Host-mode
+  /// usbmuxd tunnels report `.usb3`/`.usb2` over loopback and bypass `u_ether`,
+  /// targeting multi-MB full-frame payloads over raw TCP directly.
   /// The session's loop thread calls this, as it calls `recv()`.
   public func offerDatagrams() -> (port: UInt16, token: UInt32)? {
     guard medium == .usb || TCPTransport.datagramsAnyPeer else { return nil }

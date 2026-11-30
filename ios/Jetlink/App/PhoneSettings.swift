@@ -29,8 +29,9 @@ final class PhoneSettings {
 
   /// Opt-in USB Host-mode listener on 127.0.0.1:5599 for testing full-frame
   /// models via usbmuxd. Defaults to `false` so normal users stay on the
-  /// standard CDC-NCM dial setup; binds strictly to loopback so LAN exposure
-  /// and Local Network permission are avoided.
+  /// standard CDC-NCM dial setup (~4.3 ms/frame best case with UDP JFRM at
+  /// 393 KB, ~7.35 ms TCP, which cannot scale cleanly to ~4 MiB full frames);
+  /// binds strictly to loopback so LAN exposure and Local Network permission are avoided.
   var fullFrameExperimentalNetwork: Bool {
     didSet { defaults.set(fullFrameExperimentalNetwork, forKey: Keys.fullFrameExperimentalNetwork) }
   }

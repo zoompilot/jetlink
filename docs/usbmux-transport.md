@@ -4,7 +4,11 @@ Opt-in experimental transport that reverses USB roles between the comma and an i
 
 ## Why this exists
 
-In standard iOS mode (`jetlink-root.sh gadget --ios`), the comma acts as a composite USB gadget (`u_ether` CDC-NCM) and the iPhone acts as the USB host. On the comma's Linux 4.9 `u_ether` gadget driver, sending a 393 KB `INFER_REQ` frame adds ~8 ms of transport overhead (and required `JFRM` UDP datagram chunking to bypass TCP segment limits).
+In standard iOS mode (`jetlink-root.sh gadget --ios`), the comma acts as a composite USB gadget (`u_ether` CDC-NCM) and the iPhone acts as the USB host. Even at best on USB 3 SuperSpeed with every AGNOS kernel tuning enabled (UDP `JFRM` datagrams, core-6 RPS receive steering, `NOTRACK` conntrack bypass, and 4 MB socket buffers):
+
+- **CDC-NCM over UDP `JFRM` (current best case, 393 KB)**: **`~4.3 ms`** per frame on the bench (`~7` UDP datagrams; see [`jetlink/protocol.py`](../jetlink/protocol.py) and [Link Protocol](link-protocol.md#frames-over-a-phones-cable)).
+- **CDC-NCM over TCP (393 KB)**: **`~7.35–7.7 ms`** per frame (`~272` TCP segments), degrading to `12.4 ms` mean (`36–47 ms` p90) if receive interrupts contend with real-time threads, plus `~5 ms` more on USB 2 fallback (`480 Mbps`).
+- **4 MiB Full Frame bottleneck (~10.7x larger than 393 KB)**: Scaling even CDC-NCM's best-case `~4.3 ms` `u_ether` stack cost linearly to a ~4 MiB full-frame payload approaches ~45+ ms in transport alone—consuming virtually the entire 46–50 ms driving budget before model inference starts.
 
 Reversing USB roles removes `u_ether` from the hot path:
 
@@ -27,13 +31,13 @@ Independent `iperf3` benchmarks over `usbmuxd` by [Ethan Huang (*iPhone USB Spee
 
 ## Transport & protocol comparison
 
-| Path | USB Roles (Comma / iPhone) | Wire Mechanism | Notes & Tradeoffs |
-| --- | --- | --- | --- |
-| **Default Jetlink CDC-NCM (TCP)** | Device (`u_ether`) / Host | TCP over USB CDC-NCM (`192.168.60.1:5599`) | ~272 TCP segments per 393 KB frame (`7.35 ms/frame` on bench; [Link Protocol](link-protocol.md#frames-over-a-phones-cable)) |
-| **Default Jetlink CDC-NCM (UDP `JFRM`)** | Device (`u_ether`) / Host | ~7 equal UDP datagrams + TCP replies | Cuts comma stack cost from `7.35 ms` to `4.3 ms/frame` ([Link Protocol](link-protocol.md#frames-over-a-phones-cable)); default for current 393 KB models |
-| **Variant A: Direct `usbmuxd` (this branch)** | Host (`libusb`) / Device | Direct `/var/run/usbmuxd` plist `Connect` → `127.0.0.1:5599` | Same raw `usbmux` TCP tunnel used by Xcode and [PhotoTransfer](https://github.com/tzulunyeh/PhotoTransfer/blob/main/README.md); skips PTP/AFC bottlenecks and eliminates `iproxy` double-copy overhead |
-| **Variant B: `usbmuxd --mode3`** | Host (`cdc_ncm`) / Device (`AppleUSBDeviceNCMData`) | `USBMUXD_DEFAULT_DEVICE_MODE=3` + IP/UDP `JFRM` | Fallback A/B path per [Synacktiv](https://synacktiv.com/publications/ios-a-journey-in-the-usb-networking-stack) if Variant A TCP buffering jitters on AGNOS |
-| **Image Capture (PTP) / iMazing (AFC)** | Host / Device | PTP / Apple File Conduit | Documented by [PhotoTransfer](https://github.com/tzulunyeh/PhotoTransfer/blob/main/README.md) as severely bottlenecked for large transfers; unsuitable for 20 Hz inference |
+| Path | USB Roles (Comma / iPhone) | Wire Mechanism | Best-Case Latency (393 KB) | 4 MiB Full Frame Outlook | Notes & Tradeoffs |
+| --- | --- | --- | --- | --- | --- |
+| **Default Jetlink CDC-NCM (TCP)** | Device (`u_ether`) / Host | TCP over USB CDC-NCM (`192.168.60.1:5599`) | **`7.35–7.7 ms`** (`12.4 ms` if RT contends) | Misses budget (~75–80+ ms extrapolated) | ~272 TCP segments per 393 KB frame on AGNOS 4.9 `u_ether` ([Link Protocol](link-protocol.md#frames-over-a-phones-cable)) |
+| **Default Jetlink CDC-NCM (UDP `JFRM`)** | Device (`u_ether`) / Host | ~7 equal UDP datagrams + TCP replies | **`~4.3 ms`** | Tight / ~45+ ms extrapolated | **Current best case for CDC-NCM** with RPS core-6 + `NOTRACK` + 4 MB buffers; ideal for 393 KB, tight for multi-MB frames |
+| **Variant A: Direct `usbmuxd` (this branch)** | Host (`libusb`) / Device | Direct `/var/run/usbmuxd` plist `Connect` → `127.0.0.1:5599` | ~0.5 ms theoretical wire time (`6.12 Gb/s` USB 3.2 Gen 2; HW A/B TBD) | ~5.5 ms theoretical wire time | Same raw `usbmux` TCP tunnel used by Xcode and [PhotoTransfer](https://github.com/tzulunyeh/PhotoTransfer/blob/main/README.md); eliminates `u_ether` and `iproxy` double-copy overhead |
+| **Variant B: `usbmuxd --mode3`** | Host (`cdc_ncm`) / Device (`AppleUSBDeviceNCMData`) | `USBMUXD_DEFAULT_DEVICE_MODE=3` + IP/UDP `JFRM` | Fallback A/B target (< 6 ms p99) | Host-side `cdc_ncm` A/B target | Fallback per [Synacktiv](https://synacktiv.com/publications/ios-a-journey-in-the-usb-networking-stack) if Variant A TCP buffering jitters on AGNOS |
+| **Image Capture (PTP) / iMazing (AFC)** | Host / Device | PTP / Apple File Conduit | Unsuitable | Unsuitable | Documented by [PhotoTransfer](https://github.com/tzulunyeh/PhotoTransfer/blob/main/README.md) as severely bottlenecked for large transfers |
 
 ## Opt-in design ("Full Frame Experimental Network")
 

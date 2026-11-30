@@ -6,6 +6,12 @@ See the LICENSE file in the root directory for more details.
 
 Direct usbmuxd transport for iOS in USB Host mode on the comma.
 
+Default CDC-NCM gadget networking (`u_ether` on AGNOS Linux 4.9) reaches
+~4.3 ms/frame at best on 393 KB payloads with UDP JFRM (~7.35-7.7 ms over TCP),
+leaving minimal headroom if payloads scale ~10x to ~4 MiB full-frame models.
+Reversing USB roles lets `usbmuxd` drive raw USB 3 bulk pipes (~6.12 Gb/s
+measured on USB 3.2 Gen 2 iPhones) directly to 127.0.0.1:5599 in the iOS app.
+
 Instead of spawning iproxy as an extra localhost-to-localhost copy process,
 UsbmuxClient speaks usbmuxd's lightweight plist protocol directly over
 /var/run/usbmuxd, upgrades the Unix socket to a USB 3 bulk TCP tunnel targeting
