@@ -65,6 +65,9 @@ final class AppModel {
     state.catalogUnavailable = models.catalog?.error != nil && (models.catalog?.models.isEmpty ?? true)
     state.usbmuxMode = settings.fullFrameExperimentalNetwork
     state.localNetworkDenied = !settings.fullFrameExperimentalNetwork && localNetwork.state == .denied
+    state.handoffTitle = server.handoffNotice?.title
+    state.handoffDetail = server.handoffNotice?.detail
+    state.handoffSymbol = server.handoffNotice?.symbol
     return state
   }
 

@@ -21,6 +21,7 @@ final class PhoneServer: ServerControlling {
   /// The last ten seconds of frames, refreshed once a second while serving.
   private(set) var recent: StatsEvent?
   private(set) var lastFailure: String?
+  private(set) var handoffNotice: HandoffNotice?
   let modelEvents: AsyncStream<ControlEvent>
   /// The profile the running server was started on.
   private(set) var profile = Processor.fallback
@@ -29,6 +30,30 @@ final class PhoneServer: ServerControlling {
   @ObservationIgnored private var profileOverride: OrtProfile?
   /// A model on its way to a server on its own profile (`followModel`).
   @ObservationIgnored private var following: String?
+
+  struct HandoffNotice: Equatable {
+    let title: String
+    let detail: String
+    let symbol: String
+
+    static let switching = HandoffNotice(
+      title: "Switching Comma to usbmuxd",
+      detail: "Asking the comma to leave CDC-NCM gadget mode and enter USB Host mode.",
+      symbol: "arrow.triangle.2.circlepath")
+    static let tapTrust = HandoffNotice(
+      title: "Unlock & Tap \"Trust This Computer\"",
+      detail: "If prompted on your iPhone, tap Trust so the comma can connect over usbmuxd.",
+      symbol: "lock.shield")
+    static let missingUsbmuxd = HandoffNotice(
+      title: "Install usbmuxd on Comma",
+      detail: "Run scripts/comma/jetlink-usbmux.sh install on your comma once so usbmuxd runs.",
+      symbol: "exclamationmark.triangle.fill")
+    static let unsupportedComma = HandoffNotice(
+      title: "Comma Not Updated for usbmuxd",
+      detail:
+        "Deploy this Jetlink branch to your comma, or turn Full Frame Experimental Network off.",
+      symbol: "cable.connector.slash")
+  }
 
   /// How far back the dashboard's headline reaches.
   static let recentWindow: TimeInterval = 10
@@ -42,6 +67,8 @@ final class PhoneServer: ServerControlling {
   private var server: Server? { embedded?.server }
   @ObservationIgnored private var consumeTask: Task<Void, Never>?
   @ObservationIgnored private var recentTask: Task<Void, Never>?
+  @ObservationIgnored private var handoffTask: Task<Void, Never>?
+  @ObservationIgnored private var ncmAdvertiser: NcmHandoffAdvertiser?
   @ObservationIgnored private let log = Logger(subsystem: "io.zoompilot.jetlink", category: "app")
 
   /// What the in-process server logs, for a Logs view.
@@ -99,10 +126,106 @@ final class PhoneServer: ServerControlling {
   }
 
   private func updateDial() {
-    // In Full Frame Experimental Network mode the comma connects into 127.0.0.1:5599 over usbmuxd,
-    // so suppress CDC-NCM outbound dialing even if a virtual cable interface is present.
-    let target = (settings.fullFrameExperimentalNetwork || network.cable == nil) ? nil : PhoneServer.commaDial
-    server?.setDial(target)
+    let wantUsbmux = settings.fullFrameExperimentalNetwork
+    let hasCable = network.cable != nil
+    let connected = link.state == .connected
+
+    if wantUsbmux {
+      ncmAdvertiser?.stop()
+      ncmAdvertiser = nil
+      // In Full Frame Experimental Network mode the comma connects into 127.0.0.1:5599 over usbmuxd,
+      // so suppress CDC-NCM outbound dialing even if a CDC-NCM cable interface is temporarily present.
+      server?.setDial(nil)
+
+      if runState == .serving && hasCable && !connected {
+        startUsbmuxHandoffLoop()
+      } else {
+        handoffTask?.cancel()
+        handoffTask = nil
+        if connected {
+          handoffNotice = nil
+        } else if handoffNotice == .switching {
+          handoffNotice = .tapTrust
+        } else if handoffNotice == .missingUsbmuxd || handoffNotice == .unsupportedComma {
+          handoffNotice = nil
+        }
+      }
+    } else {
+      handoffTask?.cancel()
+      handoffTask = nil
+      handoffNotice = nil
+      if runState == .serving {
+        ensureNcmAdvertiser()
+      } else {
+        ncmAdvertiser?.stop()
+        ncmAdvertiser = nil
+      }
+      server?.setDial(hasCable ? PhoneServer.commaDial : nil)
+    }
+  }
+
+  private func ensureNcmAdvertiser() {
+    if let ncmAdvertiser {
+      ncmAdvertiser.reopenIfNeeded()
+      return
+    }
+    let advertiser = NcmHandoffAdvertiser(port: UsbmuxHandoff.port)
+    do {
+      try advertiser.start()
+      ncmAdvertiser = advertiser
+    } catch {
+      log.warning("could not start NCM handoff advertiser: \(String(describing: error))")
+    }
+  }
+
+  private func startUsbmuxHandoffLoop() {
+    guard handoffTask == nil else { return }
+    handoffTask = Task { [weak self] in
+      while !Task.isCancelled {
+        guard let self,
+          self.runState == .serving,
+          self.settings.fullFrameExperimentalNetwork,
+          self.network.cable != nil,
+          self.link.state != .connected
+        else { break }
+
+        if self.handoffNotice == nil {
+          self.handoffNotice = .switching
+        }
+
+        let host = NetworkInterfaces.commaAddress
+        let result = await Task.detached {
+          UsbmuxHandoff.requestUsbmux(host: host)
+        }.value
+
+        guard !Task.isCancelled else { break }
+
+        let delaySeconds: Double
+        switch result {
+        case .accepted:
+          self.note(.info, "comma accepted usbmuxd handoff; switching to USB Host mode")
+          self.handoffNotice = .tapTrust
+          delaySeconds = 3.0
+        case .missingUsbmuxd:
+          self.note(.warning, "comma reported usbmuxd is not installed")
+          self.handoffNotice = .missingUsbmuxd
+          delaySeconds = 10.0
+        case .unsupported:
+          self.note(
+            .warning,
+            "comma handoff port refused; update comma or toggle experimental network off"
+          )
+          self.handoffNotice = .unsupportedComma
+          delaySeconds = 10.0
+        case .unreachable:
+          delaySeconds = 2.0
+        }
+        try? await Task.sleep(for: .seconds(delaySeconds))
+      }
+      if !Task.isCancelled {
+        self?.handoffTask = nil
+      }
+    }
   }
 
   // MARK: lifecycle
@@ -157,6 +280,11 @@ final class PhoneServer: ServerControlling {
   private func tearDown(release: Bool) {
     recentTask?.cancel()
     recentTask = nil
+    handoffTask?.cancel()
+    handoffTask = nil
+    ncmAdvertiser?.stop()
+    ncmAdvertiser = nil
+    handoffNotice = nil
     embedded?.stop(releasingEngine: release)
     consumeTask?.cancel()
     consumeTask = nil
@@ -189,6 +317,9 @@ final class PhoneServer: ServerControlling {
 
   /// iOS takes a suspended app's listening socket; listen again on the way back.
   func becameActive() {
+    if runState == .serving, !settings.fullFrameExperimentalNetwork {
+      ncmAdvertiser?.reopenIfNeeded()
+    }
     guard runState == .serving, let server, !server.isListening else { return }
     do {
       try server.reopenListener()
@@ -262,8 +393,14 @@ final class PhoneServer: ServerControlling {
     if !state.apply(event) {
       modelEventsContinuation.yield(event)
     }
-    if case .link(let value) = event, value.state != .connected {
-      recent = nil
+    if case .link(let value) = event {
+      if value.state == .connected {
+        handoffNotice = nil
+        handoffTask?.cancel()
+        handoffTask = nil
+      } else {
+        recent = nil
+      }
     }
     if case .engine(let value) = event, let sha256 = value.sha256 {
       followModel(sha256)

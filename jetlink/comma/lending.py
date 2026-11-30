@@ -105,6 +105,8 @@ class Loan:
     # a phone is the host: the link is its dial, taken by accept, and the
     # endpoint files are left alone. The owner's answer says (_take)
     self.cable = False
+    # on usbmuxd the comma connects to 127.0.0.1:5599 over /var/run/usbmuxd
+    self.usbmux = False
     # the cable listener, bound on the first accept and kept for the loan
     self._srv: socket.socket | None = None
     self.bound: tuple | None = None
@@ -210,6 +212,7 @@ class Loan:
       return None
     self.mount, self.udc = str(reply['mount']), str(reply['udc'])
     self.cable = bool(reply.get('cable'))
+    self.usbmux = bool(reply.get('usbmux'))
     return reply
 
   def close(self) -> None:
@@ -262,6 +265,8 @@ def _ask(conn: socket.socket, buf: bytearray, name: str, deadline: float) -> dic
 
 
 def _what_was_lent(reply: dict) -> str:
+  if reply.get('usbmux'):
+    return "the usbmux link"
   if reply.get('cable'):
     return "the cable link"
   return f"the gadget (udc {reply.get('udc')})"
@@ -466,10 +471,12 @@ class Lender:
 
   def __init__(self, lendable: Callable[[], bool], bounce: Callable[[], bool],
                path: Path | None = None, cable: Callable[[], bool] | None = None,
-               vacate: Callable[[], None] | None = None, server: Callable[[str, dict], None] | None = None):
+               vacate: Callable[[], None] | None = None, server: Callable[[str, dict], None] | None = None,
+               usbmux: Callable[[], bool] | None = None):
     self._lendable = lendable
     self._bounce = bounce
     self._cable = cable or (lambda: False)
+    self._usbmux = usbmux or (lambda: False)
     self._vacate = vacate or (lambda: None)
     self._server = server
     # what this borrower was last told it has, so each change is logged once
@@ -561,8 +568,8 @@ class Lender:
       finally:
         conn.close()
         if self._lent.is_set():
-          gadget.log.warning("jetlink: %s handed the %s back", self.borrower or 'the borrower',
-                             'cable link' if self._told == 'cable' else 'gadget')
+          kind = 'usbmux link' if self._told == 'usbmux' else ('cable link' if self._told == 'cable' else 'gadget')
+          gadget.log.warning("jetlink: %s handed the %s back", self.borrower or 'the borrower', kind)
         # the owner's step listens for the phone again, now that the port is free
         self._told = ''
         self._lent.clear()
@@ -593,6 +600,10 @@ class Lender:
     if op == 'borrow':
       self.borrower = str(msg.get('name') or 'a borrower')
       self._lent.set()
+      if self._usbmux():
+        self._tell('usbmux', "jetlink: lending the usbmux link to %s", self.borrower)
+        _send(conn, {'ok': True, 'usbmux': True, 'cable': False, 'udc': '', 'mount': ''})
+        return
       if self._cable():
         # a phone: the link is its dial, which the borrower listens for
         # itself; the owner's listener and the dial it holds go first, so the

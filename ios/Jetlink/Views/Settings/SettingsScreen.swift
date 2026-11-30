@@ -96,7 +96,7 @@ struct SettingsScreen: View {
       Text("Connection")
     } footer: {
       Text(
-        "Off uses the default Jetlink USB setup. Turn on to test full-frame models over comma USB Host mode (usbmuxd on 127.0.0.1:5599): connect through a powered 10 Gbps USB 3 hub and tap Trust when prompted."
+        "Off uses the default Jetlink USB setup. Turn on to test full-frame models over comma USB Host mode (usbmuxd on 127.0.0.1:5599): connect over USB 3, unlock your iPhone, and tap \"Trust This Computer\" if prompted. Turning it off switches the comma back automatically."
       )
     }
   }

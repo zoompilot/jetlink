@@ -39,15 +39,17 @@ Independent `iperf3` benchmarks over `usbmuxd` by [Ethan Huang (*iPhone USB Spee
 | **Variant B: `usbmuxd --mode3`** | Host (`cdc_ncm`) / Device (`AppleUSBDeviceNCMData`) | `USBMUXD_DEFAULT_DEVICE_MODE=3` + IP/UDP `JFRM` | Fallback A/B target (< 6 ms p99) | Host-side `cdc_ncm` A/B target | Fallback per [Synacktiv](https://synacktiv.com/publications/ios-a-journey-in-the-usb-networking-stack) if Variant A TCP buffering jitters on AGNOS |
 | **Image Capture (PTP) / iMazing (AFC)** | Host / Device | PTP / Apple File Conduit | Unsuitable | Unsuitable | Documented by [PhotoTransfer](https://github.com/tzulunyeh/PhotoTransfer/blob/main/README.md) as severely bottlenecked for large transfers |
 
-## Opt-in design ("Full Frame Experimental Network")
+## Opt-in design ("Full Frame Experimental Network") & seamless switching
 
-Normal Jetlink setups are unchanged:
+Normal Jetlink setups remain unchanged (`Settings > Models > Jetlink = iOS` on the comma), and a single iOS toggle switches both ends automatically whether you plug the cable in **before comma power-on** or **after comma boot**:
 
-- **Default (`OFF`)**: `PhoneSettings.fullFrameExperimentalNetwork` is `false`. The iOS app continues to dial the comma over the CDC-NCM USB network interface (`192.168.60.1:5599`), and `jetlink/comma/jetlink-root.sh` is untouched.
+- **Default (`OFF`)**: `PhoneSettings.fullFrameExperimentalNetwork` is `false`. The iOS app dials the comma over the CDC-NCM USB network interface (`192.168.60.1:5599`), and listens on `127.0.0.1:5600` (`NcmHandoffAdvertiser`, returning `"NCM\n"`). If the comma was left in `usbmux` mode, `jetlinkd` detects `"NCM\n"`, clears `/data/jetlink/transport_mode`, stops `usbmuxd`, and rebuilds the CDC-NCM gadget.
 - **Experimental (`ON`)**: Under **Settings > Connection > Full Frame Experimental Network**, toggling it on:
   - Stops CDC-NCM dialing in `PhoneServer` and binds `TCPListener` strictly to `127.0.0.1:5599` (`TCP_NODELAY = 1`, 4 MB send/receive socket buffers, pre-allocated zero-copy `FrameReader`).
   - Uses only public POSIX loopback sockets (`TCPListener`) — zero USBDriverKit extensions, zero MFi hardware, zero private iOS APIs, no LAN socket exposure, and no Local Network permission prompt.
-  - Shows **Listening on USB (usbmuxd)** → **Connected via usbmuxd (USB 3)** in the app status views and Settings.
+  - Sends `"USBMUX\n"` to `jetlinkd`'s sideband listener (`192.168.60.1:5600`) whenever the CDC-NCM interface is present. `jetlinkd` persists `/data/jetlink/transport_mode = usbmux`, tears down the CDC-NCM gadget, forces USB Host (`dfp` via `DR_Swap`/`PR_Swap`), starts `usbmuxd`, and runs `idevicepair` automatically so iOS pops **"Trust This Computer?"** on first pairing.
+  - Because `transport_mode` is persisted in `/data/jetlink/transport_mode`, booting the comma with the iPhone already plugged in starts `jetlinkd` directly in USB Host (`usbmuxd`) mode. Setting **Jetlink = Off** on the comma resets `transport_mode` back to CDC-NCM as an escape hatch.
+  - Shows **Listening on USB (usbmuxd)** → **Connected via usbmuxd (USB 3)** in the app status views and Settings, and turns the comma's eGPU indicator green when driving.
 
 ## Architecture & iOS USB device modes
 
@@ -101,10 +103,19 @@ Both `scripts/comma/jetlink-usbmux.sh speed` and `detect_apple_usb_speed()` veri
 
 ## Commands
 
-On the iPhone/iPad:
-1. Open **Settings > Connection** and turn on **Full Frame Experimental Network**.
+### Live openpilot (automatic via iOS toggle)
+On your Mac:
+```bash
+# Deploy this Jetlink branch to the comma (keep openpilot Jetlink setting on iOS)
+scripts/deploy_to_comma.sh comma@<comma-ip>
+```
+On the comma (one-time setup to install `usbmuxd` + `idevicepair` + persistent `/data/jetlink/lockdown`):
+```bash
+sudo bash /data/openpilot/jetlink_repo/scripts/comma/jetlink-usbmux.sh install --remount-rw
+```
+Then toggle **Settings > Connection > Full Frame Experimental Network** on/off in the Jetlink iOS app. Unlock the iPhone and tap **Trust This Computer** when prompted.
 
-On the comma:
+### Standalone manual setup & benchmarks (optional)
 ```bash
 # Tear down CDC-NCM gadget, map /data/jetlink/lockdown, start usbmuxd
 sudo scripts/comma/jetlink-usbmux.sh setup --install

@@ -91,13 +91,13 @@ def _write(path: Path, text: str | None, what: str) -> bool:
 
 def link_state() -> tuple[str | None, str | None]:
   """The link record in one read: the gadget the owner built, 'cable' for
-  iOS (the phone's network interface on the gadget) or 'usb', and on the
-  cable the phone's address while a link is up. (None, None) before the
-  owner has said."""
+  iOS (the phone's network interface on the gadget), 'usbmux' (USB Host-mode
+  usbmuxd), or 'usb', and on the cable/usbmux the phone's address/id while a
+  link is up. (None, None) before the owner has said."""
   record = read(LINK).split()
-  if record[:1] not in (['cable'], ['usb']):
+  if record[:1] not in (['cable'], ['usb'], ['usbmux']):
     return None, None
-  return record[0], (record[1] if record[0] == 'cable' and len(record) > 1 else None)
+  return record[0], (record[1] if record[0] in ('cable', 'usbmux') and len(record) > 1 else None)
 
 
 def link_kind(mode: str | None = None) -> str:
@@ -105,7 +105,7 @@ def link_kind(mode: str | None = None) -> str:
   the caller read it, stands in only until the owner has said: it may have
   moved and be waiting for the car to park. Without either, 'usb'."""
   kind, _ = link_state()
-  return kind or ('cable' if mode == 'ios' else 'usb')
+  return kind or ('usbmux' if mode == 'usbmux' else ('cable' if mode == 'ios' else 'usb'))
 
 
 def link_peer() -> str | None:
@@ -254,6 +254,12 @@ def build_error() -> str | None:
   return _status_error(GADGET_STATUS)
 
 
+def usbmux_active() -> bool:
+  """True when the comma is actively hosting the iPhone via usbmuxd."""
+  from jetlink.comma import usbmux_host
+  return usbmux_host.usbmux_active()
+
+
 def gadget_error() -> str | None:
   """Why the link is unavailable, if it is: the gadget could not be built, or
   it was and nothing can borrow it from the owner.
@@ -261,6 +267,9 @@ def gadget_error() -> str | None:
   Both happen in the owner, nowhere a user would look, so this is how the
   reason reaches the panels.
   """
+  from jetlink.comma import usbmux_host
+  if usbmux_host.usbmux_status() is not None:
+    return _status_error(usbmux_host.USBMUX_STATUS) or _status_error(LENDER_STATUS)
   return build_error() or _status_error(LENDER_STATUS)
 
 
@@ -297,7 +306,11 @@ def udc_state() -> str | None:
 
 
 def host_attached() -> bool:
-  """Has a host (the Jetson) enumerated and configured us?"""
+  """Has a host (the Jetson) enumerated and configured us, or is an Apple
+  device attached while running in USB Host (usbmuxd) mode?"""
+  if usbmux_active():
+    from jetlink.comma import usbmux_host
+    return usbmux_host.apple_attached()
   return udc_state() == "configured"
 
 
@@ -344,7 +357,7 @@ def wait_for_host(timeout: float, bounce=None, should_stop=None, report=None, mo
   it is the dial that proved it is there. `mode` is the link setting, for
   before the owner has recorded which gadget it built (link_kind).
   """
-  if link_kind(mode) == 'cable':
+  if link_kind(mode) in ('cable', 'usbmux'):
     return True
   deadline = time.monotonic() + timeout
   stalled_since = None
@@ -408,7 +421,7 @@ def net_up() -> bool:
 
 
 def link_configured() -> bool:
-  """Can we even attempt a link? The gadget exists.
+  """Can we even attempt a link? The gadget exists, or usbmuxd host mode is active.
 
   Not host_attached(): the UDC only binds when something opens ep0, and nothing
   opens ep0 unless the link looks usable. Waiting for a host deadlocks.
@@ -416,6 +429,10 @@ def link_configured() -> bool:
   The cable too: a phone is on the gadget's own network interface, which
   exists only while ep0 is held.
   """
+  from jetlink.comma import usbmux_host
+  mux_status = usbmux_host.usbmux_status()
+  if mux_status is not None:
+    return mux_status == 'ok' and usbmux_host.USBMUXD_SOCKET.exists()
   if build_error() is not None:
     return False
   try:

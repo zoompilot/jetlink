@@ -38,6 +38,10 @@ struct StatusState: Equatable {
   var slowWarning: String?
   /// Opt-in Full Frame Experimental Network (USB Host-mode usbmuxd on 127.0.0.1:5599).
   var usbmuxMode = false
+  /// Sideband handoff status / actionable guidance while waiting to switch to usbmuxd.
+  var handoffTitle: String?
+  var handoffDetail: String?
+  var handoffSymbol: String?
 
   var isUsbmuxConnection: Bool { usbmuxMode || link.isLoopback }
 

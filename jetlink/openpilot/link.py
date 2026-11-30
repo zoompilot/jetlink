@@ -77,6 +77,14 @@ def connect(log, loan, deadline: float | None = None, name: str | None = None, w
   from jetlink.client import FRAME_TIMEOUT, JetlinkClient
   from jetlink.comma import lending
   deadline = FRAME_TIMEOUT if deadline is None else deadline
+  if getattr(loan, 'usbmux', False):
+    client = JetlinkClient.open_usbmux(port=gadget.CABLE_ADDR[1],
+                                       timeout=lending.BORROW_TIMEOUT if wait is None else wait,
+                                       deadline=deadline, name=name)
+    peer = getattr(client.t, 'udid', None) or 'iphone'
+    gadget.note_link('usbmux', peer[:12])
+    log.warning("jetlink: connected to iPhone %s over usbmuxd", peer[:12])
+    return client
   if loan.cable:
     sock = loan.accept(lending.BORROW_TIMEOUT if wait is None else wait)
     peer = sock.getpeername()[0]

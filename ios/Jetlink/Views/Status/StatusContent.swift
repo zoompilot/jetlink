@@ -43,6 +43,9 @@ struct StatusContent: View {
 
   private var layout: some View {
     VStack(spacing: StatusContent.spacing) {
+      if state.link.state != .connected, let title = state.handoffTitle, let detail = state.handoffDetail {
+        banner(title, detail, symbol: state.handoffSymbol ?? "exclamationmark.triangle.fill")
+      }
       if state.needsForeground {
         banner(
           "Keep Jetlink on Screen", "The big model stops while Jetlink is in the background.",

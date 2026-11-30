@@ -9,6 +9,7 @@
 # switching to host-mode usbmuxd.
 #
 # Usage:
+#   sudo scripts/comma/jetlink-usbmux.sh install [--remount-rw]
 #   sudo scripts/comma/jetlink-usbmux.sh setup [--install] [--mode3]
 #   scripts/comma/jetlink-usbmux.sh speed
 #   scripts/comma/jetlink-usbmux.sh pair
@@ -45,7 +46,7 @@ if [[ -d "$BIN_DIR" ]]; then
 fi
 
 usage() {
-  echo "usage: $0 setup [--install] [--mode3] | speed | pair | preflight | status | stop" >&2
+  echo "usage: $0 install [--remount-rw] | setup [--install] [--mode3] | speed | pair | preflight | status | stop" >&2
   exit 2
 }
 
@@ -333,6 +334,29 @@ cmd_preflight() {
   fi
 }
 
+cmd_install() {
+  local remount_rw=0 did_remount=0 arg
+  for arg in "$@"; do
+    case "$arg" in
+      --remount-rw) remount_rw=1 ;;
+      *) usage ;;
+    esac
+  done
+  require_root install
+  if [[ $remount_rw -eq 1 ]] && command -v mount >/dev/null 2>&1; then
+    if mount -o remount,rw / 2>/dev/null; then
+      did_remount=1
+    fi
+  fi
+  setup_persistent_lockdown
+  ensure_usbmuxd_binaries 1
+  if [[ $did_remount -eq 1 ]]; then
+    mount -o remount,ro / 2>/dev/null || true
+  fi
+  cmd_preflight || true
+  echo "jetlink-usbmux: installed — jetlinkd will manage usbmuxd automatically when Full Frame Experimental Network is toggled on"
+}
+
 cmd_setup() {
   local do_install=0 want_mode="variant-a" arg
   for arg in "$@"; do
@@ -410,6 +434,7 @@ if [[ $# -gt 0 ]]; then
   shift
 fi
 case "$cmd" in
+  install) cmd_install "$@" ;;
   setup) cmd_setup "$@" ;;
   speed) cmd_speed ;;
   pair) cmd_pair ;;
