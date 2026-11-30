@@ -178,7 +178,7 @@ public final class OrtBackend: EngineBackend {
   /// Keep the GPU clocked up between frames (Metal), or the NPU in burst
   /// mode rather than sustained (QNN).
   public let keepAlive: Bool
-  /// Keep a CPU core warm while the Neural Engine or the NPU runs a frame.
+  /// Keep the CPU warm between the frames the Neural Engine or the NPU runs.
   public let keepCPUWarm: Bool
   private let preparer: any ModelPreparer
   private let chip: String

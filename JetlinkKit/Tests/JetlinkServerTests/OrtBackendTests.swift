@@ -190,4 +190,26 @@ struct OrtBackendTests {
     #expect(OrtBackend(profile: .htp, preparer: ONNXPreparer(), chip: "").deviceTag() == "htp-unknown")
     #expect(OrtBackend(profile: .cpu, preparer: ONNXPreparer()).deviceTag() == sanitize("cpu-\(HostChip.name())"))
   }
+
+  @Test("The keep-warm thread is busy between frames and rests while the engine works")
+  func keepWarmRestsThroughWork() {
+    let warm = CPUKeepWarm()
+    defer { warm.close() }
+    // No frame yet: nothing to keep warm for.
+    Thread.sleep(forTimeInterval: 0.05)
+    #expect(warm.looks == 0)
+    // A frame came and went: busy in the gap after it.
+    warm.workStarted()
+    warm.workEnded()
+    #expect(eventually { warm.looks > 0 })
+    // The next frame: one more look at most, the one that finds it, however long the work takes.
+    warm.workStarted()
+    let found = warm.looks
+    Thread.sleep(forTimeInterval: 0.1)
+    #expect(warm.looks <= found + 1)
+    // And busy again once it is done.
+    let rested = warm.looks
+    warm.workEnded()
+    #expect(eventually { warm.looks > rested })
+  }
 }

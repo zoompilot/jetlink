@@ -184,7 +184,8 @@ public final class OrtEngine: EngineCore, @unchecked Sendable {
   public override func runAhead() throws -> Bool {
     guard aheadCount > 0, !aheadRan, !isClosed else { return false }
     keepAlive?.pulse()
-    keepWarm?.pulse()
+    keepWarm?.workStarted()
+    defer { keepWarm?.workEnded() }
     for binding in bindings[parity].prefix(aheadCount) {
       try binding.run()
     }
@@ -203,7 +204,8 @@ public final class OrtEngine: EngineCore, @unchecked Sendable {
 
   public override func run() throws {
     keepAlive?.pulse()
-    keepWarm?.pulse()
+    keepWarm?.workStarted()
+    defer { keepWarm?.workEnded() }
     do {
       try super.run()
     } catch {
