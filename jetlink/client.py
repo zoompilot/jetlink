@@ -176,6 +176,14 @@ class JetlinkClient:
     from jetlink.transport.tcp import TcpTransport
     return cls(TcpTransport(sock), **kw)
 
+  @classmethod
+  def open_usbmux(cls, port: int = 5599, *, socket_path: str = '/var/run/usbmuxd',
+                  serial: str | None = None, timeout: float = 10.0, **kw) -> JetlinkClient:
+    """Open a direct USB Host-mode usbmuxd tunnel to an iPhone/iPad listening on 127.0.0.1:port."""
+    from jetlink.comma.usbmux_transport import UsbmuxClient
+    transport = UsbmuxClient(socket_path=socket_path).connect(port=port, serial=serial, timeout=timeout)
+    return cls(transport, **kw)
+
   # -- plumbing -------------------------------------------------------------
 
   def _next_seq(self) -> int:

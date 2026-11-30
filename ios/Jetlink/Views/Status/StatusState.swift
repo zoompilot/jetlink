@@ -36,6 +36,10 @@ struct StatusState: Equatable {
   var storageWarning: String?
   /// Frames far over the budget: the Neural Engine is not running the model.
   var slowWarning: String?
+  /// Opt-in Full Frame Experimental Network (USB Host-mode usbmuxd on 127.0.0.1:5599).
+  var usbmuxMode = false
+
+  var isUsbmuxConnection: Bool { usbmuxMode || link.isLoopback }
 
   /// The comma's frames, while the main card shows them.
   var servedStats: StatsEvent? {
@@ -106,7 +110,9 @@ struct StatusState: Equatable {
         ? Summary(title: "Connected", symbol: "car.fill", tone: linkMedium?.isSlow == true ? .warning : .good)
         : Summary(title: "No Model", symbol: "shippingbox.fill", tone: .warning)
     case .waiting:
-      return Summary(title: "Waiting for Comma", symbol: "cable.connector", tone: .neutral)
+      return usbmuxMode
+        ? Summary(title: "Listening on USB (usbmuxd)", symbol: "cable.connector", tone: .info)
+        : Summary(title: "Waiting for Comma", symbol: "cable.connector", tone: .neutral)
     case .disconnected:
       return Summary(title: "Disconnected", symbol: "cable.connector.slash", tone: .warning)
     }
@@ -114,10 +120,29 @@ struct StatusState: Equatable {
 
   /// The summary with the link it is over: "Connected over USB 3".
   var headline: String {
-    if summary.title == "Connected", let linkMedium {
-      return "Connected over \(linkMedium.phoneTitle)"
+    if summary.title == "Connected" {
+      if isUsbmuxConnection {
+        if let linkMedium, linkMedium != .tcp {
+          return "Connected via usbmuxd (\(linkMedium.title))"
+        }
+        return "Connected via usbmuxd"
+      }
+      if let linkMedium {
+        return "Connected over \(linkMedium.phoneTitle)"
+      }
     }
     return summary.title
+  }
+
+  /// Display title for the Link tile and section header.
+  var linkDisplayTitle: String {
+    if link.state == .connected && isUsbmuxConnection {
+      if let linkMedium, linkMedium != .tcp {
+        return "\(linkMedium.title) (usbmuxd)"
+      }
+      return "usbmuxd"
+    }
+    return linkMedium?.phoneTitle ?? "None"
   }
 
   /// The line under the title: the summary and the model.

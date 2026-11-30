@@ -19,6 +19,6 @@ the guides give zoompilot's steps and settings.
 - [Models](models.md): choose or download a model ahead of time.
 - [Updates and rollback](releasing.md).
 
-[Cables and power](transport.md) · [Operating limits](status.md) ·
+[Cables and power](transport.md) · [Experimental `usbmuxd` USB host mode](usbmux-transport.md) · [Operating limits](status.md) ·
 [Developer and advanced reference](development.md) ·
 [Add Jetlink to an openpilot fork](porting.md)

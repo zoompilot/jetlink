@@ -127,8 +127,10 @@ public final class TCPTransport: @unchecked Sendable {
   private let polls = UnsafeMutablePointer<pollfd>.allocate(capacity: 2)
 
   /// A port and a new token for the comma to send frames to as datagrams,
-  /// or nil off the cable: only a phone's USB link is offered them. The
-  /// session's loop thread calls this, as it calls `recv()`.
+  /// or nil off the cable: only CDC-NCM (`medium == .usb`) is offered them.
+  /// USB Host-mode usbmuxd tunnels report `.usb3`/`.usb2` over loopback and
+  /// bypass `u_ether`'s segment bottleneck, so they stay on TCP directly.
+  /// The session's loop thread calls this, as it calls `recv()`.
   public func offerDatagrams() -> (port: UInt16, token: UInt32)? {
     guard medium == .usb || TCPTransport.datagramsAnyPeer else { return nil }
     if datagrams == nil {
@@ -299,10 +301,21 @@ public final class TCPTransport: @unchecked Sendable {
 /// A listening TCP socket. `accept` polls so `close` can stop it from another
 /// thread, and frees the port at once.
 public final class TCPListener: @unchecked Sendable {
+  /// Loopback bind address used for USB Host-mode usbmuxd tunnels on iOS so
+  /// experimental mode never exposes a LAN socket or requires Local Network permission.
+  public static let loopbackHost = "127.0.0.1"
+
   public let port: UInt16
   private let fd: Int32
   private let lock = NSLock()
   private var closed = false
+
+  /// Listens strictly on 127.0.0.1 (IPv4 loopback) with TCP_NODELAY and
+  /// pre-allocated receive buffers on accepted connections, keeping TestFlight
+  /// builds 100% public-API (no USBDriverKit or private APIs).
+  public static func loopback(port: UInt16 = Wire.defaultPort) throws -> TCPListener {
+    try TCPListener(host: TCPListener.loopbackHost, port: port, dualStack: false)
+  }
 
   /// Listens on `host`, or with `dualStack` on every address: IPv6 with IPv4
   /// mapped in, since a phone may resolve a name to either, else IPv4 on `host`.
@@ -416,7 +429,10 @@ public final class TCPListener: @unchecked Sendable {
         getnameinfo($0, length, &host, .init(host.count), &service, .init(service.count), NI_NUMERICHOST | NI_NUMERICSERV)
       }
     }
-    return (String(cString: host), UInt16(String(cString: service)) ?? 0)
+    return (
+      String(decoding: host.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self),
+      UInt16(String(decoding: service.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)) ?? 0
+    )
   }
 
   public func close() {

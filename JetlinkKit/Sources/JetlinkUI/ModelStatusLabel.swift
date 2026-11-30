@@ -70,8 +70,8 @@
       }
     }
 
-    /// "Downloading 42%".
-    public static func downloadingText(_ frac: Double) -> String {
+    /// "Downloading 42%". Nonisolated pure formatting so `ModelFormatting.downloadCaption` can call it synchronously.
+    public nonisolated static func downloadingText(_ frac: Double) -> String {
       "Downloading \(Int((min(max(frac, 0), 1) * 100).rounded()))%"
     }
   }

@@ -99,7 +99,9 @@ final class PhoneServer: ServerControlling {
   }
 
   private func updateDial() {
-    let target = network.cable == nil ? nil : PhoneServer.commaDial
+    // In Full Frame Experimental Network mode the comma connects into 127.0.0.1:5599 over usbmuxd,
+    // so suppress CDC-NCM outbound dialing even if a virtual cable interface is present.
+    let target = (settings.fullFrameExperimentalNetwork || network.cable == nil) ? nil : PhoneServer.commaDial
     server?.setDial(target)
   }
 
@@ -117,8 +119,10 @@ final class PhoneServer: ServerControlling {
     do {
       let root = try PhoneServer.prepareCacheDirectory()
       let embedded = try EmbeddedServer(
-        // The listener is for a comma on Wi-Fi and bench tools; over the cable the phone dials the comma.
-        configuration: Server.Configuration(port: settings.port, cacheRoot: root, preload: following == nil, listen: settings.listening, keepPlans: 2),
+        // Listens on 127.0.0.1:5599 for usbmuxd or 0.0.0.0:port for Wi-Fi; over CDC-NCM the phone dials the comma.
+        configuration: Server.Configuration(
+          host: settings.listenHost, port: settings.listenPort, cacheRoot: root, preload: following == nil,
+          listen: settings.listening, keepPlans: 2),
         backend: OrtBackend(
           profile: profile, preparer: ONNXPreparer(), keepAlive: settings.keepGPUAwake, keepCPUWarm: settings.keepCPUWarm))
       self.embedded = embedded
@@ -133,7 +137,7 @@ final class PhoneServer: ServerControlling {
       runState = .serving
       startRecentTicker()
       updateDial()
-      log.info("serving on \(profile.rawValue)\(server.port.map { ", port \($0)" } ?? ", not listening")")
+      log.info("serving on \(profile.rawValue)\(server.port.map { ", \(settings.listenHost):\($0)" } ?? ", not listening")")
     } catch {
       fail("Jetlink could not start its server: \(error)")
     }

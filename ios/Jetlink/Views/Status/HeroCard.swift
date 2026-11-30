@@ -115,10 +115,14 @@ struct HeroCard: View {
   private var waiting: some View {
     card {
       ContentUnavailableView {
-        Label("Waiting for Comma", systemImage: "cable.connector")
+        Label(state.usbmuxMode ? "Listening on USB (usbmuxd)" : "Waiting for Comma", systemImage: "cable.connector")
           .symbolEffect(.pulse, options: .repeating)
       } description: {
-        Text(state.cableAddress == nil ? "Plug in the comma." : "Connecting over USB.")
+        if state.usbmuxMode {
+          Text("Connect the comma in USB Host mode through a powered USB 3 hub and tap Trust when prompted.")
+        } else {
+          Text(state.cableAddress == nil ? "Plug in the comma." : "Connecting over USB.")
+        }
       }
     }
   }

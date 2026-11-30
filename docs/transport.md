@@ -69,4 +69,5 @@ Parking, starting, and how battery-protection shutdown differs from sleep:
 
 [TCP testing](platforms.md#test-without-a-comma) ·
 [Link protocol](link-protocol.md) ·
+[Experimental USB host mode (`usbmuxd`)](usbmux-transport.md) ·
 [Custom USB integrations](installation-reference.md#custom-usb-integrations)
