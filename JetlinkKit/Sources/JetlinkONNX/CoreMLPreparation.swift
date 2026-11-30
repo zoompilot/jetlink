@@ -16,14 +16,21 @@ import Foundation
 ///    rewrite each constant attention mask's Where as an Add and fold the
 ///    middle axes of each four-axis MatMul by a constant: the Neural
 ///    Engine's compiler on macOS 27 takes neither as exported, and the
-///    attention around them falls to the CPU. Swift's alone, not Python's;
+///    attention around them falls to the CPU. Then read a Slice that takes
+///    one input of a Concat back out of it from that input, which is how
+///    the next hidden state leaves the 18452 wide `outputs` the Neural
+///    Engine cannot hold, and write constant Gathers as Slices, a few
+///    runs of indices as a Slice each and a Concat. Swift's alone, not
+///    Python's;
 /// 7. cut the graph where the vision trunk ends (`.split`, writing
 ///    vision.onnx and policy.onnx), or keep it whole (`.whole` and
 ///    `.aneWhole`, model.onnx). With `visionWeightLimit`, a trunk of more
 ///    weight bytes than that is cut again into pieces within it (vision.onnx,
 ///    vision2.onnx, ...): on iPhone and iPad the Neural Engine does not take
 ///    a model of 1 GB of weights or more, and one it does not take runs on
-///    the CPU. Swift's alone, not Python's;
+///    the CPU. A policy cut off for the Neural Engine then has its fp32
+///    inputs and outputs retyped to fp16, the queues it shifts among them,
+///    so that all of it runs there. Swift's alone, not Python's;
 /// 8. give each file a COREML_CACHE_KEY in its metadata_props.
 ///
 /// `.plain` is TensorRT's preparation (`onnx_patch.patch_file`, what
@@ -106,6 +113,12 @@ public enum CoreMLPreparation {
     /// Constant-index Gathers and GatherNDs rewritten as Slices; 0 unless the
     /// policy runs on the Neural Engine.
     public let slices: Int
+    /// Slices of a Concat that take one of its inputs, read from that input
+    /// instead; 0 unless the policy runs on the Neural Engine.
+    public let sources: Int
+    /// The policy part's fp32 inputs and outputs retyped to fp16; 0 unless
+    /// the policy runs on the Neural Engine in a part of its own.
+    public let halved: Int
     public let parts: [Part]
   }
 
@@ -182,17 +195,25 @@ public enum CoreMLPreparation {
     var masks = 0
     var folds = 0
     var slices = 0
+    var sources = 0
     if policyOnNeuralEngine, !plain {
       masks = try Patches.maskedFillAsAdd(&g, src)
       folds = Patches.foldMatMulAxes(&g)
+      sources = try Patches.sliceOfConcatAsInput(&g, src)
       slices = try Patches.constantGathersAsSlices(&g, src)
     }
     model.graph = g
 
+    var halved = 0
     var parts: [(name: String, model: Model)]
     switch layout {
     case .split:
-      let (vision, policy) = try Split.visionPolicy(model)
+      let (vision, wholePolicy) = try Split.visionPolicy(model)
+      var policy = wholePolicy
+      if policyOnNeuralEngine, var policyGraph = policy.graph {
+        halved = Patches.floatEdgesAsFP16(&policyGraph)
+        policy.graph = policyGraph
+      }
       let pieces = try visionWeightLimit.map { try Split.chunks(vision, limit: $0) } ?? [vision]
       parts = pieces.enumerated().map { ($0.offset == 0 ? "vision" : "vision\($0.offset + 1)", $0.element) } + [("policy", policy)]
     case .plainSplit:
@@ -209,7 +230,7 @@ public enum CoreMLPreparation {
     let reported = try write(parts, src, into: directory, progress: progress)
     return Report(
       stripped: stripped, retypedImages: retyped, gathers: gathers, gemms: gemms, tiles: tiles,
-      norms: norms, heads: heads, masks: masks, folds: folds, slices: slices, parts: reported)
+      norms: norms, heads: heads, masks: masks, folds: folds, slices: slices, sources: sources, halved: halved, parts: reported)
   }
 
   /// Encodes each part and streams it to `<name>.onnx` in `directory`; on a

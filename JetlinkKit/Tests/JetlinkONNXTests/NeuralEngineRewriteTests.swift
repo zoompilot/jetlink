@@ -165,7 +165,8 @@ import Testing
     #expect(try Self.ints(g, "y__starts") == [2] && Self.ints(g, "y__ends") == [5] && Self.ints(g, "y__axes") == [1])
   }
 
-  /// Indices out of order, with gaps, by a computed tensor, or batched stay gathers.
+  /// Indices out of order or with gaps are a Slice for each run (GatherRunsTests);
+  /// by a computed tensor, or batched, they stay gathers.
   @Test func whatASliceCannotSayStaysAGather() throws {
     for (indices, dims) in [([Int64(2), 0], [Int64(2)]), ([0, 2], [2])] {
       var b = OnnxGraphBuilder()
@@ -174,8 +175,9 @@ import Testing
       b.node("Gather", ["x", "i"], ["y"])
       b.output("y", Self.f16, [2, 6])
       var g = b.graph
-      #expect(try Patches.constantGathersAsSlices(&g, Self.none) == 0)
-      #expect(g.nodes.map(\.op) == ["Gather"])
+      #expect(try Patches.constantGathersAsSlices(&g, Self.none) == 1)
+      #expect(g.nodes.map(\.op) == ["Slice", "Slice", "Concat"])
+      #expect(try Self.ints(g, "y__run0__starts") == [indices[0]] && Self.ints(g, "y__run1__starts") == [indices[1]])
     }
     var b = OnnxGraphBuilder()
     b.input("x", Self.f16, [4, 6])
@@ -191,5 +193,196 @@ import Testing
     nd.output("y", Self.f16, [2, 6])
     var h = nd.graph
     #expect(try Patches.constantGathersAsSlices(&h, Self.none) == 0)
+  }
+}
+
+/// A Gather by a few runs of indices as Slices and a Concat
+/// (Patches.constantGathersAsSlices).
+@Suite struct GatherRunsTests {
+  static var none: Source { NeuralEngineRewriteTests.none }
+  static let f16 = DataType.float16
+
+  /// Cinque Terre V3's desire history: windows of consecutive rows, each starting one later.
+  @Test func windowsBecomeASliceEachAndAConcat() throws {
+    var b = OnnxGraphBuilder()
+    b.input("history", Self.f16, [1, 6, 8])
+    b.int64("windows", [0, 1, 2, 3, 1, 2, 3, 4, 2, 3, 4, 5], dims: [12])
+    b.node("Gather", ["history", "windows"], ["picked"], [.int("axis", 1)])
+    b.output("picked", Self.f16, [1, 12, 8])
+    var g = b.graph
+    #expect(try Patches.constantGathersAsSlices(&g, Self.none) == 1)
+    #expect(g.nodes.map(\.op) == ["Slice", "Slice", "Slice", "Concat"])
+    #expect(g.nodes[3].inputs == ["picked__run0", "picked__run1", "picked__run2"] && g.nodes[3].outputs == ["picked"])
+    #expect(g.nodes[3].attribute("axis")?.i == 1)
+    for (run, start) in [Int64(0), 1, 2].enumerated() {
+      #expect(g.nodes[run].inputs[0] == "history")
+      #expect(try GatherAsSliceTests.ints(g, "picked__run\(run)__starts") == [start])
+      #expect(try GatherAsSliceTests.ints(g, "picked__run\(run)__ends") == [start + 4])
+      #expect(try GatherAsSliceTests.ints(g, "picked__run\(run)__axes") == [1])
+    }
+  }
+
+  /// More runs than a Concat is worth, and a GatherND in runs, stay as they are.
+  @Test func tooManyRunsStayAGather() throws {
+    var b = OnnxGraphBuilder()
+    b.input("x", Self.f16, [200, 4])
+    b.int64("scattered", (0..<Int64(Patches.maxGatherRuns + 1)).map { $0 * 2 }, dims: [Int64(Patches.maxGatherRuns + 1)])
+    b.node("Gather", ["x", "scattered"], ["y"])
+    b.output("y", Self.f16, [Int64(Patches.maxGatherRuns + 1), 4])
+    var g = b.graph
+    #expect(try Patches.constantGathersAsSlices(&g, Self.none) == 0)
+    #expect(g.nodes.map(\.op) == ["Gather"])
+    var nd = OnnxGraphBuilder()
+    nd.input("x", Self.f16, [6, 4])
+    nd.int64("rows", [0, 1, 3, 4], dims: [4, 1])
+    nd.node("GatherND", ["x", "rows"], ["y"])
+    nd.output("y", Self.f16, [4, 4])
+    var h = nd.graph
+    #expect(try Patches.constantGathersAsSlices(&h, Self.none) == 0)
+  }
+}
+
+/// A Slice that takes one input of a Concat back out (Patches.sliceOfConcatAsInput).
+@Suite struct SliceOfConcatTests {
+  static var none: Source { NeuralEngineRewriteTests.none }
+  static let f16 = DataType.float16
+
+  /// The stateful policy's shape: heads and the hidden state concatenated,
+  /// cast to fp32 as `outputs`, and the hidden state sliced back out of it.
+  static func policy(starts: Int64, ends: Int64, axes: Int64 = 1) -> Graph {
+    var b = OnnxGraphBuilder()
+    b.input("plan", f16, [1, 6])
+    b.input("hidden", f16, [1, 16])
+    b.fp16("pad", [1, 2], [0, 0])
+    b.int64("starts", [starts])
+    b.int64("ends", [ends])
+    b.int64("axes", [axes])
+    b.int64("steps", [1])
+    b.node("Concat", ["plan", "hidden", "pad"], ["all"], [.int("axis", 1)])
+    b.node("Cast", ["all"], ["outputs"], [.int("to", Int64(DataType.float))])
+    b.node("Slice", ["outputs", "starts", "ends", "axes", "steps"], ["feature"])
+    b.node("Unsqueeze", ["feature"], ["next"])
+    b.valueInfo("all", f16, [1, 24])
+    b.output("outputs", DataType.float, [1, 24])
+    b.output("next", DataType.float, [1, 1, 16])
+    return b.graph
+  }
+
+  @Test func theHiddenStateIsReadFromWhereItIsMade() throws {
+    var g = Self.policy(starts: 6, ends: 22)
+    #expect(try Patches.sliceOfConcatAsInput(&g, Self.none) == 1)
+    #expect(g.nodes.map(\.op) == ["Concat", "Cast", "Cast", "Unsqueeze"])
+    #expect(g.nodes[2].inputs == ["hidden"] && g.nodes[2].outputs == ["feature"])
+    #expect(g.nodes[2].attribute("to")?.i == Int64(DataType.float))
+  }
+
+  /// Negative bounds count from the end, as Slice reads them.
+  @Test func boundsFromTheEndCount() throws {
+    var g = Self.policy(starts: -18, ends: -2, axes: -1)
+    #expect(try Patches.sliceOfConcatAsInput(&g, Self.none) == 1)
+    #expect(g.nodes[2].inputs == ["hidden"])
+  }
+
+  /// Part of an input, two inputs at once, or another axis stay a Slice.
+  @Test func whatIsNotOneInputStaysASlice() throws {
+    for (starts, ends, axes) in [(Int64(6), Int64(20), Int64(1)), (0, 22, 1), (7, 22, 1), (0, 1, 0)] {
+      var g = Self.policy(starts: starts, ends: ends, axes: axes)
+      #expect(try Patches.sliceOfConcatAsInput(&g, Self.none) == 0)
+      #expect(g.nodes.map(\.op) == ["Concat", "Cast", "Slice", "Unsqueeze"])
+    }
+  }
+
+  /// Without a Cast between, the readers take the input itself.
+  @Test func aSliceOfTheConcatItselfGoes() throws {
+    var b = OnnxGraphBuilder()
+    b.input("a", Self.f16, [2, 3])
+    b.input("b", Self.f16, [4, 3])
+    b.int64("starts", [2])
+    b.int64("ends", [6])
+    b.int64("axes", [0])
+    b.node("Concat", ["a", "b"], ["both"], [.int("axis", 0)])
+    b.node("Slice", ["both", "starts", "ends", "axes"], ["tail"])
+    b.node("Relu", ["tail"], ["y"])
+    b.node("Relu", ["both"], ["z"])
+    b.output("y", Self.f16, [4, 3])
+    b.output("z", Self.f16, [6, 3])
+    var g = b.graph
+    #expect(try Patches.sliceOfConcatAsInput(&g, Self.none) == 1)
+    #expect(g.nodes.map(\.op) == ["Concat", "Relu", "Relu"])
+    #expect(g.nodes[1].inputs == ["b"])
+  }
+}
+
+/// The policy's fp32 inputs and outputs as fp16 (Patches.floatEdgesAsFP16).
+@Suite struct FloatEdgesTests {
+  static let f16 = DataType.float16
+  static let f32 = DataType.float
+
+  /// A queue shifted in fp32 around an fp16 body, as the stateful policy has it.
+  static func policy() -> OnnxGraphBuilder {
+    var b = OnnxGraphBuilder()
+    b.input("features", f16, [1, 4])
+    b.input("state_q", f32, [3, 1, 4])
+    b.int64("from", [1])
+    b.int64("to", [3])
+    b.int64("axis", [0])
+    b.int64("row", [0])
+    b.node("Slice", ["state_q", "from", "to", "axis"], ["kept"])
+    b.node("Cast", ["kept"], ["kept16"], [.int("to", Int64(f16))])
+    b.node("ReduceMean", ["kept16"], ["mean"], [.int("keepdims", 0)])
+    b.node("Add", ["features", "mean"], ["sum"])
+    b.node("Cast", ["sum"], ["outputs"], [.int("to", Int64(f32))])
+    b.node("Cast", ["features"], ["new"], [.int("to", Int64(f32))])
+    b.node("Unsqueeze", ["new", "row"], ["new_row"])
+    b.node("Concat", ["kept", "new_row"], ["next_state_q"], [.int("axis", 0)])
+    b.valueInfo("kept", f32, [2, 1, 4])
+    b.valueInfo("kept16", f16, [2, 1, 4])
+    b.valueInfo("sum", f16, [1, 4])
+    b.valueInfo("new", f32, [1, 4])
+    b.output("outputs", f32, [1, 4])
+    b.output("next_state_q", f32, [3, 1, 4])
+    return b
+  }
+
+  @Test func nothingIsLeftInFP32() throws {
+    var g = Self.policy().graph
+    #expect(Patches.floatEdgesAsFP16(&g) == 3)
+    #expect((g.inputs + g.outputs + g.valueInfo).allSatisfy { $0.elemType == Self.f16 })
+    // Each Cast was of fp16 to fp16 by then, and is gone: the output's takes its name with it.
+    #expect(g.nodes.map(\.op) == ["Slice", "ReduceMean", "Add", "Unsqueeze", "Concat"])
+    #expect(g.nodes[1].inputs == ["kept"])
+    #expect(g.nodes[2].outputs == ["outputs"])
+    #expect(g.nodes[3].inputs == ["features", "row"])
+    #expect(g.outputs.map(\.key) == ["outputs", "next_state_q"])
+  }
+
+  /// An fp32 weight, or nothing in fp32 at the edges, leaves the part as it is.
+  @Test func aPartThatComputesInFP32IsLeftAlone() throws {
+    var b = Self.policy()
+    b.fp32("weight", [1, 4], [1, 2, 3, 4])
+    var g = b.graph
+    #expect(Patches.floatEdgesAsFP16(&g) == 0)
+    #expect(g.inputs[1].elemType == Self.f32 && g.nodes.count == 8)
+
+    var plain = OnnxGraphBuilder()
+    plain.input("x", Self.f16, [1, 4])
+    plain.node("Relu", ["x"], ["y"])
+    plain.output("y", Self.f16, [1, 4])
+    var h = plain.graph
+    #expect(Patches.floatEdgesAsFP16(&h) == 0)
+  }
+
+  /// A Cast of an integer to fp32 becomes one to fp16 and stays.
+  @Test func aCastFromAnotherTypeStays() throws {
+    var b = OnnxGraphBuilder()
+    b.input("count", DataType.int64, [1, 4])
+    b.input("x", Self.f32, [1, 4])
+    b.node("Cast", ["count"], ["counted"], [.int("to", Int64(Self.f32))])
+    b.node("Add", ["x", "counted"], ["y"])
+    b.output("y", Self.f32, [1, 4])
+    var g = b.graph
+    #expect(Patches.floatEdgesAsFP16(&g) == 2)
+    #expect(g.nodes.map(\.op) == ["Cast", "Add"])
+    #expect(g.nodes[0].attribute("to")?.i == Int64(Self.f16))
   }
 }

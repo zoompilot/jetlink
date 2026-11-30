@@ -72,7 +72,7 @@ public struct ONNXPreparer: ModelPreparer {
     if policyOnNeuralEngine {
       summary +=
         "; for the policy on the Neural Engine: \(report.masks) attention mask(s) as Add, \(report.folds) MatMul(s) folded to three axes, "
-        + "\(report.slices) constant Gather(s) as Slice"
+        + "\(report.slices) constant Gather(s) as Slice, \(report.sources) Slice(s) of a Concat read from its input, \(report.halved) policy input(s) and output(s) as fp16"
     }
     let vision = report.parts.filter { $0.name.hasPrefix("vision") }
     if vision.count > 1 {

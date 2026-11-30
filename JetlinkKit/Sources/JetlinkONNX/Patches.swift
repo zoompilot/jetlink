@@ -653,6 +653,10 @@ enum Patches {
 
   // MARK: Neural Engine policy rewrites
 
+  /// The most runs of consecutive indices `constantGathersAsSlices` writes a
+  /// Gather as: past a few, the Slices cost more than the Gather on the CPU.
+  static let maxGatherRuns = 32
+
   /// What a masked position adds to its attention score: far enough below
   /// any score that its softmax weight is 0, and small enough that the sum
   /// stays finite in fp16.
@@ -787,6 +791,11 @@ enum Patches {
   /// segments. Lebowski's policy has three: the last 9 of its 25 history
   /// features (GatherND) and the last of 9 tokens, twice (Gather).
   ///
+  /// Indices in a few runs of consecutive ones become a Slice for each run
+  /// and a Concat: Cinque Terre V3's policy reads its desire history as 9
+  /// windows of 25 rows this way, one Gather by 225 indices, and it was the
+  /// last operation of that policy the Neural Engine did not take.
+  ///
   /// Not in the Python: this pass is Swift's alone.
   static func constantGathersAsSlices(_ g: inout Graph, _ src: Source) throws -> Int {
     let initializers = lastIndexByName(g.initializers)
@@ -828,13 +837,42 @@ enum Patches {
       }
       let size = shape[axis]
       let values = try Elements.integers(index, src).map { $0 < 0 ? $0 + size : $0 }
-      guard let first = values.first, values.allSatisfy({ $0 >= 0 && $0 < size }),
-        values.enumerated().allSatisfy({ $0.element == first + Int64($0.offset) })
-      else {
+      guard let first = values.first, values.allSatisfy({ $0 >= 0 && $0 < size }) else {
         rebuilt.append(n)
         continue
       }
       let stem = n.outputs[0]
+      // The runs of consecutive indices: one is a Slice, a few are a Slice
+      // each and a Concat of them.
+      var runs: [(start: Int64, count: Int64)] = [(first, 1)]
+      for value in values.dropFirst() {
+        if value == runs[runs.count - 1].start + runs[runs.count - 1].count {
+          runs[runs.count - 1].count += 1
+        } else {
+          runs.append((value, 1))
+        }
+      }
+      if runs.count > 1 {
+        guard n.op == "Gather", !scalar, runs.count <= maxGatherRuns else {
+          rebuilt.append(n)
+          continue
+        }
+        var pieces: [String] = []
+        for (r, run) in runs.enumerated() {
+          let piece = "\(stem)__run\(r)"
+          g.initializers.append(int64Tensor([run.start], "\(piece)__starts"))
+          g.initializers.append(int64Tensor([run.start + run.count], "\(piece)__ends"))
+          g.initializers.append(int64Tensor([Int64(axis)], "\(piece)__axes"))
+          rebuilt.append(
+            Node(
+              inputs: [n.inputs[0], "\(piece)__starts", "\(piece)__ends", "\(piece)__axes"], outputs: [piece], name: "\(piece)__slice",
+              opType: "Slice"))
+          pieces.append(piece)
+        }
+        rebuilt.append(Node(inputs: pieces, outputs: [stem], name: n.name, opType: "Concat", attributes: [.int("axis", Int64(axis))]))
+        done += 1
+        continue
+      }
       let target = dims[stem]
       if scalar, target == nil || target!.contains(where: { $0 <= 0 }) {
         rebuilt.append(n)
@@ -856,6 +894,170 @@ enum Patches {
     }
     if done > 0 { g.nodes = rebuilt }
     return done
+  }
+
+  /// Rewrites a Slice that takes exactly one input of a Concat back out of
+  /// it, through a Cast or not, as that input: `Slice(Cast(Concat(a, b, c)))`
+  /// over b's columns is `Cast(b)`, value for value.
+  ///
+  /// A stateful policy reads its next hidden state this way, columns 2066 to
+  /// 18450 of the 18452 wide `outputs`. The Neural Engine takes no tensor
+  /// wider than 16384, so with that Slice reading it the Concat and every
+  /// head that feeds it ran on the CPU, 59 of Cinque Terre V3's 463 policy
+  /// operations on an M5 Max. Worse, on that Mac the last-token Gather before
+  /// those heads written as a Slice (`constantGathersAsSlices`) then sent the
+  /// whole policy to the CPU, 80 ms a frame against 13. With the hidden state
+  /// read from where it is made, 447 of 462 run on the Neural Engine and what
+  /// is left is the fp32 queues.
+  ///
+  /// Not in the Python: this pass is Swift's alone.
+  static func sliceOfConcatAsInput(_ g: inout Graph, _ src: Source) throws -> Int {
+    let initializers = lastIndexByName(g.initializers)
+    var dims = staticDims(g)
+    for t in g.initializers where dims[t.key] == nil {
+      dims[t.key] = t.dims
+    }
+    var producers: [String: Int] = [:]
+    for (k, node) in g.nodes.enumerated() {
+      for name in node.outputs { producers[name] = k }
+    }
+    let outputs = Set(g.outputs.map(\.key))
+    func constant(_ name: String) throws -> [Int64]? {
+      guard let at = initializers[name], DataType.isInteger(g.initializers[at].elementType) else { return nil }
+      return try Elements.integers(g.initializers[at], src)
+    }
+
+    var replaced: [Int: Node] = [:]
+    var removed: [Int: String] = [:]
+    for (k, n) in g.nodes.enumerated() {
+      guard n.op == "Slice", (3...5).contains(n.inputs.count), n.outputs.count == 1,
+        let starts = try constant(n.inputs[1]), let ends = try constant(n.inputs[2]), starts.count == 1, ends.count == 1
+      else { continue }
+      if n.inputs.count == 5 {
+        guard let steps = try constant(n.inputs[4]), steps == [1] else { continue }
+      }
+      // The Concat, or the Cast of it.
+      guard var at = producers[n.inputs[0]] else { continue }
+      var cast: Node?
+      if g.nodes[at].op == "Cast", g.nodes[at].inputs.count == 1, let below = producers[g.nodes[at].inputs[0]] {
+        cast = g.nodes[at]
+        at = below
+      }
+      let concat = g.nodes[at]
+      guard concat.op == "Concat", concat.outputs.count == 1, let axisAttribute = concat.attribute("axis")?.i else { continue }
+      let widths = concat.inputs.map { dims[$0] }
+      guard let rank = widths.first??.count, rank > 0, widths.allSatisfy({ $0?.count == rank }) else { continue }
+      let axis = Int(axisAttribute < 0 ? axisAttribute + Int64(rank) : axisAttribute)
+      guard axis >= 0, axis < rank else { continue }
+      var sliceAxis = 0
+      if n.inputs.count >= 4 {
+        guard let axes = try constant(n.inputs[3]), axes.count == 1 else { continue }
+        sliceAxis = Int(axes[0] < 0 ? axes[0] + Int64(rank) : axes[0])
+      }
+      guard sliceAxis == axis else { continue }
+      let sizes = widths.map { $0![axis] }
+      guard sizes.allSatisfy({ $0 > 0 }) else { continue }
+      let total = sizes.reduce(0, +)
+      let start = starts[0] < 0 ? starts[0] + total : starts[0]
+      let end = min(ends[0] < 0 ? ends[0] + total : ends[0], total)
+      var offset: Int64 = 0
+      var taken: String?
+      for (name, size) in zip(concat.inputs, sizes) {
+        if offset == start, offset + size == end { taken = name }
+        offset += size
+      }
+      guard let taken else { continue }
+      if let cast {
+        replaced[k] = Node(inputs: [taken], outputs: n.outputs, name: n.name, opType: "Cast", attributes: cast.attributes)
+      } else if !outputs.contains(n.outputs[0]) {
+        removed[k] = taken
+      }
+    }
+    guard !replaced.isEmpty || !removed.isEmpty else { return 0 }
+    for (k, node) in replaced {
+      g.nodes[k] = node
+    }
+    for (k, taken) in removed {
+      rename(&g, inputs: g.nodes[k].outputs[0], to: taken)
+    }
+    if !removed.isEmpty {
+      g.nodes = g.nodes.enumerated().filter { removed[$0.offset] == nil }.map(\.element)
+    }
+    return replaced.count + removed.count
+  }
+
+  /// Retypes a part's fp32 inputs and outputs to fp16, and its Casts to
+  /// fp32 to Casts to fp16, so nothing in it computes in fp32. Returns how
+  /// many inputs and outputs it retyped, 0 for a part it leaves alone.
+  ///
+  /// The Neural Engine computes in fp16 and takes no fp32 tensor but at its
+  /// edges. A stateful policy shifts its queues in fp32 (`state_feat_q`, 8 MB
+  /// sliced and concatenated every frame) around a body that is fp16
+  /// already, so those shifts ran on the CPU: 15 of Cinque Terre V3's 461
+  /// policy operations, in three pieces that cut the Neural Engine's work
+  /// into four. The values lose nothing: every one of them is cast to fp16
+  /// before the policy uses it and was fp16 before it was cast to fp32 on
+  /// the way out. The host stages and reads fp16 as it does fp32
+  /// (`Stage.store`, `Session`), and the engine loops the state in whatever
+  /// type it is declared.
+  ///
+  /// Left alone: a part with an fp32 weight, or a node that makes fp32 some
+  /// other way than a Cast, since retyping its edges would not make it fp16.
+  ///
+  /// Not in the Python: this pass is Swift's alone.
+  static func floatEdgesAsFP16(_ g: inout Graph) -> Int {
+    let edges = (g.inputs + g.outputs).filter { $0.elemType == DataType.float }.map(\.key)
+    guard !edges.isEmpty, !g.initializers.contains(where: { $0.elementType == DataType.float }) else { return 0 }
+    let makers: Set<String> = ["Constant", "ConstantOfShape", "RandomNormal", "RandomUniform", "RandomNormalLike", "RandomUniformLike", "EyeLike"]
+    guard !g.nodes.contains(where: { makers.contains($0.op) }) else { return 0 }
+    for k in g.nodes.indices where g.nodes[k].op == "Cast" {
+      let n = g.nodes[k]
+      guard n.attribute("to")?.i == Int64(DataType.float) else { continue }
+      g.nodes[k] = Node(
+        inputs: n.inputs, outputs: n.outputs, name: n.name, opType: "Cast", domain: n.domain,
+        attributes: n.attributes.map { $0.name == "to" ? .int("to", Int64(DataType.float16)) : $0 })
+    }
+    let floats = Set((g.inputs + g.valueInfo + g.outputs).filter { $0.elemType == DataType.float }.map(\.key))
+    retype(&g.inputs, floats)
+    retype(&g.valueInfo, floats)
+    retype(&g.outputs, floats)
+    dropCastsToSameType(&g)
+    return edges.count
+  }
+
+  /// Drops each Cast to fp16 of a tensor the file says is fp16 already, which
+  /// is what `floatEdgesAsFP16` leaves where fp32 met fp16. CoreML makes an
+  /// identity of one, and an M1 Pro's Neural Engine does not take an identity.
+  /// A Cast that makes a graph output gives its name to the tensor it read,
+  /// unless that tensor is an input, a weight or an output itself.
+  private static func dropCastsToSameType(_ g: inout Graph) {
+    var types = staticTypes(g)
+    for t in g.initializers { types[t.key] = t.elementType }
+    let outputs = Set(g.outputs.map(\.key))
+    let fixed = Set(g.inputs.map(\.key) + g.initializers.map(\.key)).union(outputs)
+    var k = 0
+    while k < g.nodes.count {
+      let n = g.nodes[k]
+      guard n.op == "Cast", n.inputs.count == 1, n.outputs.count == 1, n.attribute("to")?.i == Int64(DataType.float16),
+        types[n.inputs[0]] == DataType.float16
+      else {
+        if n.op == "Cast", let to = n.attribute("to")?.i, let out = n.outputs.first { types[out] = Int32(to) }
+        k += 1
+        continue
+      }
+      let (source, made) = (n.inputs[0], n.outputs[0])
+      if !outputs.contains(made) {
+        g.nodes.remove(at: k)
+        rename(&g, inputs: made, to: source)
+      } else if !fixed.contains(source) {
+        g.nodes.remove(at: k)
+        rename(&g, outputs: source, to: made)
+        rename(&g, inputs: source, to: made)
+        g.valueInfo.removeAll { $0.key == source }
+      } else {
+        k += 1
+      }
+    }
   }
 
   // MARK: helpers

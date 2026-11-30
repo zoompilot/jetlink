@@ -141,6 +141,56 @@ V3, `jetlink-server bench` at 20 Hz, 2026-11-26:
   operators the Neural Engine does not take, and keeps both in the engine's
   sidecar under `placement`. Read it after an OS update that slows a model.
 
+### All of the policy on the Neural Engine
+
+Prepare 8 (v0.10.2) wrote the policy's constant Gathers as Slices. On an M5
+Max one of them, the last token after the off-policy temporal transformer,
+made CoreML plan every policy operation for the CPU: 80 ms a frame against 13,
+on every 766 MB model tried. An M1 Pro kept 438 of 461 on the Neural Engine
+with the same graph, so the build's placement line is the only place it
+showed.
+
+What was holding the policy back was how it read its next hidden state:
+columns 2066 to 18450 sliced out of the 18452 wide `outputs`, which is wider
+than the Neural Engine's 16384. That Slice kept the Concat and the heads
+behind it on the CPU. Prepare 9 (v0.10.4) does three things for a policy on
+the Neural Engine:
+
+- reads the hidden state from the tensor that makes it, a Slice of a Concat
+  that takes one of its inputs being that input;
+- for `ane-both`, retypes the policy's fp32 inputs and outputs to fp16, the
+  state queues among them, so the queue shifts run on the Neural Engine too.
+  The values are the same: each was fp16 before it was cast to fp32 on the way
+  out and is cast to fp16 again on the way in;
+- writes a Gather by a few runs of consecutive indices (the desire history's 9
+  windows of 25 rows) as a Slice each and a Concat.
+
+`jetlink-server bench` at 20 Hz, `ane-both`, macOS 27.2, 2026-11-29, v0.10.3
+against v0.10.4:
+
+| | v0.10.3 | v0.10.4 | policy operations on the Neural Engine |
+| --- | ---: | ---: | --- |
+| M5 Max, Cinque Terre V3 | 79.2 ms | 11.0 ms | 0 of 459, then 464 of 464 |
+| M5 Max, Fairy Tale v1.1 | 78.2 ms | 11.1 ms | 0 of 459, then 464 of 464 |
+| M5 Max, Light Speed 2 | 78.4 ms | 10.9 ms | 0 of 474, then 480 of 480 |
+| M5 Max, Lebowski | 17.1 ms | 17.1 ms | 422 of 422 both times |
+| M1 Pro, Cinque Terre V3 | 23.6 ms | 22.8 ms | 438 of 461, then 463 of 464 |
+
+- Means over 20 s on the M5 Max and 30 s on the M1 Pro, which ran over SSH
+  with the frame thread at the default priority.
+- The M1 Pro's one operation left is the Concat that makes `outputs`: its
+  Neural Engine does not hold a tensor that wide, and the host reads that
+  tensor from the CPU's memory either way.
+- Lebowski keeps no state in the graph and was all on the Neural Engine
+  already. On `ane-both` it fails `scripts/verify_parity.py` on `plan`, pooled
+  over the 32 frames, with the same numbers on v0.10.3: not this change's.
+- `scripts/verify_parity.py` passes on the M5 Max for the three 766 MB models,
+  32 frames with the hidden state fed back. The heads that moved to the Neural Engine
+  compute in fp16 there: on Cinque Terre V3 the mean error of `desire_state`,
+  `desire_pred`, `meta` and `lane_lines_prob` is about twice prepare 7's, the
+  rest within a third of it either way.
+- Not measured: an iPhone or iPad, macOS 26.
+
 ## How to measure
 
 | Tool | Does |

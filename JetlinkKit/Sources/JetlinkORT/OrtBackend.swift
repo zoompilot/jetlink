@@ -115,11 +115,11 @@ public enum OrtProfile: String, CaseIterable, Sendable {
 
   /// What a build writes: 5 is every graph split on `ane` and Expand as Tile
   /// on both, 6 the plain graph, 7 the policy rewritten for the Neural
-  /// Engine, 8 its constant gathers as slices too. An artifact prepared
-  /// under another rebuilds.
+  /// Engine, 8 its constant gathers as slices too, 9 the hidden state read
+  /// from where it is made. An artifact prepared under another rebuilds.
   public var prepareVersion: Int {
     if layout == .plain { return 6 }
-    return policyOnNeuralEngine ? 8 : 5
+    return policyOnNeuralEngine ? 9 : 5
   }
 
   var usesCoreML: Bool {

@@ -43,7 +43,11 @@ model's. Every 766 MB model's trunk is
 within the limit and is prepared as before. With the policy on the Neural
 Engine (`ane-both`, `ane-whole`) its constant Gathers are written as Slices
 (prepare 8), which the Neural Engine takes: Light Speed 2 23.2 ms against
-24.5, its outputs unchanged.
+24.5, its outputs unchanged. Prepare 9 reads the next hidden state from where
+it is made instead of slicing it out of the 18452 wide `outputs`, gives the
+`ane-both` policy fp16 inputs and outputs, and writes a Gather by a few runs
+of indices as a Slice each and a Concat, so that the whole policy runs on the
+Neural Engine: [the policy on the Neural Engine](mac-performance.md#the-policy-on-the-neural-engine).
 
 The iPhone app's **Processor** offers **Automatic** (the default), `ane-both`
 (**Neural Engine Only**), `ane` (**Neural Engine + GPU**: 14 ms a frame on an
