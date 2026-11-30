@@ -24,6 +24,8 @@ final class PhoneServer: ServerControlling {
   let modelEvents: AsyncStream<ControlEvent>
   /// The profile the running server was started on.
   private(set) var profile = Processor.fallback
+  /// Core ML operation placement from the loaded model's build sidecar.
+  private(set) var placement: CoreMLPlacementSummary?
   /// A processor comparison runs each candidate in turn: while this is set
   /// the server runs it, whatever the setting says (`restart(on:)`).
   @ObservationIgnored private var profileOverride: OrtProfile?
@@ -261,9 +263,47 @@ final class PhoneServer: ServerControlling {
     if case .link(let value) = event, value.state != .connected {
       recent = nil
     }
-    if case .engine(let value) = event, let sha256 = value.sha256 {
-      followModel(sha256)
+    if case .engine(let value) = event {
+      if value.state == .ready, let sha256 = value.sha256 {
+        refreshPlacement(sha256: sha256)
+      } else {
+        placement = nil
+      }
+      if let sha256 = value.sha256 {
+        followModel(sha256)
+      }
     }
+  }
+
+  private func refreshPlacement(sha256: String) {
+    guard let entry = try? server?.cache.entry(sha256),
+      let data = try? Data(contentsOf: entry.metaPath),
+      let meta = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+      let entries = meta["placement"] as? [[String: Any]], !entries.isEmpty
+    else {
+      placement = nil
+      return
+    }
+    var operations = 0
+    var neuralEngine = 0
+    var gpu = 0
+    var cpu = 0
+    var refused: [String: Int] = [:]
+    for item in entries {
+      operations += (item["operations"] as? NSNumber)?.intValue ?? 0
+      neuralEngine += (item["neural_engine"] as? NSNumber)?.intValue ?? 0
+      gpu += (item["gpu"] as? NSNumber)?.intValue ?? 0
+      cpu += (item["cpu"] as? NSNumber)?.intValue ?? 0
+      if let map = item["refused"] as? [String: NSNumber] {
+        for (op, count) in map {
+          refused[op, default: 0] += count.intValue
+        }
+      }
+    }
+    placement =
+      operations > 0
+      ? CoreMLPlacementSummary(operations: operations, neuralEngine: neuralEngine, gpu: gpu, cpu: cpu, refused: refused)
+      : nil
   }
 
   /// Automatic runs each model on what a comparison picked for it, and a
@@ -292,5 +332,6 @@ final class PhoneServer: ServerControlling {
     state.serverStopped()
     recent = nil
     port = nil
+    placement = nil
   }
 }

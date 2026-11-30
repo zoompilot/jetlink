@@ -10,6 +10,9 @@ import os
 @Observable
 final class DeviceMonitor {
   private(set) var health = DeviceHealth()
+  /// Pauses 1 Hz memory polling (e.g. when dimmed in Driving Mode or Benchmarking)
+  /// so ProMotion can park at 1 Hz without unnecessary observation invalidations.
+  @ObservationIgnored var pauseMemoryPolling = false
   /// Told when the phone is in trouble the logs should record: memory
   /// pressure, and heat that throttles.
   @ObservationIgnored var warn: (String) -> Void = { _ in }
@@ -44,8 +47,15 @@ final class DeviceMonitor {
   }
 
   private func pollMemory() {
+    guard !pauseMemoryPolling else { return }
     let available = Int64(os_proc_available_memory())
-    guard available > 0, health.availableMemory != available else { return }
+    guard available > 0 else { return }
+    if let previous = health.availableMemory {
+      let lowWatermark: Int64 = 256 * 1024 * 1024
+      let delta = abs(available - previous)
+      guard available < lowWatermark || previous < lowWatermark || delta >= 8 * 1024 * 1024 else { return }
+      guard available != previous else { return }
+    }
     health.availableMemory = available
   }
 
