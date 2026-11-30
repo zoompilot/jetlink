@@ -1,6 +1,5 @@
 import Foundation
 import JetlinkORT
-import JetlinkServer
 import Observation
 
 /// Where the server runs the model, in the picker's order.
@@ -10,20 +9,15 @@ enum BackendChoice: String, CaseIterable, Codable, Sendable {
   case ane
   case coreml
 
-  /// What Automatic is on `chip`, as `HostChip.name()` names it. The Neural
-  /// Engine alone draws the least power and heats the Mac least, so it is the
-  /// default everywhere but the M1 series (M1, Pro, Max, Ultra), whose Neural Engine is
-  /// slower with the whole model than with the GPU's help (M1 Pro, Light
-  /// Speed 2: 32 ms a frame against 28).
-  nonisolated static func automatic(chip: String) -> OrtProfile {
-    chip == "Apple M1" || chip.hasPrefix("Apple M1 ") ? .ane : .aneBoth
-  }
-
-  /// What the Swift server is asked to be.
+  /// What the Swift server is asked to be. Automatic is the Neural Engine
+  /// alone, which draws the least power, heats the Mac least and is the
+  /// fastest. The M1 series ran the GPU's split instead while its Neural
+  /// Engine was slower with the whole model; since the CPU keep-warm rests
+  /// through a frame it is the faster there too (M1 Pro: Light Speed 2
+  /// 24.1 ms a frame against 28.3, Cinque Terre V3 23.9 against 27.8).
   var profile: OrtProfile {
     switch self {
-    case .auto: BackendChoice.automatic(chip: HostChip.name())
-    case .aneBoth: .aneBoth
+    case .auto, .aneBoth: .aneBoth
     case .ane: .ane
     case .coreml: .coreml
     }
@@ -77,7 +71,7 @@ final class AppSettings {
   }
 
   /// A CPU core kept busy between frames, so the next frame is not waiting on
-  /// a core that went to sleep. It shows as one whole core in Activity Monitor.
+  /// a core that went to sleep. It shows as part of one core in Activity Monitor.
   var keepCPUWarm: Bool {
     didSet { defaults.set(keepCPUWarm, forKey: Key.keepCPUWarm) }
   }
