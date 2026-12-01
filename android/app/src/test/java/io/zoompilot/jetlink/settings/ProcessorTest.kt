@@ -122,5 +122,10 @@ class ProcessorTest {
         assertTrue(Processor.NpuGpuParallel.fellBack("NPU", automatic = Processor.Gpu))
         assertFalse(Processor.NpuGpuParallel.fellBack("NPU + GPU", automatic = Processor.Gpu))
         assertEquals("NPU + GPU (experimental) (NPU)", Processor.NpuGpuParallel.summary("NPU", automatic = Processor.Gpu))
+        assertTrue(Processor.NpuGpuParallel.fellBack("GPU(fp16)", automatic = Processor.Gpu))
+        assertEquals("NPU + GPU (experimental) (GPU)", Processor.NpuGpuParallel.summary("GPU(fp16)", automatic = Processor.Gpu))
+        assertTrue(Processor.Auto.fellBack("GPU(fp16)", automatic = Processor.NpuGpuParallel))
+        assertEquals("Automatic (GPU)", Processor.Auto.summary("GPU(fp16)", automatic = Processor.NpuGpuParallel))
+        assertFalse(Processor.NpuGpuParallel.fellBack(null, automatic = Processor.Gpu))
     }
 }

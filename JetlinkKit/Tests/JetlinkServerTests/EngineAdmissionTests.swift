@@ -40,6 +40,55 @@ struct EngineAdmissionTests {
     #expect(failure.runs == 2 && nonfinite.runs == 2)
   }
 
+  @Test("Preparation reports completed frames and cancellation stops before another run")
+  func progressAndCancellation() async throws {
+    let spec = try ModelSpec.from(TinyModel.spec(TinyModel.queued))
+    let engine = try AdmissionEngine(spec: spec, type: .float)
+    defer { engine.close() }
+    let work = Task {
+      var completed: [Int] = []
+      var totals: [Int] = []
+      withUnsafeCurrentTask { current in
+        current?.cancel()
+      }
+      do {
+        _ = try EngineAdmission.capture(engine: engine, spec: spec, frames: 12) { done, total in
+          completed.append(done)
+          totals.append(total)
+        }
+        Issue.record("cancelled preparation ran")
+      } catch is CancellationError {
+        #expect(completed == [0] && totals == [12])
+      } catch {
+        Issue.record("unexpected cancellation error: \(error)")
+      }
+    }
+    await work.value
+    #expect(engine.runs == 0)
+    let midRun = Task {
+      var completed: [Int] = []
+      do {
+        _ = try EngineAdmission.capture(engine: engine, spec: spec, frames: 12) { done, _ in
+          completed.append(done)
+          if done == 1 { withUnsafeCurrentTask { $0?.cancel() } }
+        }
+        Issue.record("cancelled preparation continued")
+      } catch is CancellationError {
+        #expect(completed == [0, 1])
+      } catch {
+        Issue.record("unexpected mid-run cancellation error: \(error)")
+      }
+    }
+    await midRun.value
+    #expect(engine.runs == 1)
+    var completed: [Int] = []
+    _ = try EngineAdmission.capture(engine: engine, spec: spec, frames: 3) { done, total in
+      completed.append(done)
+      #expect(total == 3)
+    }
+    #expect(completed == [0, 1, 2, 3])
+  }
+
   @Test("Invalid capture bounds fail without executing the engine")
   func rejectsInvalidBounds() throws {
     let spec = try ModelSpec.from(TinyModel.spec(TinyModel.queued))

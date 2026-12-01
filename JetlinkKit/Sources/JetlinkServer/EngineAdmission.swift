@@ -18,7 +18,8 @@ package enum EngineAdmission {
   /// Timings include the first run; the caller must treat cold-start cost and
   /// sustained device qualification separately from this admission sample.
   package static func capture(
-    engine: any Engine, spec: ModelSpec, frames: Int, resetAt: [Int] = []
+    engine: any Engine, spec: ModelSpec, frames: Int, resetAt: [Int] = [],
+    progress: ((Int, Int) -> Void)? = nil
   ) throws -> Capture {
     guard frames > 0, frames <= 128,
       resetAt.allSatisfy({ (0..<frames).contains($0) })
@@ -51,7 +52,9 @@ package enum EngineAdmission {
     outputs.reserveCapacity(frames)
     runNanoseconds.reserveCapacity(frames)
     totalNanoseconds.reserveCapacity(frames)
+    progress?(0, frames)
     for i in 0..<frames {
+      try Task.checkCancellation()
       if resets.contains(i) { staging.reset() }
       let warped = ProbeFrames.warped(spec, frame: i, noise: &noise)
       let packed = ProbeFrames.packed(spec, frame: i)
@@ -79,6 +82,7 @@ package enum EngineAdmission {
       totalNanoseconds.append(DispatchTime.now().uptimeNanoseconds - started)
       runNanoseconds.append(runTime)
       outputs.append(converted)
+      progress?(i + 1, frames)
     }
     return Capture(
       outputs: outputs, slices: spec.outputSlices.map { ($0.name, $0.range(in: spec.outputCount)) },

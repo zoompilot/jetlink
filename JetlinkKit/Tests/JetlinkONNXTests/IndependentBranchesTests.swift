@@ -134,6 +134,74 @@ struct IndependentBranchesTests {
     #expect(throws: OnnxError.self) { _ = try IndependentBranches.splitPolicy(model, visionInputs: ["arbitrary_vision"]) }
   }
 
+  private func slicedPolicy(
+    _ prefix: String = "queue_", rows: Int64 = 4, kept: Int64 = 3, derived: Bool = false,
+    prefixConsumer: Bool = false, dynamicStart: Bool = false
+  ) -> Model {
+    var b = OnnxGraphBuilder()
+    b.input(prefix + "vision", DataType.float, [1, 2])
+    b.input(prefix + "past", DataType.float, [rows, 2])
+    b.input(prefix + "context", DataType.float, [1, 2])
+    b.fp32(prefix + "weight", [1, 2], [2, 3])
+    if dynamicStart { b.input(prefix + "start", DataType.int64, [1]) } else { b.int64(prefix + "start", [rows - kept]) }
+    b.int64(prefix + "end", [rows])
+    b.int64(prefix + "axis", [0])
+    b.node("Mul", [prefix + "context", prefix + "weight"], [prefix + "embedding"])
+    if derived {
+      b.node("Identity", [prefix + "past"], [prefix + "processed"])
+      b.valueInfo(prefix + "processed", DataType.float, [rows, 2])
+    }
+    b.node("Slice", [prefix + (derived ? "processed" : "past"), prefix + "start", prefix + "end", prefix + "axis"], [prefix + "tail"])
+    if prefixConsumer {
+      b.node("Identity", [prefix + "tail"], [prefix + "inspect_tail"])
+      b.output(prefix + "inspect_tail", DataType.float, [kept, 2])
+    }
+    b.node("Add", [prefix + "vision", prefix + "tail"], [prefix + "mixed"])
+    b.node("Add", [prefix + "mixed", prefix + "embedding"], [prefix + "answer"])
+    b.node("Identity", [prefix + "past"], [prefix + "next_past"])
+    b.valueInfo(prefix + "embedding", DataType.float, [1, 2])
+    b.valueInfo(prefix + "tail", DataType.float, [kept, 2])
+    b.valueInfo(prefix + "mixed", DataType.float, [kept, 2])
+    b.output(prefix + "answer", DataType.float, [kept, 2])
+    b.output(prefix + "next_past", DataType.float, [rows, 2])
+    return Model(irVersion: 8, graph: b.graph)
+  }
+
+  @Test("An unchanged constant queue Slice moves to the remainder while learned history stays parallel", arguments: ["queue_", "future_export_"])
+  func smallerQueueBoundary(prefix: String) throws {
+    let model = slicedPolicy(prefix)
+    let plan = try #require(try IndependentBranches.splitPolicy(model, visionInputs: [prefix + "vision"]))
+    #expect(plan.handoff == [prefix + "embedding"])
+    #expect(plan.handoffBytes == 8)  // formerly 8 embedding + 24 sliced queue bytes
+    #expect(plan.prefix.graph?.nodes.map(\.op) == ["Mul", "Identity"])
+    #expect(plan.remainder.graph?.nodes.map(\.op) == ["Slice", "Add", "Add"])
+    let originalSlice = try #require(model.graph?.nodes.first { $0.op == "Slice" })
+    let movedSlice = try #require(plan.remainder.graph?.nodes.first { $0.op == "Slice" })
+    #expect(movedSlice.name == originalSlice.name && movedSlice.inputs == originalSlice.inputs && movedSlice.outputs == originalSlice.outputs)
+    #expect(plan.prefix.graph?.initializers.map(\.key) == [prefix + "weight"])
+    #expect(plan.remainder.graph?.initializers.map(\.key) == [prefix + "start", prefix + "end", prefix + "axis"])
+    #expect(plan.remainder.graph?.inputs.map(\.key) == [prefix + "vision", prefix + "past", prefix + "embedding"])
+    #expect(plan.prefix.graph?.outputs.map(\.key) == [prefix + "embedding", prefix + "next_past"])
+    #expect(plan.remainder.graph?.outputs.map(\.key) == [prefix + "answer"])
+  }
+
+  @Test("A shared prefix consumer, derived source or nonconstant Slice parameter prevents moving it", arguments: ["consumer", "derived", "parameter"])
+  func retainsQueueSlice(reason: String) throws {
+    let model = slicedPolicy(derived: reason == "derived", prefixConsumer: reason == "consumer", dynamicStart: reason == "parameter")
+    let plan = try #require(try IndependentBranches.splitPolicy(model, visionInputs: ["queue_vision"]))
+    #expect(plan.prefix.graph?.nodes.contains { $0.op == "Slice" } == true)
+    #expect(plan.remainder.graph?.nodes.contains { $0.op == "Slice" } == false)
+    #expect(plan.handoffBytes == 32)
+  }
+
+  @Test("Moving a tiny Slice of a larger state would increase boundary I/O, so it stays in history")
+  func retainsTinyQueueSlice() throws {
+    let plan = try #require(try IndependentBranches.splitPolicy(slicedPolicy(rows: 128, kept: 1), visionInputs: ["queue_vision"]))
+    #expect(plan.prefix.graph?.nodes.contains { $0.op == "Slice" } == true)
+    #expect(plan.handoff == ["queue_embedding", "queue_tail"])
+    #expect(plan.handoffBytes == 16)
+  }
+
   @Test("The public wrapper writes independent parts before removing the mapped policy")
   func sourcePreparation() throws {
     var b = OnnxGraphBuilder()

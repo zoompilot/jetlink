@@ -44,7 +44,7 @@ enum class Processor(val backend: Backend, val device: String, val title: String
      */
     NpuGpu(Backend.Ort, "htp", "NPU + GPU"),
 
-    /** Automatically prepare and check parallel work, otherwise use the normal NPU route. */
+    /** Automatically prepare and check parallel work, otherwise use a normal engine. */
     NpuGpuParallel(Backend.Ort, "htp-auto", "NPU + GPU (experimental)"),
 
     /** The CPU: the emulator and tests. Seconds a frame with a real model. */
@@ -63,7 +63,7 @@ enum class Processor(val backend: Backend, val device: String, val title: String
     fun fellBack(accelerator: String?, automatic: Processor = Chip.automatic): Boolean =
         when (resolved(automatic)) {
             TensorNpu -> hardwareOf(accelerator).let { it != null && it != "NPU" }
-            NpuGpuParallel -> hardwareOf(accelerator) == "NPU"
+            NpuGpuParallel -> hardwareOf(accelerator).let { it == "NPU" || it == "GPU" }
             else -> false
         }
 

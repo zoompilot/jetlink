@@ -1,4 +1,4 @@
-/// Range-safe fp16 preparation for the validated experimental QNN profile.
+/// Native, range-safe fp16 normalization for QNN preparation.
 import Foundation
 
 public enum QnnPreparation {
@@ -10,17 +10,31 @@ public enum QnnPreparation {
     let types = Patches.staticTypes(graph)
     let dimensions = Patches.staticDims(graph)
     let constant = "__qnn_fused_norm_scale4"
-    guard !graph.initializers.contains(where: { $0.key == constant }) else {
+    let names = Set(
+      (graph.inputs + graph.outputs + graph.valueInfo).map(\.key)
+        + graph.initializers.map(\.key) + graph.nodes.flatMap { $0.inputs + $0.outputs })
+    guard !names.contains(constant) else {
       throw OnnxError("reserved QNN normalization constant already present")
+    }
+    func eligible(_ node: Node) -> Bool {
+      node.op == "LayerNormalization" && (node.domainName.isEmpty || node.domainName == "ai.onnx")
+        && node.inputs.first.map { types[$0] == DataType.float16 } == true
+    }
+    // Validate before mutating value infos, including collisions with graph
+    // inputs or existing intermediates rather than only initializer names.
+    for (index, node) in graph.nodes.enumerated() where eligible(node) {
+      guard node.outputs.dropFirst().allSatisfy({ $0.isEmpty }) else {
+        throw OnnxError("fused normalization does not rewrite optional statistics outputs")
+      }
+      guard !names.contains("__qnn_fused_norm_\(index)") else {
+        throw OnnxError("reserved QNN normalization tensor already present")
+      }
     }
     var rewritten: [Node] = []
     var count = 0
     for (index, original) in graph.nodes.enumerated() {
       var node = original
-      if node.op == "LayerNormalization", let input = node.inputs.first, types[input] == DataType.float16 {
-        guard node.outputs.dropFirst().allSatisfy({ $0.isEmpty }) else {
-          throw OnnxError("experimental fused normalization does not rewrite optional statistics outputs")
-        }
+      if eligible(node), let input = node.inputs.first {
         let scaled = "__qnn_fused_norm_\(index)"
         rewritten.append(Node(inputs: [input, constant], outputs: [scaled], name: scaled, opType: "Mul"))
         node.inputs[0] = scaled

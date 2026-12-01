@@ -72,6 +72,9 @@ enum IndependentBranches {
     }
     guard outputNames.allSatisfy({ dependencies[$0] != nil }) else { throw OnnxError("independent policy has an unknown output") }
     guard !prefixNodes.isEmpty else { return nil }
+    var valueInfo: [String: ValueInfo] = [:]
+    for info in graph.valueInfo + graph.inputs + graph.outputs { valueInfo[info.key] = info }
+    moveBoundarySlices(graph, prefixNodes: &prefixNodes, initializers: initializers, valueInfo: valueInfo)
     let made = Set(prefixNodes.flatMap { graph.nodes[$0].outputs }.filter { !$0.isEmpty })
     let remainderReads = Set(graph.nodes.enumerated().filter { !prefixNodes.contains($0.offset) }.flatMap { $0.element.inputs })
     let handoffSet = made.intersection(remainderReads)
@@ -83,8 +86,6 @@ enum IndependentBranches {
       throw OnnxError("independent policy cannot expose an output that also crosses the cut")
     }
 
-    var valueInfo: [String: ValueInfo] = [:]
-    for info in graph.valueInfo + graph.inputs + graph.outputs { valueInfo[info.key] = info }
     var handoffBytes = 0
     for name in handoff {
       guard let info = valueInfo[name] else { throw OnnxError("independent policy records no shape for handoff \(name)") }
@@ -118,6 +119,58 @@ enum IndependentBranches {
       duplicatedBytes = sum.partialValue
     }
     return Plan(prefix: prefix, remainder: remainder, handoff: handoff, handoffBytes: handoffBytes)
+  }
+
+  /// A queue Slice need not be published by the history session if only the
+  /// remainder reads it. Move the unchanged node, never a learned operation,
+  /// only when both the handoff and a fixed session-I/O estimate get smaller.
+  private static func moveBoundarySlices(
+    _ graph: Graph, prefixNodes: inout Set<Int>, initializers: Set<String>, valueInfo: [String: ValueInfo]
+  ) {
+    func boundary(_ prefix: Set<Int>) -> Set<String> {
+      let made = Set(prefix.flatMap { graph.nodes[$0].outputs }.filter { !$0.isEmpty })
+      let read = Set(graph.nodes.enumerated().filter { !prefix.contains($0.offset) }.flatMap { $0.element.inputs })
+      return made.intersection(read)
+    }
+    func footprint(_ names: Set<String>) throws -> Int {
+      try names.reduce(0) { total, name in
+        guard let info = valueInfo[name] else { throw OnnxError("no fixed handoff shape") }
+        let sum = total.addingReportingOverflow(try byteCount(info))
+        guard !sum.overflow else { throw OnnxError("handoff size overflows") }
+        return sum.partialValue
+      }
+    }
+    for (index, node) in graph.nodes.enumerated() where prefixNodes.contains(index) {
+      guard node.op == "Slice", node.domainName.isEmpty || node.domainName == "ai.onnx",
+        (3...5).contains(node.inputs.count), node.outputs.count == 1,
+        let data = node.inputs.first, let source = graph.inputs.first(where: { $0.key == data }),
+        node.inputs.dropFirst().filter({ !$0.isEmpty }).allSatisfy(initializers.contains),
+        !node.inputs[1].isEmpty, !node.inputs[2].isEmpty,
+        let output = node.outputs.first, let result = valueInfo[output], source.elemType == result.elemType,
+        graph.valueInfo.filter({ $0.key == data }).allSatisfy({
+          $0.elemType == source.elemType && $0.shape?.dims.map(\.value) == source.shape?.dims.map(\.value)
+        })
+      else { continue }
+      let remaining = prefixNodes.subtracting([index])
+      guard !remaining.contains(where: { graph.nodes[$0].inputs.contains(output) }) else { continue }
+      let before = boundary(prefixNodes), after = boundary(remaining)
+      guard before.contains(output), let beforeBytes = try? footprint(before), let afterBytes = try? footprint(after), afterBytes < beforeBytes
+      else { continue }
+      let remainderReads = Set(graph.nodes.enumerated().filter { !prefixNodes.contains($0.offset) }.flatMap { $0.element.inputs })
+      let newInputBytes: Int
+      if remainderReads.contains(data) {
+        newInputBytes = 0
+      } else {
+        guard let bytes = try? byteCount(source) else { continue }
+        newInputBytes = bytes
+      }
+      // A handoff is an output from one session and an input to another. A new
+      // source-input read costs its full declared footprint instead. These are
+      // logical boundary bytes, not measured DMA, DRAM traffic or latency.
+      let saved = (beforeBytes - afterBytes).multipliedReportingOverflow(by: 2)
+      guard !saved.overflow, saved.partialValue > newInputBytes else { continue }
+      prefixNodes = remaining
+    }
   }
 
   private static func trimUnusedInputs(_ model: inout Model) {
@@ -201,10 +254,10 @@ public enum IndependentPreparation {
     guard !fm.fileExists(atPath: historyURL.path), !fm.fileExists(atPath: remainderURL.path) else {
       throw OnnxError("independent policy output files already exist")
     }
-    let prepared = try CoreMLPreparation.prepare(source: source, into: directory, layout: .split, cacheKey: cacheKey)
+    let prepared = try CoreMLPreparation.prepare(source: source, into: directory, layout: .qnnSplit, cacheKey: cacheKey)
     guard prepared.parts.count == 2, let vision = prepared.parts.first(where: { $0.name == "vision" }),
       let policy = prepared.parts.first(where: { $0.name == "policy" })
-    else { throw OnnxError("independent preparation requires an ordinary vision/policy split") }
+    else { throw OnnxError("independent preparation requires a QNN vision/policy split") }
     let parts = try preparePolicy(policy.url, vision: vision, historyURL: historyURL, remainderURL: remainderURL, cacheKey: cacheKey)
     // All source mappings and ranges owned by preparePolicy are out of scope.
     try fm.removeItem(at: policy.url)

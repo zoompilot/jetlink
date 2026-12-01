@@ -142,6 +142,6 @@ private struct FallbackPreparer: ModelPreparer {
     model: URL, into directory: URL, layout: CoreMLPreparation.Layout, policyOnNeuralEngine: Bool,
     visionWeightLimit: Int64?, cacheKey: @escaping (String) -> String
   ) throws -> PreparedModel {
-    throw layout == .aneWhole ? Intercept.whole : Intercept.unexpected
+    throw layout == .qnnPrefillBase ? Intercept.whole : Intercept.unexpected
   }
 }

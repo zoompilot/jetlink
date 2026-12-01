@@ -121,33 +121,9 @@ class ServerController(private val context: Context, private val scope: Coroutin
         }
     }
 
-    /** Actual packaged runtime bytes, including stock Maven builds, once per process. */
+    /** Actual available runtime bytes, including stock GPU fallback libraries, once per controller. */
     private val qnnRuntimeBankIdentity: String? by lazy {
-        runCatching {
-            val libraries = File(context.applicationInfo.nativeLibraryDir).listFiles().orEmpty()
-                .filter { it.isFile && it.extension == "so" &&
-                    (it.name.startsWith("libQnn") || it.name == "libonnxruntime.so" ||
-                        it.name == "libJetlinkQnnHtpNoFusion.so") }
-                .sortedBy { it.name }
-            val names = libraries.map { it.name }.toSet()
-            check(names.containsAll(listOf("libQnnHtp.so", "libonnxruntime.so")))
-            val bank = MessageDigest.getInstance("SHA-256")
-            val buffer = ByteArray(1024 * 1024)
-            for (library in libraries) {
-                val digest = MessageDigest.getInstance("SHA-256")
-                library.inputStream().use { stream ->
-                    while (true) {
-                        val count = stream.read(buffer)
-                        if (count < 0) break
-                        digest.update(buffer, 0, count)
-                    }
-                }
-                bank.update(library.name.toByteArray(Charsets.UTF_8))
-                bank.update(0.toByte())
-                bank.update(digest.digest())
-            }
-            bank.digest().joinToString("") { "%02x".format(it) }
-        }.getOrNull()
+        automaticRuntimeBankIdentity(File(context.applicationInfo.nativeLibraryDir))
     }
 
     /** Follows the snapshot and the log for as long as the app runs. */
@@ -249,3 +225,29 @@ class ServerController(private val context: Context, private val scope: Coroutin
         const val LOG_LINES = 5000
     }
 }
+
+/** The available native runtime bank; missing providers are handled by engine admission. */
+internal fun automaticRuntimeBankIdentity(directory: File): String? = runCatching {
+    val libraries = directory.listFiles().orEmpty()
+        .filter { it.isFile && it.extension == "so" &&
+            (it.name.startsWith("libQnn") || it.name.startsWith("libLiteRt") ||
+                it.name == "libonnxruntime.so" || it.name == "libJetlinkQnnHtpNoFusion.so") }
+        .sortedBy { it.name }
+    check(libraries.isNotEmpty())
+    val bank = MessageDigest.getInstance("SHA-256")
+    val buffer = ByteArray(1024 * 1024)
+    for (library in libraries) {
+        val digest = MessageDigest.getInstance("SHA-256")
+        library.inputStream().use { stream ->
+            while (true) {
+                val count = stream.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        bank.update(library.name.toByteArray(Charsets.UTF_8))
+        bank.update(0.toByte())
+        bank.update(digest.digest())
+    }
+    bank.digest().joinToString("") { "%02x".format(it) }
+}.getOrNull()

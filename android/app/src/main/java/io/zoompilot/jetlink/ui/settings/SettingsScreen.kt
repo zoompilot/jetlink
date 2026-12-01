@@ -265,8 +265,8 @@ private fun Performance(values: SettingsValues, info: SettingsInfo, actions: Set
     val footer = when {
         values.processor.resolved(info.automatic) == Processor.NpuGpuParallel &&
             values.processor.fellBack(info.accelerator, info.automatic) ->
-            "A parallel split was unsupported, failed checks or was slower, so this model runs on the NPU. " +
-                "Logs (in Help) say why. Run Benchmark to check sustained performance."
+            "Jetlink is using the normal ${Processor.hardwareOf(info.accelerator)} engine for this model. " +
+                "Logs (in Help) explain the fallback. Run Benchmark to check sustained performance."
         values.processor.resolved(info.automatic) == Processor.NpuGpuParallel ->
             "Automatically prepares new models and checks a split before choosing it. " +
                 "NPU + GPU can make the phone very hot; provide airflow and check sustained performance."

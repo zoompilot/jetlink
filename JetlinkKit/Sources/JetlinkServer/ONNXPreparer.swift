@@ -1,7 +1,13 @@
 import Foundation
+/// What a model preparation produced: the parts to run as a chain, in order.
 import JetlinkONNX
 
-/// What a model preparation produced: the parts to run as a chain, in order.
+/// Reads and rewrites ONNX: what JetlinkONNX does, behind a seam so the
+/// server builds and tests without it.
+
+/// The server's reading and preparing of an ONNX, through JetlinkONNX: the
+/// spec from the graph's inputs, outputs and output_slices, and the CoreML
+/// preparation the Python backend does, streamed from a mapped file.
 public struct PreparedModel: Sendable {
   public struct Part: Sendable {
     public let name: String
@@ -23,9 +29,6 @@ public struct PreparedModel: Sendable {
     self.summary = summary
   }
 }
-
-/// Reads and rewrites ONNX: what JetlinkONNX does, behind a seam so the
-/// server builds and tests without it.
 public protocol ModelPreparer: Sendable {
   func readSpec(model: URL, sha256: String, nbytes: Int64, frameSkip: Int) throws -> ModelSpec
   /// Writes the parts into `directory` in the device's layout, with the
@@ -37,10 +40,6 @@ public protocol ModelPreparer: Sendable {
     visionWeightLimit: Int64?, cacheKey: @escaping (String) -> String
   ) throws -> PreparedModel
 }
-
-/// The server's reading and preparing of an ONNX, through JetlinkONNX: the
-/// spec from the graph's inputs, outputs and output_slices, and the CoreML
-/// preparation the Python backend does, streamed from a mapped file.
 public struct ONNXPreparer: ModelPreparer {
   public init() {}
 
@@ -69,7 +68,11 @@ public struct ONNXPreparer: ModelPreparer {
     if layout == .aneWhole {
       summary += "; for the whole Neural Engine: \(report.norms) policy LayerNormalization(s) prescaled, \(report.heads) vision head node(s) in fp32"
     }
-    if policyOnNeuralEngine {
+    let qnn = layout == .qnnPrefillBase || layout == .qnnSplit
+    if qnn {
+      summary += "; for QNN: \(report.norms) native LayerNormalization(s) with range-safe input and matching epsilon"
+    }
+    if policyOnNeuralEngine, !qnn {
       summary +=
         "; for the policy on the Neural Engine: \(report.masks) attention mask(s) as Add, \(report.folds) MatMul(s) folded to three axes, "
         + "\(report.slices) constant Gather(s) as Slice, \(report.sources) Slice(s) of a Concat read from its input, \(report.halved) policy input(s) and output(s) as fp16"
@@ -77,7 +80,7 @@ public struct ONNXPreparer: ModelPreparer {
     let vision = report.parts.filter { $0.name.hasPrefix("vision") }
     if vision.count > 1 {
       summary +=
-        "; the vision trunk in \(vision.count) pieces for the Neural Engine, "
+        "; the vision trunk in \(vision.count) pieces, "
         + vision.map { "\($0.weightBytes / 1_000_000) MB" }.joined(separator: ", ")
     }
     return PreparedModel(

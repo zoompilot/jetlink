@@ -1,11 +1,7 @@
 import Foundation
-
 import JetlinkKit
-
 import JetlinkONNX
-
 import JetlinkRegistry
-
 /// Where onnxruntime runs a model: the sessions the graph is prepared into
 /// and what runs each, CoreML's units on Apple platforms, QNN's on a
 /// Snapdragon, the CPU provider anywhere. The raw value is what `--device`
@@ -51,9 +47,8 @@ public enum OrtProfile: String, CaseIterable, Sendable {
   /// The vision trunk on the Hexagon NPU in fp16, everything after it on the
   /// Adreno GPU.
   case htp
-  /// The whole graph on the NPU, prepared as `ane-whole`. The NPU computes in
-  /// fp16 whatever the graph says, so its fp32 heads are fp16 there too, and
-  /// only the parity check can say whether that is close enough.
+  /// The whole graph on the NPU, keeping native LayerNormalizations with
+  /// range-safe inputs and a matching epsilon. Device parity is still required.
   case htpWhole = "htp-whole"
   /// Same-frame causal work: HTP vision and GPU history, then HTP decode.
   case htpParallel = "htp-parallel"
@@ -97,8 +92,8 @@ public enum OrtProfile: String, CaseIterable, Sendable {
   var layout: CoreMLPreparation.Layout {
     switch self {
     case .ane, .aneBoth, .htp: .split
-    case .aneWhole, .htpWhole: .aneWhole
-    case .htpParallel: .qnnPrefillBase
+    case .aneWhole: .aneWhole
+    case .htpWhole, .htpParallel: .qnnPrefillBase
     case .coreml, .gpu: .whole
     case .cpu:
       #if os(Android)
@@ -139,6 +134,9 @@ public enum OrtProfile: String, CaseIterable, Sendable {
   /// Engine, 8 its constant gathers as slices too, 9 the hidden state read
   /// from where it is made. An artifact prepared under another rebuilds.
   public var prepareVersion: Int {
+    // QNN's native normalization replaces the Apple-specific prescale that
+    // changed epsilon, and keeps MatMul rather than CoreML's transposed Gemm.
+    if self == .htpWhole { return 12 }
     if self == .htpParallel { return 11 }
     if layout == .plain { return 6 }
     return policyOnNeuralEngine ? 9 : 5

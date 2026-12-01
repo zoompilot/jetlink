@@ -236,7 +236,8 @@
             keepCPUWarm: (config["keep_cpu_warm"] as? Bool) ?? false, chip: chip,
             qnn: try QnnPolicy(configuration: config),
             causalBundle: (config["parallel_bundle"] as? String).map { URL(fileURLWithPath: $0, isDirectory: true) },
-            deviceIdentity: identity, runtimeBankIdentity: config["qnn_runtime_bank_identity"] as? String)
+            deviceIdentity: identity, runtimeBankIdentity: config["qnn_runtime_bank_identity"] as? String,
+            fallback: LazyGpuBackend(config: config, chip: chip))
         }
         guard let profile = OrtProfile(rawValue: device ?? OrtProfile.htp.rawValue), OrtProfile.available.contains(profile) else {
           throw HostFailure("onnxruntime has no device \(device ?? "")")
@@ -275,6 +276,38 @@
       }
       let reply = try? blocking { await server.handle(command) }
       return reply.map { ControlEvent.reply($0).payload() } ?? NSNull()
+    }
+  }
+
+  /// The stock Qualcomm Automatic route, opened only if QNN preparation needs it.
+  /// A missing LiteRT library must not prevent a working NPU engine from starting.
+  private final class LazyGpuBackend: EngineBackend {
+    let gpu: LiteRtBackend
+
+    init(config: [String: Any], chip: String) {
+      let libraries = (config["native_library_dir"] as? String)
+        .flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
+      gpu = LiteRtBackend(
+        profile: .gpu, preparer: ONNXPreparer(), libraries: libraries, chip: chip,
+        firmware: config["firmware"] as? String)
+    }
+
+    var name: String { gpu.name }
+    var suffix: String { gpu.suffix }
+    var runtimeVersion: String { gpu.runtimeVersion }
+    func deviceTag() -> String { gpu.deviceTag() }
+    func storageNeed(modelBytes: Int64) -> StorageNeed? { gpu.storageNeed(modelBytes: modelBytes) }
+    func isStale(artifactMeta: [String: Any]) -> Bool { gpu.isStale(artifactMeta: artifactMeta) }
+    func deriveSpec(model: URL, sha256: String, nbytes: Int64, frameSkip: Int) throws -> ModelSpec {
+      try gpu.deriveSpec(model: model, sha256: sha256, nbytes: nbytes, frameSkip: frameSkip)
+    }
+    func build(model: URL, artifact: URL, report: @escaping ProgressFn, metaExtra: [String: Any]) throws {
+      try gpu.open()
+      try gpu.build(model: model, artifact: artifact, report: report, metaExtra: metaExtra)
+    }
+    func load(artifact: URL, report: @escaping ProgressFn) throws -> any Engine {
+      try gpu.open()
+      return try gpu.load(artifact: artifact, report: report)
     }
   }
 

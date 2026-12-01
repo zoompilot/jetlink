@@ -1,13 +1,9 @@
 import Foundation
-
 import JetlinkKit
-
 import JetlinkTestSupport
-
 import Testing
 
 @testable import JetlinkORT
-
 /// onnxruntime's profiles: their sessions, layouts and options, which need a
 /// Neural Engine or a Snapdragon to run, are only checked. The CPU profile
 /// serves the golden frames in ServerTests.
@@ -28,7 +24,7 @@ struct OrtBackendTests {
       (.coreml, ["model"], [.coreML("CPUAndGPU")], "whole"),
       (.aneWhole, ["model"], [.coreML("ALL")], "aneWhole"),
       (.htp, ["vision", "policy"], [.htp, .qnnGPU], "split"),
-      (.htpWhole, ["model"], [.htp], "aneWhole"),
+      (.htpWhole, ["model"], [.htp], "qnnPrefillBase"),
       (.htpParallel, ["vision", "history", "decode", "join"], [.htp, .qnnGPU, .htp, .cpu], "qnnPrefillBase"),
       (.gpu, ["model"], [.qnnGPU], "whole"),
       (.cpu, ["model"], [.cpu], cpuLayout),
@@ -45,6 +41,7 @@ struct OrtBackendTests {
     #expect(OrtProfile.allCases.filter(\.policyOnNeuralEngine) == [.aneBoth, .aneWhole])
     #expect(OrtProfile.aneBoth.prepareVersion == 9 && OrtProfile.aneWhole.prepareVersion == 9)
     #expect(OrtProfile.ane.prepareVersion == 5 && OrtProfile.coreml.prepareVersion == 5)
+    #expect(OrtProfile.htpWhole.prepareVersion == 12 && OrtProfile.htpParallel.prepareVersion == 11)
     // The trunk is cut for the Neural Engine on iPhone and iPad only, and only where it runs there.
     #if os(iOS)
       #expect(OrtProfile.allCases.filter { $0.visionWeightLimit != nil } == [.ane, .aneBoth])
@@ -82,6 +79,8 @@ struct OrtBackendTests {
     #expect(!backend.isStale(artifactMeta: meta(.aneBoth, prepare: OrtProfile.aneBoth.prepareVersion, chip: chip)))
     #expect(backend.isStale(artifactMeta: meta(.aneBoth, prepare: OrtProfile.aneBoth.prepareVersion - 1, chip: chip)))
     #expect(backend.isStale(artifactMeta: meta(.ane, prepare: OrtProfile.ane.prepareVersion, runtime: "1.28.0", chip: chip)))
+    #expect(backend.isStale(artifactMeta: meta(.htpWhole, prepare: 5, chip: chip)))
+    #expect(!backend.isStale(artifactMeta: meta(.htpWhole, prepare: OrtProfile.htpWhole.prepareVersion, chip: chip)))
     // another chip's, another backend's, or one with no record of its preparation: not judged
     #expect(!backend.isStale(artifactMeta: meta(.ane, prepare: 1, chip: "Some_Other_Chip")))
     #expect(!backend.isStale(artifactMeta: ["backend": "trt", "device": "orin", "prepare": 1]))

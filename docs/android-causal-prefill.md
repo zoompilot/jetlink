@@ -19,14 +19,34 @@ non-image work in the graph, then extracts original nodes into NPU vision,
 GPU history-prefix and GPU remainder sessions. The dependency scheduler joins
 both independent branches before the remainder reads them. It does not infer a
 causal attention rewrite from a model name or alter learned weights or precision.
+QNN preparation retains native LayerNormalization with power-of-two input
+scaling and the matching epsilon adjustment. It does not reuse the Apple
+whole-model normalization approximation or transpose MatMul weights into Gemm.
+Constant-index queue slices stay in the remainder when moving the unchanged
+operator strictly reduces both the handoff and a fixed session-I/O estimate.
+This avoids forwarding a large old-state queue through the history session;
+the estimate is not a measurement of device memory traffic or frame time.
 
 A generated candidate must pass original-reference output checks, including
 recurrent resets, and a comparison with the normal whole-NPU route before it
-is selected. Unsupported graphs, unprovable shapes, allocation/provider failures
-and candidates without a useful measured gain retain the normal route, with
-the reason recorded. A baseline known to fail the reference must not be
-published as a validated fallback. Preparation and selection happen before an
-engine is ready, not during a driving frame.
+is selected. If whole-NPU preparation or accuracy fails, the split is still
+checked against the original CPU reference and timed against the stock GPU
+engine. A stable stock comparator does not count as passing CPU accuracy;
+the split itself must pass both original-reference captures and the same
+mean/P99 improvement thresholds. Unsupported graphs, unprovable shapes, allocation/provider failures
+and candidates without a useful measured gain retain the normal NPU route
+only after that route passes CPU-reference and reload checks, with the reason
+recorded. If NPU preparation, validation or the CPU reference fails, Android also
+tries its stock Automatic route for Snapdragon: LiteRT GPU. A baseline known
+to fail the reference must not be published as a validated custom fallback.
+The exact stock GPU engine retains its ordinary compatibility behavior: CPU
+comparison results, including discrepancies, are recorded as warnings, and
+finite/reset/fresh-reload stability checks remain mandatory. A stock fallback
+is explicitly marked as not custom-qualified and makes no acceleration claim.
+Preparation and
+selection happen before an engine is ready, not during a driving frame.
+Later load or runtime failures remain explicit; this does not swap hardware
+during a frame. An invalid artifact rebuilds once when its original model is available.
 
 This is an experimental compatibility strategy, not a promise that every future
 architecture can run on both units or that doing so is faster. The generic cut
@@ -38,6 +58,11 @@ Cache identity includes the source model, planner version, runtime/QNN policy
 and Android firmware identity. The chosen part files and provider contract are
 verified on reload. Changing any of those inputs requires fresh preparation.
 Existing Automatic and ordinary processor defaults remain unchanged.
+The GPU fallback is opened lazily and keeps its normal compilation-cache key.
+Its converted model and metadata remain checked; its writable GPU program
+cache is excluded from immutable content hashes. The actual engine is shown
+in Settings. Stock compatibility does not guarantee that a model meets the
+driving frame budget, and a model unsupported by stock Jetlink is still unsupported.
 
 ## Heat and sustained performance
 

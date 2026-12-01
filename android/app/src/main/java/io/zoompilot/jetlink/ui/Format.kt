@@ -158,6 +158,7 @@ object Format {
         "save" -> "Saving"
         "load" -> "Loading"
         "warm" -> "Warming Up"
+        "admit" -> "Checking"
         "failed" -> "Failed"
         else -> "Working"
     }

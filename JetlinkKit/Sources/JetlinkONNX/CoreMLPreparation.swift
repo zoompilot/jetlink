@@ -63,8 +63,12 @@ public enum CoreMLPreparation {
     /// (`--device ane-whole`): model.onnx, with the policy's norms prescaled
     /// and the vision heads in fp32.
     case aneWhole
-    /// Offline base for the hash-bound Cinque V3 causal-prefill compiler.
+    /// One QNN graph with native range-safe LayerNormalizations and their
+    /// epsilon adjusted to preserve the original expression. Also supplies
+    /// the offline causal-prefill compiler's base.
     case qnnPrefillBase
+    /// The same QNN preparation, cut into vision.onnx and policy.onnx.
+    case qnnSplit
     /// One model for TensorRT or the CPU: model.onnx, tinygrad's ops
     /// stripped and the images fp16, nothing else changed.
     case plain
@@ -109,7 +113,8 @@ public enum CoreMLPreparation {
     public let gemms: Int
     /// Expands rewritten as Tile.
     public let tiles: Int
-    /// Policy LayerNormalizations prescaled; 0 unless the layout is `.aneWhole`.
+    /// Prescaled LayerNormalizations: policy norms for `.aneWhole`, every
+    /// fp16 norm with its epsilon adjusted for the QNN layouts.
     public let norms: Int
     /// Vision head nodes moved to fp32; 0 unless the layout is `.aneWhole`.
     public let heads: Int
@@ -188,9 +193,10 @@ public enum CoreMLPreparation {
     var gemms = 0
     var tiles = 0
     let plain = layout == .plain || layout == .plainSplit
+    let qnn = layout == .qnnPrefillBase || layout == .qnnSplit
     if !plain {
       gathers = try Patches.normalizeGatherIndices(&g, src)
-      if layout != .qnnPrefillBase { gemms = try Patches.gemmWithTransposedWeight(&g, src) }
+      if !qnn { gemms = try Patches.gemmWithTransposedWeight(&g, src) }
       tiles = try Patches.expandToTile(&g, src)
     }
     var norms = 0
@@ -199,12 +205,12 @@ public enum CoreMLPreparation {
       norms = try Patches.prescaleLayerNorm(&g)
       heads = try Patches.headsInFP32(&g, src)
     }
-    if layout == .qnnPrefillBase { norms = try QnnPreparation.fusedLayerNorms(&g) }
+    if qnn { norms = try QnnPreparation.fusedLayerNorms(&g) }
     var masks = 0
     var folds = 0
     var slices = 0
     var sources = 0
-    if policyOnNeuralEngine, !plain {
+    if policyOnNeuralEngine, !plain, !qnn {
       masks = try Patches.maskedFillAsAdd(&g, src)
       folds = Patches.foldMatMulAxes(&g)
       sources = try Patches.sliceOfConcatAsInput(&g, src)
@@ -215,10 +221,10 @@ public enum CoreMLPreparation {
     var halved = 0
     var parts: [(name: String, model: Model)]
     switch layout {
-    case .split:
+    case .split, .qnnSplit:
       let (vision, wholePolicy) = try Split.visionPolicy(model)
       var policy = wholePolicy
-      if policyOnNeuralEngine, var policyGraph = policy.graph {
+      if policyOnNeuralEngine, !qnn, var policyGraph = policy.graph {
         halved = Patches.floatEdgesAsFP16(&policyGraph)
         policy.graph = policyGraph
       }
