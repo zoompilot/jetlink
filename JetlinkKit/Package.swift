@@ -21,10 +21,12 @@
 // fetches them). Everywhere else it is the fake over host memory, which the
 // tests run on and which never opens TensorRT, so a build without the headers
 // cannot serve with it.
+
 import PackageDescription
 
-let apple: [Platform] = [.macOS, .iOS]
 /// No CryptoKit and no onnxruntime framework: swift-crypto, and dlopen.
+
+let apple: [Platform] = [.macOS, .iOS]
 let linux: [Platform] = [.linux, .android]
 
 #if os(Linux)
@@ -34,7 +36,6 @@ let linux: [Platform] = [.linux, .android]
 #endif
 
 let crypto: Target.Dependency = .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: linux))
-
 let package = Package(
   name: "JetlinkKit",
   platforms: [.macOS(.v15), .iOS(.v26)],
