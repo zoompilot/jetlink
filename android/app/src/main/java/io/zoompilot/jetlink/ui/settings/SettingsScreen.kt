@@ -265,8 +265,11 @@ private fun Performance(values: SettingsValues, info: SettingsInfo, actions: Set
     val footer = when {
         values.processor.resolved(info.automatic) == Processor.NpuGpuParallel &&
             values.processor.fellBack(info.accelerator, info.automatic) ->
-            "This model has no validated causal split, so it runs on the whole NPU. " +
-                "Run Benchmark and check accuracy on this phone before use."
+            "A parallel split was unsupported, failed checks or was slower, so this model runs on the NPU. " +
+                "Logs (in Help) say why. Run Benchmark to check sustained performance."
+        values.processor.resolved(info.automatic) == Processor.NpuGpuParallel ->
+            "Automatically prepares new models and checks a split before choosing it. " +
+                "NPU + GPU can make the phone very hot; provide airflow and check sustained performance."
         values.processor.fellBack(info.accelerator, info.automatic) ->
             "The NPU did not take this model, so it runs on the GPU. Logs (in Help) say why. " +
                 "Changing the processor prepares models again."
