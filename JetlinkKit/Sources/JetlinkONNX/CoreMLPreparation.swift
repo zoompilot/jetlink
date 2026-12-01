@@ -1,5 +1,3 @@
-import Foundation
-
 /// A driving model prepared for onnxruntime's CoreML provider, as the
 /// `simplify` branch's ORT backend prepares it (`_prepared_model(for_coreml=
 /// True)`, `_stage` and `_with_cache_key` in jetlink/server/backends/ort):
@@ -48,6 +46,13 @@ import Foundation
 /// transposed Gemm weights, about 671 MB on the big models, and the fp32
 /// head weights are made a few MB at a time while they are written. Every message's length is known
 /// before it is written, so the output streams to disk in one pass.
+import Foundation
+
+// MARK: writing a part
+
+/// Streams an encoded model to a file: owned bytes through a 1 MB buffer,
+/// weights straight from the mapped source, transposed and widened weights a
+/// block at a time.
 public enum CoreMLPreparation {
   public enum Layout: Sendable {
     /// The vision trunk and the rest as two models: vision.onnx and policy.onnx.
@@ -274,12 +279,6 @@ public enum CoreMLPreparation {
     return reported
   }
 }
-
-// MARK: writing a part
-
-/// Streams an encoded model to a file: owned bytes through a 1 MB buffer,
-/// weights straight from the mapped source, transposed and widened weights a
-/// block at a time.
 final class PartWriter {
   private static let bufferSize = 1 << 20
   /// Weights go to the file in pieces of this size, so progress moves.

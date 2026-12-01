@@ -1,6 +1,6 @@
+/// Range-safe fp16 preparation for the validated experimental QNN profile.
 import Foundation
 
-/// Range-safe fp16 preparation for the validated experimental QNN profile.
 public enum QnnPreparation {
   /// Keep the native LayerNormalization kernel instead of expanding it into
   /// seventeen elementwise/reduction operations. A power-of-two input scale
