@@ -30,6 +30,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.File
+import java.security.MessageDigest
 
 /** Whether the server runs, as the Status tab says it. */
 sealed interface RunState {
@@ -110,11 +111,43 @@ class ServerController(private val context: Context, private val scope: Coroutin
         put("qnn_strict", BuildConfig.QNN_STRICT)
         put("qnn_no_activation_fusion", BuildConfig.QNN_NO_ACTIVATION_FUSION)
         put("qnn_runtime_identity", BuildConfig.QNN_RUNTIME_IDENTITY)
+        put("qnn_device_identity", MessageDigest.getInstance("SHA-256")
+            .digest(Build.FINGERPRINT.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) })
         if (processor == Processor.NpuGpuParallel) {
+            qnnRuntimeBankIdentity?.let { put("qnn_runtime_bank_identity", it) }
             context.getExternalFilesDir(null)?.let {
                 put("parallel_bundle", File(it, "causal-prefill-v1").absolutePath)
             }
         }
+    }
+
+    /** Actual packaged runtime bytes, including stock Maven builds, once per process. */
+    private val qnnRuntimeBankIdentity: String? by lazy {
+        runCatching {
+            val libraries = File(context.applicationInfo.nativeLibraryDir).listFiles().orEmpty()
+                .filter { it.isFile && it.extension == "so" &&
+                    (it.name.startsWith("libQnn") || it.name == "libonnxruntime.so" ||
+                        it.name == "libJetlinkQnnHtpNoFusion.so") }
+                .sortedBy { it.name }
+            val names = libraries.map { it.name }.toSet()
+            check(names.containsAll(listOf("libQnnHtp.so", "libonnxruntime.so")))
+            val bank = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(1024 * 1024)
+            for (library in libraries) {
+                val digest = MessageDigest.getInstance("SHA-256")
+                library.inputStream().use { stream ->
+                    while (true) {
+                        val count = stream.read(buffer)
+                        if (count < 0) break
+                        digest.update(buffer, 0, count)
+                    }
+                }
+                bank.update(library.name.toByteArray(Charsets.UTF_8))
+                bank.update(0.toByte())
+                bank.update(digest.digest())
+            }
+            bank.digest().joinToString("") { "%02x".format(it) }
+        }.getOrNull()
     }
 
     /** Follows the snapshot and the log for as long as the app runs. */
