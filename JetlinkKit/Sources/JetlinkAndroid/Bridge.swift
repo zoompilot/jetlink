@@ -227,14 +227,25 @@
         try backend.open()
         return backend
       case "ort":
+        if device == "htp-auto" {
+          guard let identity = config["qnn_device_identity"] as? String, identity.count == 64,
+            identity.allSatisfy({ ("0"..."9").contains($0) || ("a"..."f").contains($0) })
+          else { throw HostFailure("automatic QNN requires this firmware's identity") }
+          return AutomaticQnnBackend(
+            preparer: ONNXPreparer(), keepAlive: (config["keep_alive"] as? Bool) ?? true,
+            keepCPUWarm: (config["keep_cpu_warm"] as? Bool) ?? false, chip: chip,
+            qnn: try QnnPolicy(configuration: config),
+            causalBundle: (config["parallel_bundle"] as? String).map { URL(fileURLWithPath: $0, isDirectory: true) },
+            deviceIdentity: identity, runtimeBankIdentity: config["qnn_runtime_bank_identity"] as? String)
+        }
         guard let profile = OrtProfile(rawValue: device ?? OrtProfile.htp.rawValue), OrtProfile.available.contains(profile) else {
           throw HostFailure("onnxruntime has no device \(device ?? "")")
         }
         return OrtBackend(
           profile: profile, preparer: ONNXPreparer(), keepAlive: (config["keep_alive"] as? Bool) ?? true,
           keepCPUWarm: (config["keep_cpu_warm"] as? Bool) ?? false, chip: chip,
-            qnn: try QnnPolicy(configuration: config),
-            causalBundle: (config["parallel_bundle"] as? String).map { URL(fileURLWithPath: $0, isDirectory: true) })
+          qnn: try QnnPolicy(configuration: config),
+          causalBundle: (config["parallel_bundle"] as? String).map { URL(fileURLWithPath: $0, isDirectory: true) })
       case let other:
         throw HostFailure("unknown backend \(other)")
       }
