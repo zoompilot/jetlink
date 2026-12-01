@@ -1,8 +1,9 @@
 import Foundation
-import JetlinkRegistry
 
 /// A source-only, hash-bound split of one model's same-frame causal work.
 /// Another architecture needs its own independently validated contract.
+import JetlinkRegistry
+
 package enum CausalPrefillBundle {
   package static let identity = "causal-prefill-v1-5a159599"
   package static let sourceSHA = "404a18cfd86d29637d20c697dfde245bb47c666ae016730ab674c65f4d1e1aa4"
@@ -59,15 +60,15 @@ package enum CausalPrefillBundle {
     return PreparedModel(parts: parts, summary: "hash-verified causal split; original weights and same-frame feedback")
   }
 
-  /// HTP parts become device-compiled contexts. The GPU graph and CPU assembly
-  /// remain source ONNX and must still match the pinned contract at reload.
-  package static func verifyRetainedParts(in directory: URL) throws {
+  /// HTP parts normally become device-compiled contexts. Any raw HTP source
+  /// still selected for loading must match, as must the GPU and CPU graphs.
+  package static func verifyRetainedParts(in directory: URL, models: [String]) throws {
     let file = directory.appendingPathComponent("causal-prefill.json")
     guard (try? Registry.hashFile(file).0) == manifestSHA else {
       throw ArtifactInvalid("causal-prefill retained manifest differs")
     }
     let manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: file))
-    for part in manifest.parts where part.unit != "htp" {
+    for part in manifest.parts where part.unit != "htp" || models.contains(part.file) {
       guard (try? Registry.hashFile(directory.appendingPathComponent(part.file)).0) == part.sha256 else {
         throw ArtifactInvalid("causal-prefill retained part \(part.name) differs")
       }
