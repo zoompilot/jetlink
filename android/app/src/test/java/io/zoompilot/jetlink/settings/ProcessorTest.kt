@@ -118,6 +118,7 @@ class ProcessorTest {
         assertTrue(Processor.choices(true, false, false, Processor.Npu, parallel = true).contains(Processor.NpuGpuParallel))
         assertFalse(Processor.choices(false, true, false, Processor.TensorNpu, parallel = true).contains(Processor.NpuGpuParallel))
         assertEquals(Processor.NpuGpuParallel, Processor.of("htp-parallel"))
+        assertEquals(Processor.NpuGpuParallel, Processor.of("htp-auto"))
         assertTrue(Processor.NpuGpuParallel.fellBack("NPU", automatic = Processor.Gpu))
         assertFalse(Processor.NpuGpuParallel.fellBack("NPU + GPU", automatic = Processor.Gpu))
         assertEquals("NPU + GPU (experimental) (NPU)", Processor.NpuGpuParallel.summary("NPU", automatic = Processor.Gpu))
