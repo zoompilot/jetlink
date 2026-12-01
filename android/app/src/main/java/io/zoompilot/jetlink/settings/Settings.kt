@@ -44,8 +44,8 @@ enum class Processor(val backend: Backend, val device: String, val title: String
      */
     NpuGpu(Backend.Ort, "htp", "NPU + GPU"),
 
-    /** Same-frame causal work in parallel; exact model contracts only, otherwise whole NPU. */
-    NpuGpuParallel(Backend.Ort, "htp-parallel", "NPU + GPU (experimental)"),
+    /** Automatically prepare and check parallel work, otherwise use the normal NPU route. */
+    NpuGpuParallel(Backend.Ort, "htp-auto", "NPU + GPU (experimental)"),
 
     /** The CPU: the emulator and tests. Seconds a frame with a real model. */
     Cpu(Backend.Ort, "cpu", "CPU");
@@ -82,7 +82,11 @@ enum class Processor(val backend: Backend, val device: String, val title: String
          * A stored choice. Older apps stored the GPU as `litert-gpu`, which
          * reads as [Gpu].
          */
-        fun of(device: String?): Processor? = if (device == "litert-gpu") Gpu else entries.firstOrNull { it.device == device }
+        fun of(device: String?): Processor? = when (device) {
+            "litert-gpu" -> Gpu
+            "htp-parallel" -> NpuGpuParallel
+            else -> entries.firstOrNull { it.device == device }
+        }
 
         /** "NPU", "GPU" or "CPU": the hardware an engine's accelerator names, "NPU(Tensor G5)". */
         fun hardwareOf(accelerator: String?): String? = accelerator?.substringBefore('(')?.trim()?.takeIf(String::isNotEmpty)
