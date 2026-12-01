@@ -31,8 +31,14 @@ from pathlib import Path
 from typing import Any, Protocol
 
 # the Jetlink setting: off; a Jetson, a Linux PC or a Mac on USB; an
-# iPhone on the cable. The INT param holds the index
-MODES = ('off', 'usb', 'ios')
+# iPhone on the cable; an iPhone over its Wi-Fi hotspot. The INT param holds
+# the index. wifi is set over SSH only, for testing: the panels offer the rest
+MODES = ('off', 'usb', 'ios', 'wifi')
+# the modes that hold the comma's USB port, so ADB cannot have it
+PORT_MODES = ('usb', 'ios')
+# where wifi dials: an iPhone's Personal Hotspot is always 172.20.10.1, and the
+# app listens on 5599 while its developer settings are on
+WIFI_DIAL = ('172.20.10.1', 5599)
 # what a joining model reports as big_model_state, by the names of the fork's
 # modelDataV2SP.acceleratorState enum
 STATES = ('none', 'joining', 'retrying', 'ready', 'running', 'unavailable')
@@ -45,15 +51,24 @@ class Keys:
   offroad: str                   # BOOL: is the car parked (manager's IsOffroad)
   progress: str                  # JSON {stage, frac, msg, drops}: provisioning and join progress
   spec: str                      # JSON: the built model's spec and whether its engine is built
-  pointers: str                  # JSON: catalog ref -> {oid, size}
   # sunnypilot's model manager: the big-model pick, JSON {ref, displayName},
   # and the big-model catalog, JSON {bundles}. Without one both are None, and
-  # jetlink runs its own default big model
+  # jetlink runs its own default big model, or the one picked on the server.
+  # A fork with a picker of its own and no catalog (StarPilot) declares only
+  # big_model, and may name its pick by the ONNX's hash, {sha256,
+  # displayName}; a newer pick made on the server is written into it
   big_model: str | None = None
   catalog: str | None = None
   # BOOL: an iPhone on a direct cable is asked to charge from the comma
   # (comma.port). Off when unset, and without the key
   charge_phone: str | None = None
+  # STRING: where the model manager takes a pick by its ref and stores it in
+  # big_model (sunnypilot's ModelManager_DownloadRef). A newer pick made on
+  # the server is written there, so the comma's own list shows it; without
+  # the key it drives all the same
+  select: str | None = None
+  # API 3's kept pointers, unread since the model index: until the next minor release
+  pointers: str | None = None
 
 
 @dataclass(frozen=True)
@@ -89,7 +104,6 @@ class StatusSide(Protocol):
   """Every reader: manager, the UI, hardwared, the model manager."""
   keys: Keys
   log: Any                  # logging.Logger-like (cloudlog): debug, info, warning, error, exception
-  catalog_selector: int     # the model manager's REQUIRED_JSON_VERSION; 0 without a model manager
 
   def params_dir(self) -> Path:
     """The params store's directory, by params.cc's rule, worked out on every
@@ -152,6 +166,25 @@ class ModelSide(WorkerSide, Protocol):
     frame thread at a hand-back, so it zeroes the history in place and
     allocates and compiles nothing; warp.reset_queues makes one."""
 
+  def camera_clients(self) -> tuple[Any, Any] | None:
+    """Optional (OPTIONAL): VisionIPC clients of jetlink's own for the two
+    cameras the model reads, (main, extra) as modeld pairs them, connected and
+    conflating; `extra` is `main` on a device with one road camera. With them
+    jetlink warps a frame as soon as the rows its crop reads are in the
+    buffer, before camerad publishes it (ahead.AheadWarp). None, or an adapter
+    without this, is every frame warped when modeld brings it. Asked on the
+    join's thread; only the frame loop reads from the clients after."""
+
+  def model_warp(self, small: Any, cam_w: int, cam_h: int, model_w: int, model_h: int) -> FrameWarp | None:
+    """Optional (OPTIONAL): the warp the link sends frames through, warmed,
+    or None for openpilot's driving warp pickle at warp_path (warp.Warp). For
+    a fork whose runtime cannot load that pickle, typically with its small
+    model's own warp. Asked once on modeld's main thread before the frame
+    loop, after the small model's warmup; raising keeps the drive on the
+    small model, as a pickle that does not load does. The offroad checks
+    still look for the pickle (Warps.built): only modeld has a small model
+    to ask, so warp_path must name a file either way."""
+
 
 class Openpilot(ModelSide, Protocol):
   """The whole adapter: one object implements every side."""
@@ -198,13 +231,28 @@ class JoinedModel(Protocol):
     """Let go of the link at modeld's exit."""
 
 
+class FrameWarp(Protocol):
+  """What an adapter's model_warp returns, warp.Warp's shape, run on modeld's
+  frame thread. Only one of the small and the large model runs a frame, so a
+  warp that shares the small model's JIT and buffers is never in use by both.
+  On a comma, a warp that reads its GPU output back moves it first with
+  warp.make_coherent, before the warp's JIT first runs."""
+  output: Any   # the warped frame, (2, 6, model_h/2, model_w/2) uint8 as bytes: read after wait(), until the next start()
+
+  def start(self, frame: int, big_frame: int, tfm: Any, big_tfm: Any) -> None:
+    """Warp the camera buffers at these addresses under their 3x3 transforms."""
+
+  def wait(self) -> None:
+    """Return once `output` holds what start() warped."""
+
+
 # The members of each protocol an implementation may lack: jetlink reads them
 # with getattr and a fallback. conformance() passes an object without one and
 # holds one with it to its signature, and adding one keeps API. Kept out of
 # the protocols, where a name would be a member itself; a type checker still
 # asks for these, as typing has no optional member
 OPTIONAL: dict[type, tuple[str, ...]] = {
-  ModelSide: ('small_reset',),
+  ModelSide: ('small_reset', 'model_warp', 'camera_clients'),
   SmallModel: ('desire_key', 'numpy_inputs', 'lat_delay', 'PLANPLUS_CONTROL'),
   JoinedModel: ('get_action_from_model', 'constants', 'LAT_SMOOTH_SECONDS', 'LONG_SMOOTH_SECONDS', 'lat_delay'),
 }

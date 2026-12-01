@@ -126,6 +126,18 @@ struct ServerSettingsView: View {
   @Environment(AppSettings.self) private var settings
   @Environment(ServerStore.self) private var server
 
+  /// The server is still on the settings chosen before.
+  private var pending: Bool {
+    guard server.runState == .serving, let info = server.info else { return false }
+    return info.choice != settings.backend || info.keepGPUAwake != settings.keepGPUAwake || info.keepCPUWarm != settings.keepCPUWarm
+  }
+
+  /// Restarts the server onto the settings chosen. A comma's frames come
+  /// first: with one connected the change waits for Restart Server.
+  private func applyBackend() {
+    if pending, server.link.state != .connected { server.restart() }
+  }
+
   var body: some View {
     @Bindable var settings = settings
     Form {
@@ -136,16 +148,24 @@ struct ServerSettingsView: View {
               Text(choice == .auto ? "Automatic (\(choice.title))" : choice.title).tag(choice)
             }
           }
+          // Also once a restart lands, for a second change made during it.
+          .onChange(of: pending) { applyBackend() }
           Text(ServerSettingsView.backendCaption(settings.backend))
             .font(.callout)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
         }
+        Toggle("Keep CPU Awake", isOn: $settings.keepCPUWarm)
+        Toggle("Keep GPU Awake", isOn: $settings.keepGPUAwake)
       } footer: {
         HStack {
-          Text("Changes apply when the server restarts.")
-            .font(.callout)
-            .foregroundStyle(.secondary)
+          Text(
+            pending
+              ? "A comma is connected, so this applies when the server restarts."
+              : "Changing these restarts the server, unless a comma is connected."
+          )
+          .font(.callout)
+          .foregroundStyle(.secondary)
           Spacer()
           Button("Restart Server") { server.restart() }
             .disabled(server.runState != .serving)
@@ -158,9 +178,13 @@ struct ServerSettingsView: View {
   static func backendCaption(_ backend: BackendChoice) -> String {
     switch backend {
     case .auto:
-      "Recommended: most efficient on Apple silicon. Initial preparation takes about 20 seconds."
+      "Recommended: Neural Engine Only, the fastest and the coolest."
+    case .aneBoth:
+      "Nothing on the GPU: the least power and heat. Runs part of the model in lower precision, and nothing checks its outputs. If frames are slow, try Neural Engine + GPU."
+    case .ane:
+      "The camera half of the model on the Neural Engine, the rest on the GPU."
     case .coreml:
-      "Less efficient than using ANE, runs inference using the GPU. Use if CoreML with Neural Engine is too slow."
+      "Less efficient than the Neural Engine. Use it if another app keeps the Neural Engine busy."
     }
   }
 }

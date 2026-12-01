@@ -17,7 +17,7 @@ struct ServerStoreTests {
     let suite = "io.zoompilot.jetlink.tests.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
-    for stored in ["tinygrad", "ane", "", "nonsense"] {
+    for stored in ["tinygrad", "", "nonsense"] {
       defaults.set(stored, forKey: AppSettings.Key.backend)
       #expect(AppSettings(defaults: defaults).backend == .auto, "stored \(stored)")
     }
@@ -68,13 +68,17 @@ struct ServerStoreTests {
   }
 
   @Test(arguments: [
-    (BackendChoice.auto, OrtProfile.ane),
+    (BackendChoice.auto, OrtProfile.aneBoth),
+    (BackendChoice.ane, OrtProfile.ane),
+    (BackendChoice.aneBoth, OrtProfile.aneBoth),
     (BackendChoice.coreml, OrtProfile.coreml),
   ])
   func backendMapping(choice: BackendChoice, profile: OrtProfile) {
     let backend = ServerStore.backend(for: choice)
     #expect(backend.profile == profile)
     #expect(backend.keepAlive && backend.keepCPUWarm)
+    let quiet = ServerStore.backend(for: choice, keepGPUAwake: false, keepCPUWarm: false)
+    #expect(!quiet.keepAlive && !quiet.keepCPUWarm)
   }
 
   @Test func logLinesReadLikePythons() throws {

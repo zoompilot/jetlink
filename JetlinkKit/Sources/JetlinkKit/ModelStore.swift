@@ -16,6 +16,9 @@ public final class ModelStore {
   public private(set) var downloads: [String: DownloadEvent] = [:]
   public private(set) var imports: [ImportEvent] = []
   public private(set) var rows: [ModelRow] = []
+  /// sha256 to the ref of the catalog model last used for it, so of several
+  /// models on one export the one picked shows its progress.
+  private var picks: [String: String] = [:]
   /// The last action that failed, for the view to show and clear.
   public var lastError: String?
 
@@ -46,10 +49,12 @@ public final class ModelStore {
 
   // MARK: events
 
-  /// The row for a model, by its sha256.
+  /// The row for a model, by its sha256: of several on one export, the one
+  /// that shows it (`ModelRowBuilder.owners`).
   public func row(for sha256: String?) -> ModelRow? {
     guard let sha256 else { return nil }
-    return rows.first { $0.sha256 == sha256 }
+    let owner = ModelRowBuilder.owners(of: catalog?.models ?? [], picks: picks)[sha256]
+    return rows.first { $0.sha256 == sha256 && (owner == nil || $0.ref == owner) }
   }
 
   public func apply(_ event: ControlEvent) {
@@ -84,7 +89,8 @@ public final class ModelStore {
       inventory: inventory,
       downloads: downloads,
       engine: server.engine,
-      link: server.link)
+      link: server.link,
+      picks: picks)
   }
 
   private func observeServerState() {
@@ -134,6 +140,30 @@ public final class ModelStore {
     }
   }
 
+  /// What using this model needs free that the disk does not have, on an
+  /// iPhone or iPad: room to download and prepare it, to prepare it, or, once
+  /// prepared, to keep it on the Neural Engine. Nil when there is room or
+  /// nothing to go by, and on a Mac, whose figures these are not: its server
+  /// still refuses what cannot fit.
+  public func storageShortfall(for row: ModelRow) -> StorageShortfall? {
+    #if os(iOS)
+      guard let sha = row.sha256, let bytes = row.bytes, bytes > 0, let inventory else { return nil }
+      let step: StorageNeed.Step =
+        row.preparedFor.contains(where: \.current)
+        ? .run : inventory.models.contains { $0.sha256 == sha } ? .prepare : .download
+      return StorageNeed.coreML(modelBytes: bytes).shortfall(for: step, free: inventory.disk.freeBytes, name: row.displayName)
+    #else
+      return nil
+    #endif
+  }
+
+  /// The shortfall of the model in use, or the one last used, to keep it on
+  /// the Neural Engine.
+  public var runningShortfall: StorageShortfall? {
+    guard let row = row(for: inventory?.loaded ?? inventory?.lastLoaded), row.preparedFor.contains(where: \.current) else { return nil }
+    return storageShortfall(for: row)
+  }
+
   /// True when using this model would interrupt the comma that is driving:
   /// a comma is connected and a different model is in use or being prepared.
   public func useNeedsConfirmation(_ row: ModelRow) -> Bool {
@@ -150,14 +180,18 @@ public final class ModelStore {
   /// disk, prepares it when it has no engine, and loads it.
   public func use(_ row: ModelRow, confirmedInterruption: Bool) {
     guard let sha = row.sha256 else {
-      lastError = "Jetlink does not know that model's checksum yet. Refresh the model list and try again."
+      lastError = "The model index does not know that model's checksum. Refresh the model list and try again."
       return
     }
     if useNeedsConfirmation(row) && !confirmedInterruption {
       log.debug("using another model needs confirmation while the comma is connected")
       return
     }
-    perform("use that model") { try await $0.send(.prepare(sha256: sha, frameSkip: ModelStore.defaultFrameSkip)) }
+    if let ref = row.ref, picks[sha] != ref {
+      picks[sha] = ref
+      rebuild()
+    }
+    perform("use that model") { try await $0.send(.prepare(sha256: sha, frameSkip: ModelStore.defaultFrameSkip, ref: row.ref)) }
   }
 
   public func unload() {

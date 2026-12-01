@@ -13,8 +13,26 @@ bench tools). There is one version: update the comma and Jetlink together.
   header with any other version is a broken stream: the server drops the
   link, a comma on another version gets no answer to its hello, and it drives
   on its small model.
-- **Session.** The comma says hello, asks for its model's engine (uploading
-  the model if the server lacks it), waits until it is ready, then sends one
+- **Picks.** The comma's hello carries its big-model pick, how long ago it
+  was made and when by the comma's clock (`pick`: ref, sha256, nbytes, name,
+  `age_s`, `at`); the default, chosen by emptying the slot, is a pick too. The
+  server keeps its own pick (Use Model, the web page's prepare) beside the
+  cache (`pick.json`) with the pick the comma named last, and its reply's
+  `pick` is the newer of the two, with its age; the comma then runs that one
+  and asks its model manager for it, unless it has picked again since the
+  hello. Newer is settled by the comma's last hello where it can be: a pick
+  the comma has named loses to the next one it names, and one made on the
+  server wins while the comma still names the pick it named before, whatever
+  either clock did (a Jetson's starts again behind at every power-on). Only
+  when both ends picked since the last hello do the dates decide, each by its
+  own clock with ages crossing the link. The reply's
+  `fetches` says whether the server downloads a model itself when asked: a
+  default route and no download failed for want of the internet in the last
+  10 minutes.
+- **Session.** The comma says hello, asks for its model's engine (with
+  `fetch` when it has not got the model either: the server then downloads it,
+  state `downloading`, stage `download`, and builds it; a server that cannot
+  answers `need_upload` and the comma downloads and uploads it), waits until it is ready, then sends one
   INFER_REQ per camera frame, 20 a second, from then on: whether the big
   model is driving or the small one still is, so the big model's history and
   hidden state are current and warm when it takes over. The server cannot
@@ -30,6 +48,42 @@ bench tools). There is one version: update the comma and Jetlink together.
 - **INFER_REQ.** The comma's warped camera images (uint8) and 12 floats
   (`desire`, `traffic_convention`, `action_t`): 393,304 bytes with the header,
   409,600 over USB with the comma's padding.
+- **Frames ahead of their request.** A server whose hello reply says
+  `frame_parts` takes a frame's image before its INFER_REQ, in FRAME_PART
+  messages: the frame id, how many bytes the frame's parts carry in all, and
+  pieces, each with where it goes in the frame. They get no reply. The
+  INFER_REQ that follows carries FRAME_PRELOADED and no image, only the 12
+  floats (16,384 bytes over USB with the comma's padding); the frame's last
+  pieces may ride behind it in the same message. The server runs such a
+  request only on a frame that is whole and still there: the parts gave the
+  frame's own size as their total, every byte came exactly once, and nothing
+  has written the image since (a frame sent whole, a hello, the request that
+  already took it). Any other is answered BAD_SHAPE and not run, which the
+  comma's client treats like any refusal: the link is given up and joined
+  again. A part flagged RESTART starts its frame over: what came for that
+  frame id before no longer counts, for a frame partly sent and then sent
+  whole. Parts for a frame that is never asked for are replaced by the next
+  frame's.
+  The comma sends a frame ahead only where the send never waits for the host
+  and the image, its request and the frames around them travel one ordered
+  channel. Over USB that is the gadget's endpoint: a write is queued or
+  refused. Over a phone's cable it is the frame datagrams (below), once the
+  phone offered them and there is an output to hold: the FRAME_PART goes as
+  datagrams, none waited for, and its INFER_REQ follows as one more datagram.
+  A piece lost on the way is the frame lost, exactly as for a frame sent
+  whole there: the phone runs a datagram request only on an image that is all
+  there, and says nothing about one that is not, so the comma publishes its
+  last output again and the link stays. Never on a socket's stream (a phone
+  over Wi-Fi, a LAN): its send can wait on a full buffer with the frame loop
+  behind it, and beside datagrams the two channels' messages can pass each
+  other.
+  The comma sends a frame ahead when it has it early: it warps a frame as
+  soon as the rows its crop reads are in the camera's buffer, before camerad
+  publishes it (`jetlink/openpilot/ahead.py`; the fork's adapter hands it the
+  cameras, see [porting](porting.md#the-early-warp)). An engine that runs the
+  model in two halves (TensorRT with a split plan, a CoreML chain) starts the
+  vision half the moment the frame is whole, and the request then runs only
+  the rest; the outputs are the same numbers either way.
 - **Frames over a phone's cable.** A phone's server offers a UDP port and a
   token in its hello reply, over the cable only. Once the big model has an
   output to fall back on, the comma sends each INFER_REQ there as about seven
@@ -39,7 +93,8 @@ bench tools). There is one version: update the comma and Jetlink together.
   ~270 TCP segments: 7.35 to 4.3 ms a frame on the bench. Everything else, the
   replies included, stays on TCP. A frame missing a piece is dropped when the
   next one starts; the comma never gets its reply and treats it as a late
-  reply.
+  reply. A frame's image sent ahead of its request (above) travels the same
+  way, as a FRAME_PART message in datagrams with its request behind it.
 - **INFER_RESP.** The status, the server's timings, and the model's outputs in
   float32 without `hidden_state`: 8,324 bytes for the current models (73,860
   with it). The comma sets WANT_HIDDEN on a frame to get the whole vector, for

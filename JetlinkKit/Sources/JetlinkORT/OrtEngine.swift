@@ -84,6 +84,12 @@ public final class OrtEngine: EngineCore, @unchecked Sendable {
   private let sharedAllocator: OrtSharedAllocator?
   private let sharedSessions: [Bool]
   private var bindings: [[OrtBinding]] = []  // [parity][session]
+  /// How many of the chain's first sessions read only the frame, the state
+  /// the engine loops and what the sessions before them made: the vision
+  /// trunk, which `runAhead()` runs as soon as the frame is staged.
+  private var aheadCount = 0
+  /// Those sessions have run for the frame as staged.
+  private var aheadRan = false
   private let keepAlive: MetalKeepAlive?
   private let keepWarm: CPUKeepWarm?
   private let hint: PerformanceHint?
@@ -203,11 +209,49 @@ public final class OrtEngine: EngineCore, @unchecked Sendable {
       sets.append(set)
     }
     bindings = sets
+    // what may run on the frame alone: a looped state_ input is the engine's own
+    var known = Set(pairs.map(\.input) + [ModelConstants.statefulFrame])
+    var count = 0
+    for session in chain {
+      guard session.inputs.allSatisfy({ known.contains($0.name) }) else { break }
+      known.formUnion(session.outputs.map(\.name))
+      count += 1
+    }
+    // a chain that is all trunk has nothing left to wait for the request with
+    aheadCount = count < chain.count ? count : 0
+    aheadRan = false
+  }
+
+  /// The trunk now, on the frame as staged: its sessions run here, on the
+  /// caller's thread, and `run()` then runs only the rest. A comma that sends
+  /// its frame ahead of the request (FRAME_PART) has the trunk done, or under
+  /// way, by the time the request and its inputs come.
+  @discardableResult
+  public override func runAhead() throws -> Bool {
+    guard aheadCount > 0, !aheadRan, !isClosed else { return false }
+    keepAlive?.pulse()
+    keepWarm?.workStarted()
+    defer { keepWarm?.workEnded() }
+    for binding in bindings[parity].prefix(aheadCount) {
+      try binding.run()
+    }
+    aheadRan = true
+    return true
+  }
+
+  public override func invalidateAhead() {
+    aheadRan = false
+  }
+
+  /// The trunk read the state as it was: it runs again on the reset one.
+  public override func stateDidReset() {
+    aheadRan = false
   }
 
   public override func run() throws {
     keepAlive?.pulse()
-    keepWarm?.pulse()
+    keepWarm?.workStarted()
+    defer { keepWarm?.workEnded() }
     do {
       try super.run()
     } catch {
@@ -217,14 +261,23 @@ public final class OrtEngine: EngineCore, @unchecked Sendable {
     hint?.report(lastRunNanoseconds)
   }
 
+  /// No keep-warm or keep-alive: pulsed by every warm run between sessions
+  /// they never stop, and a comma left connected with nothing to send kept a
+  /// core spinning and the GPU busy.
+  public override func runIdle() throws {
+    try super.run()
+  }
+
   public override func execute() throws {
+    let done = aheadRan ? aheadCount : 0
+    aheadRan = false
     if let schedule {
-      try schedule.run(parallel: parallelExecution) { index in
+      try schedule.run(parallel: parallelExecution, completedPrefix: done) { index in
         try self.bindings[self.parity][index].run()
       }
       return
     }
-    for binding in bindings[parity] {
+    for binding in bindings[parity].dropFirst(done) {
       try binding.run()
     }
   }

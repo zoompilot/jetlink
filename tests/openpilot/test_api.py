@@ -43,6 +43,9 @@ JETLINK = {
   'request_shutdown': "(reason='')",
   'shutdown_pending': '()',
   'shutdown_step': "(should_shutdown, reason='')",
+  'lists_big_models': '()',
+  'big_catalog': '(selector)',
+  'listed_ref': '(ref)',
   'should_extend_catalog': '()',
   'extend_catalog': '(catalog)',
   'runtime': '()',
@@ -481,7 +484,8 @@ class ThePowerOffStep(OpenpilotTest):
     with mock.patch.object(jo.time, 'monotonic', return_value=t0 + jo.SHUTDOWN_TIMEOUT - 0.5):
       self.assertFalse(self.jl.shutdown_step(True))
     self.assertTrue(gadget.SHUTDOWN_REQUEST.exists())
-    with mock.patch.object(jo.time, 'monotonic', return_value=t0 + jo.SHUTDOWN_TIMEOUT):
+    # just past it: (t0 + 25) - t0 can come out under 25 in floating point
+    with mock.patch.object(jo.time, 'monotonic', return_value=t0 + jo.SHUTDOWN_TIMEOUT + 0.01):
       self.assertTrue(self.jl.shutdown_step(True), (t0, self.jl._shutdown_asked, gadget.SHUTDOWN_REQUEST.exists(),
                                                     self.op.log.lines()))
     self.assertFalse(gadget.SHUTDOWN_REQUEST.exists())
@@ -544,7 +548,7 @@ def bind_again(test: OpenpilotTest) -> jo.Jetlink:
   return jo.bind(test.op)
 
 
-class TestExtendsCatalog(OpenpilotTest):
+class TestListsBigModels(OpenpilotTest):
   """Hardware, not the link setting: the model manager drops a pick its catalog
   does not list, so a catalog that followed the setting lost one on a boot with
   it off."""
@@ -553,13 +557,13 @@ class TestExtendsCatalog(OpenpilotTest):
     self.op.chestnut = chestnut
     self.op.set_mode(mode)
     self.parts._chestnut = None
-    return self.jl.should_extend_catalog()
+    return self.jl.lists_big_models()
 
-  def test_without_a_chestnut_it_is_extended_whatever_the_setting(self):
+  def test_without_a_chestnut_it_is_jetlinks_whatever_the_setting(self):
     self.assertTrue(self.extends(mode='off'))
     self.assertTrue(self.extends(mode='usb'))
 
-  def test_a_chestnut_leaves_it_as_fetched(self):
+  def test_with_a_chestnut_it_is_sunnypilots(self):
     self.assertFalse(self.extends(chestnut=True, mode='usb'))
     self.assertFalse(self.extends(chestnut=True, mode='off'))
 

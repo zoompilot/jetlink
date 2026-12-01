@@ -36,6 +36,9 @@ CONNECT_DELAY = 0.5
 INFERENCE_TIMEOUT = 0.2
 # between joins while neither end has the picked model and nothing else is built
 MODEL_WAIT = 60.0
+# one dial of the phone over Wi-Fi: a refused or unreachable one fails at once,
+# and a suspended app can leave one hanging. connect_patiently dials again
+DIAL_TIMEOUT = 1.0
 # how long the load may wait for the early gadget bind; a provisioning run may
 # still be letting go of the endpoints
 PRESENT_TIMEOUT = 5.0
@@ -43,6 +46,8 @@ PRESENT_TIMEOUT = 5.0
 # hardware; the ceiling is only there so a server that has stopped answering
 # does not hold the caller for the rest of the day.
 BUILD_TIMEOUT = 1800.0
+# and on top of that, a server downloading the model itself: 1.75 GB at 1 MB/s
+FETCH_TIMEOUT = 1800.0
 
 
 class ModelMissing(RuntimeError):
@@ -91,12 +96,14 @@ class Link:
   cycle. So an attempt that cannot use the link leaves it here rather than
   closing it, and only a deliberate close() lets go. On the cable the lease
   is the listener, and a client that died is replaced by the phone's next
-  dial on it.
+  dial on it. Over Wi-Fi (`dial`, the wifi setting's (host, port)) there is
+  no gadget and no lease: each open dials the phone.
   """
 
-  def __init__(self, log, name: str = 'modeld'):
+  def __init__(self, log, name: str = 'modeld', dial: tuple[str, int] | None = None):
     self.log = log
     self.name = name
+    self.dial = dial
     self.client = None
     self.loan = None
     self._lock = threading.Lock()
@@ -108,7 +115,13 @@ class Link:
     reusing it fails the next attempt with EBADF."""
     if self.client is not None and self.client.dead:
       self.close()
-    if self.client is None:
+    if self.client is None and self.dial is not None:
+      from jetlink.client import FRAME_TIMEOUT, JetlinkClient
+      host, port = self.dial
+      self.client = JetlinkClient.open_tcp(host, port, connect_timeout=DIAL_TIMEOUT, deadline=FRAME_TIMEOUT,
+                                           name=self.name)
+      self.log.warning("jetlink: dialed the phone at %s:%d over Wi-Fi", host, port)
+    elif self.client is None:
       from jetlink.comma import lending
       self.client = connect(self.log, name=self.name, loan=self._borrow(deadline),
                             wait=_left(deadline, lending.BORROW_TIMEOUT))
@@ -205,6 +218,9 @@ def connect_patiently(link: Link):
     except Exception as e:
       client, last = None, e
     if client is not None:
+      # over Wi-Fi there is no gadget, and the dial proved the phone is there
+      if link.dial is not None:
+        return client
       # over a phone's cable wait_for_host returns at once and a TCP client's
       # rebind is a no-op, so its network interface is never bounced
       if gadget.wait_for_host(max(0.0, deadline - time.monotonic()), bounce=client.rebind,
@@ -223,15 +239,16 @@ def connect_patiently(link: Link):
 # -- making the Jetson ready ------------------------------------------------------
 
 def identity(parts, entry: dict) -> tuple[str, int]:
-  """The picked model's sha256 and byte count, from the catalog model's LFS
-  pointer, so the comma can name the model without holding or hashing the
-  ONNX. Looked up once per model ever and kept in a param: the one part of
-  provisioning that needs the internet."""
+  """The picked model's sha256 and byte count, from the model index, so the
+  comma can name the model without holding or hashing the ONNX. A row has
+  them already where the comma's copy of the index knows the model; one it
+  does not fetches the index again, the one part of provisioning that may
+  need the internet."""
   sha256, nbytes = entry.get('oid'), entry.get('size')
   if sha256 and nbytes:
     return sha256, int(nbytes)
   parts.progress.report('connect', 0.0, 'finding model', code='finding_model')
-  return parts.models.resolve_pointer(entry['ref'])
+  return parts.models.resolve(entry.get('ref'), sha256)
 
 
 # What has already been hashed in this process, keyed on the file as it was
@@ -278,21 +295,27 @@ def verified_upload(log, model_path: Path | None, sha256: str, nbytes: int) -> P
 
 
 def ensure(parts, client, sha256: str, nbytes: int, model_path: Path | None, *,
-           progress=None, should_stop=None, build_timeout: float = BUILD_TIMEOUT):
+           progress=None, should_stop=None, build_timeout: float = BUILD_TIMEOUT, ref: str | None = None,
+           fetch: bool = True):
   """Make the server ready for this model and remember what it answered.
   Asks without the file first: the server answers from the sha alone when it
-  has the model, which is every parked poll and every join. EngineMissing means
-  the Jetson has neither the plan nor the bytes, and neither has the caller."""
+  has the model, which is every parked poll and every join. Without the file
+  here either, the server is asked to download the model itself, which only
+  the Jetson needs. EngineMissing means the Jetson has neither the plan nor
+  the bytes and could not get them, and neither has the caller. `fetch` False
+  never asks for the download: a stand-in is a model the server has. `ref`,
+  the catalog's name for the model, goes with a download."""
   from jetlink.client import EngineMissing
-  ask = functools.partial(client.ensure_engine, sha256, nbytes, progress=progress,
-                          build_timeout=build_timeout, should_stop=should_stop)
+  fetch = fetch and model_path is None
+  ask = functools.partial(client.ensure_engine, sha256, nbytes, progress=progress, should_stop=should_stop)
   try:
-    spec = ask(onnx_path=None)
+    spec = ask(onnx_path=None, fetch=fetch, ref=ref if fetch else None,
+               build_timeout=build_timeout + (FETCH_TIMEOUT if fetch else 0.0))
   except EngineMissing:
     upload = verified_upload(parts.log, model_path, sha256, nbytes)
     if upload is None:
       raise
-    spec = ask(onnx_path=upload)
+    spec = ask(onnx_path=upload, build_timeout=build_timeout)
   parts.spec.store(spec)
   return spec
 
@@ -315,8 +338,7 @@ def stand_in(parts, hello: dict, pick: str, built) -> tuple[str, int] | None:
     if pick in have:
       return None
     if loaded:
-      # its size names it to the server, and only a catalog model resolved
-      # here, or the record, has one
+      # its size names it to the server: the record's, else the index's
       nbytes = built.nbytes if built is not None and built.sha256 == loaded else parts.models.size_for(loaded)
       if nbytes:
         return loaded, nbytes
@@ -346,11 +368,15 @@ def open_link(parts, link: Link, should_stop=None):
   # booting; both resolve on their own
   client = connect_patiently(link)
   try:
-    hello = client.hello(timeout=10.0)
+    sent = parts.models.hello_pick()
+    hello = parts.models.heard(client.hello(timeout=10.0, pick=sent), sent)
     parts.log.warning("jetlink: %s trt %s, engine %s, loaded %s",
                    hello.get('device'), hello.get('trt_version'),
                    hello.get('engine_state'), str(hello.get('loaded'))[:16])
     link.note_server(hello)
+    # a newer pick on the server drives, and is ours from now on
+    parts.models.adopt()
+    selected = parts.models.selected_model() or selected
     sha256, nbytes = identity(parts, selected)
     path = parts.models.shipped_model_path()
     built = parts.spec.ready_spec()
@@ -370,7 +396,7 @@ def open_link(parts, link: Link, should_stop=None):
     # server that restarted reloads from the plan cache, 13 to 25 s; one
     # that has never seen this model builds it, 102 to 294 s
     spec = ensure(parts, client, sha256, nbytes, path, progress=parts.progress.report_with_eta,
-                  should_stop=should_stop)
+                  should_stop=should_stop, ref=selected.get('ref'), fetch=standin is None)
     client.deadline = INFERENCE_TIMEOUT
     return client, spec
   except EngineMissing as e:

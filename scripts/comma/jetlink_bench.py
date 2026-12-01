@@ -47,6 +47,9 @@ def main():
                       help='bench-only FunctionFS AIO request size; it must divide the 16 KB padding')
   parser.add_argument('--modeld', help="which modeld runs: stock, tinygrad or a module; by default the one zoompilot's "
                       "manager runs for the active driving model, else stock")
+  parser.add_argument('--camera-clients', action='store_true',
+                      help="give the fork's adapter camera_clients (jetlink's early warp, openpilot.ahead) when it has "
+                           "none of its own: for a fork checkout older than the jetlink under test")
   parser.add_argument('--record', action='store_true', help='run loggerd, encoderd and driver monitoring; keep recordings under output')
   parser.add_argument('--resources', action='store_true', help='sample CPU, PSS and VM state once per second')
   args = parser.parse_args()
@@ -76,8 +79,10 @@ def main():
       argv = proc.read_bytes().split(b'\0')
     except (OSError, ProcessLookupError):
       continue
+    # a modeld, not everything of its package: sunnypilot's manager keeps
+    # modeld_v2.warmup running parked, which owns neither camera nor link
     if argv and (Path(os.fsdecode(argv[0])).name == 'camerad' or
-                 any(b'openpilot.selfdrive.modeld.modeld' in arg or b'modeld_v2' in arg or
+                 any(b'openpilot.selfdrive.modeld.modeld' in arg or arg.endswith(b'modeld_v2.modeld') or
                      b'openpilot.selfdrive.modeld.dmonitoringmodeld' in arg for arg in argv) or
                  Path(os.fsdecode(argv[0])).name in ('encoderd', 'loggerd')):
       raise SystemExit(f'physical resource already owned by {proc.parent.name}: {argv[:3]}')
@@ -85,7 +90,7 @@ def main():
   # find, and the join asks for a model that has not been picked
   keys = ('CarParamsPersistent', 'CalibrationParams', 'ModelManager_ActiveBundle', 'ModelManager_ActiveBundleChestnut',
           'ModelManager_ModelsCache_Chestnut', 'RecordFront', 'IsRhdDetected', 'ExperimentalMode',
-          KEYS.pointers, KEYS.spec, KEYS.big_model, KEYS.catalog)
+          KEYS.spec, KEYS.big_model, KEYS.catalog)
   # the adapter's get is None for a key this fork does not have
   saved = {key: adapter.get(key) for key in dict.fromkeys(k for k in keys if k)}
   if saved['CarParamsPersistent'] is None:
@@ -129,6 +134,9 @@ def main():
       setup = f'import sys; sys.path.insert(0, {package!r}); '
       if args.write_chunk is not None:
         setup += f'from jetlink.transport.ffs import FfsTransport; FfsTransport.write_chunk={args.write_chunk}; '
+      if args.camera_clients:
+        patch = str(Path(__file__).with_name('bench_camera_clients.py'))
+        setup += f'import runpy; runpy.run_path({patch!r}, init_globals={{"ADAPTER": {args.adapter!r}}}); '
       model_command = [sys.executable, '-c', setup +
                        f'import runpy; runpy.run_module({modeld_module!r}, run_name="__main__")']
       commands = [

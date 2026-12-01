@@ -179,6 +179,13 @@ class FfsTransport(StreamTransport):
   # ends on a short packet.
   write_chunk = P.GADGET_TX_ALIGN // 2
   tx_align = P.GADGET_TX_ALIGN
+  # how much the kernel may hold unsent; see QUEUED_LIMIT
+  queued_limit = QUEUED_LIMIT
+  # try_send() queues or refuses, never waits, and every frame is on the one endpoint
+  frames_ahead = True
+
+  def send_ahead(self, msg_type: int, seq: int, parts=()) -> bool:
+    return self.try_send(msg_type, seq, parts)
 
   def __init__(self, mount: str = MOUNT, gadget: str | None = None,
                udc: str | None = None):
@@ -334,7 +341,7 @@ class FfsTransport(StreamTransport):
         self.ep_out = self._open_after_bounce(deadline)
       self.ep_in = os.open(os.path.join(self.mount, 'ep2'), os.O_RDWR)
       try:
-        self._aio = _open_aio(self.ep_in, QUEUED_LIMIT // self.write_chunk)
+        self._aio = _open_aio(self.ep_in, self.queued_limit // self.write_chunk)
       except OSError as e:
         self._close_fds(('ep_in', 'ep_out'), None)
         raise LinkError(f"no AIO context for the gadget's writes: {e}") from e

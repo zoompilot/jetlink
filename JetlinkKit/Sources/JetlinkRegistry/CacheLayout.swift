@@ -7,11 +7,11 @@ import Foundation
 ///     <root>/engines/<sha16>.<backend tag><suffix>     the artifact
 ///     <root>/engines/<sha16>.<backend tag>.json        its sidecar: build facts and the model spec
 ///     <root>/models/<sha16>.onnx                       the model as uploaded, never pruned
-///     <root>/registry/                                 catalog.json, pointers.json, local-models.json
+///     <root>/registry/                                 index.json, local-models.json
 ///     <root>/last-loaded.json                          what the server loaded last
 public struct CacheLayout: Sendable, Equatable {
-  /// Artifacts of one backend kept by `EngineCache.prune`. One per catalog
-  /// entry or so: a rebuild costs minutes, so a smaller cap rebuilds on every
+  /// Artifacts of one backend kept by `EngineCache.prune`. One per listed
+  /// model or so: a rebuild costs minutes, so a smaller cap rebuilds on every
   /// A/B switch.
   public static let keepArtifacts = 6
 
@@ -25,13 +25,18 @@ public struct CacheLayout: Sendable, Equatable {
   public var engines: URL { root.appending(path: "engines", directoryHint: .isDirectory) }
   public var registry: URL { root.appending(path: "registry", directoryHint: .isDirectory) }
 
-  public var catalogURL: URL { registry.appending(path: "catalog.json") }
-  public var pointersURL: URL { registry.appending(path: "pointers.json") }
+  /// The last model index that parsed, as it was served.
+  public var indexURL: URL { registry.appending(path: "index.json") }
   public var localModelsURL: URL { registry.appending(path: "local-models.json") }
+  /// What a server before the model index kept in `registry/`, which nothing
+  /// reads now: removed once the first index is kept.
+  public var formerRegistryFiles: [URL] { ["catalog.json", "pointers.json"].map { registry.appending(path: $0) } }
 
   /// Beside the caches rather than in them: it describes the server, not an
   /// artifact.
   public var lastLoadedURL: URL { root.appending(path: "last-loaded.json") }
+  /// The big model picked last, here or on the comma (JetlinkServer's PickStore).
+  public var pickURL: URL { root.appending(path: "pick.json") }
 
   /// Where the server looks for a model's ONNX. The identity arrives from the
   /// peer and becomes a path, so anything but a digest is refused.
@@ -195,8 +200,10 @@ public struct CacheEntry: Sendable, Equatable {
     Files.exists(path) && Files.isFile(metaPath)
   }
 
-  /// Both halves, whichever exist. A directory artifact goes whole.
+  /// Both halves, whichever exist, and the Neural Engine's copies the
+  /// sidecar lists. A directory artifact goes whole.
   public func remove() {
+    NeuralEngineCache.remove(NeuralEngineCache.listed(inSidecar: metaPath))
     Files.removeItem(path)
     try? Files.removeFile(metaPath)
   }

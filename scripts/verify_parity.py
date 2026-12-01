@@ -151,7 +151,18 @@ def capture(args) -> int:
 
   # the whole output, hidden_state included: it is most of the vector, and the
   # server's own feedback of it is part of what this checks
-  if args.ffs:
+  loan = None
+  if args.ffs and args.loan:
+    # with jetlinkd running: borrow the link from it, as modeld does
+    import logging
+    from jetlink.comma import lending
+    from jetlink.openpilot.link import connect
+    loan = lending.borrow('parity', timeout=60.0)
+    if loan is None:
+      raise SystemExit('no loan from the gadget owner: is jetlinkd running?')
+    client = connect(logging.getLogger('parity'), loan, name='parity', wait=60.0)
+    client.want_hidden = True
+  elif args.ffs:
     client = JetlinkClient.open_ffs(args.ffs_mount, gadget=args.gadget, want_hidden=True)
   elif args.host:
     client = JetlinkClient.open_tcp(args.host, args.port, want_hidden=True)
@@ -171,7 +182,14 @@ def capture(args) -> int:
 
     for i, (warped, packed) in enumerate(frames):
       # the server feeds each frame's hidden state into the next, as modeld did
-      result = client.infer(warped, packed, frame_id=i, reset=(i == 0))
+      if args.parts:
+        # the frame ahead of its request, as the comma's early warp sends it:
+        # a split plan's trunk has started by the time the request comes
+        image = np.ascontiguousarray(warped).reshape(-1)
+        client.send_frame_part(i, image.nbytes, [(0, image)])
+        result = client.infer_end(client.infer_begin(None, packed, frame_id=i, reset=(i == 0), preloaded=True))
+      else:
+        result = client.infer(warped, packed, frame_id=i, reset=(i == 0))
       np.save(out / f'in_warped_{i}.npy', warped)
       np.save(out / f'in_packed_{i}.npy', packed)
       np.save(out / f'out_link_{i}.npy', np.asarray(result, np.float32))
@@ -179,6 +197,8 @@ def capture(args) -> int:
             f"finite={bool(np.all(np.isfinite(result)))}")
   finally:
     client.close()
+    if loan is not None:
+      loan.close()
   print(f"wrote {args.n} frames to {out}")
   return 0
 
@@ -437,6 +457,9 @@ def main() -> int:
   p.add_argument('--seed', type=int, default=0)
   p.add_argument('--onnx', help='reference mode: the ONNX the engine was built from')
   p.add_argument('--ffs', action='store_true', help='capture mode: this end is the gadget')
+  p.add_argument('--loan', action='store_true', help='capture mode, with --ffs: borrow the link from a running jetlinkd')
+  p.add_argument('--parts', action='store_true',
+                 help='capture mode: send each frame ahead of its request (FRAME_PART), the way the early warp does')
   p.add_argument('--ffs-mount', default='/dev/ffs-jetlink')
   p.add_argument('--gadget', default='/sys/kernel/config/usb_gadget/jetlink')
   p.add_argument('--host', help='capture mode: the server over TCP')

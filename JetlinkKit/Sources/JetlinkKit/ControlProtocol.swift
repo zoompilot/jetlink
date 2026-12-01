@@ -285,11 +285,16 @@ public struct InventoryDisk: Codable, Sendable, Equatable {
   public let modelsBytes: Int64
   public let enginesBytes: Int64
   public let freeBytes: Int64
+  /// The Neural Engine's compiled copies in the app's caches
+  /// (NeuralEngineCache); nil, and not sent, where there are none, so a
+  /// Jetson's or an Android server's payload is the one it always was.
+  public let neuralEngineBytes: Int64?
 
-  public init(modelsBytes: Int64, enginesBytes: Int64, freeBytes: Int64) {
+  public init(modelsBytes: Int64, enginesBytes: Int64, freeBytes: Int64, neuralEngineBytes: Int64? = nil) {
     self.modelsBytes = modelsBytes
     self.enginesBytes = enginesBytes
     self.freeBytes = freeBytes
+    self.neuralEngineBytes = neuralEngineBytes
   }
 }
 
@@ -318,8 +323,13 @@ public struct CatalogModel: Codable, Sendable, Equatable, Identifiable {
   public let index: Int
   public let sha256: String?
   public let bytes: Int64?
+  /// The model index's folder for it ("Master Models", "Other Models"); nil
+  /// from a server that predates the index.
+  public let folder: String?
 
-  public init(name: String, shortName: String, ref: String, buildTime: String, index: Int, sha256: String?, bytes: Int64?) {
+  public init(
+    name: String, shortName: String, ref: String, buildTime: String, index: Int, sha256: String?, bytes: Int64?, folder: String? = nil
+  ) {
     self.name = name
     self.shortName = shortName
     self.ref = ref
@@ -327,6 +337,7 @@ public struct CatalogModel: Codable, Sendable, Equatable, Identifiable {
     self.index = index
     self.sha256 = sha256
     self.bytes = bytes
+    self.folder = folder
   }
 }
 
@@ -699,7 +710,9 @@ public enum ControlCommand: Sendable, Equatable {
   case download(ref: String?, sha256: String?)
   case cancelDownload(sha256: String)
   case importModel(path: String)
-  case prepare(sha256: String, frameSkip: Int)
+  /// Use this model here: a pick the comma takes at its next hello. `ref`
+  /// is the catalog row chosen, for a model two rows share.
+  case prepare(sha256: String, frameSkip: Int, ref: String? = nil)
   case unload
   case forget(sha256: String, artifacts: Bool, model: Bool)
   case inventory
@@ -741,7 +754,9 @@ public enum ControlCommand: Sendable, Equatable {
     case "download": self = .download(ref: object["ref"] as? String, sha256: object["sha256"] as? String)
     case "cancel_download": self = .cancelDownload(sha256: try text("sha256"))
     case "import": self = .importModel(path: try text("path"))
-    case "prepare": self = .prepare(sha256: try text("sha256"), frameSkip: number("frame_skip")?.intValue ?? Pinned.defaultFrameSkip)
+    case "prepare":
+      self = .prepare(
+        sha256: try text("sha256"), frameSkip: number("frame_skip")?.intValue ?? Pinned.defaultFrameSkip, ref: object["ref"] as? String)
     case "unload": self = .unload
     case "forget": self = .forget(sha256: try text("sha256"), artifacts: flag("artifacts", true), model: flag("model", false))
     case "inventory": self = .inventory
