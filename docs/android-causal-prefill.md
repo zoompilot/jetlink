@@ -6,21 +6,50 @@ then a small CPU graph assembles the original outputs and next queues. Current
 queries still attend to all 288 original keys and values; no previous-frame
 answer replaces current-frame computation.
 
-The scheduler and provider discovery are generic. The graph split is deliberately
-limited to the exact CTV3 export below. Other models select the existing whole-NPU
-route **before preparation**; the sidecar records that route and Settings reports
-NPU. A missing or altered CTV3 bundle, unsupported operator/provider, allocation
-failure or inference error fails explicitly. Such errors do not trigger a silent
-CPU fallback or a different graph.
+## Automatic model preparation
 
-There is no SM8750, manufacturer, HTP architecture or ORT-version whitelist.
-The normal QNN backend discovers hardware using the runtime/DSP libraries the
-build ships. This does not establish numerical correctness or speed on every
-Snapdragon. Run original-model accuracy checks and sustained tests on each
-device/runtime/firmware before relying on it. Existing Automatic and processor
-defaults remain unchanged.
+The build-time opt-in exposes **NPU + GPU (experimental)**. It attempts preparation
+on the phone when a new Jetlink-compatible ONNX model arrives; later catalog
+updates do not require another APK build or a hand-written tensor-name list.
+Each changed model still needs a first preparation and device-specific compilation.
 
-## Generate the source-only bundle
+The existing exact CTV3 bundle remains an optional specialized fast path. For
+other models, the automatic planner looks for image-only and independent
+non-image work in the graph, then extracts original nodes into NPU vision,
+GPU history-prefix and GPU remainder sessions. The dependency scheduler joins
+both independent branches before the remainder reads them. It does not infer a
+causal attention rewrite from a model name or alter learned weights or precision.
+
+A generated candidate must pass original-reference output checks, including
+recurrent resets, and a comparison with the normal whole-NPU route before it
+is selected. Unsupported graphs, unprovable shapes, allocation/provider failures
+and candidates without a useful measured gain retain the normal route, with
+the reason recorded. A baseline known to fail the reference must not be
+published as a validated fallback. Preparation and selection happen before an
+engine is ready, not during a driving frame.
+
+This is an experimental compatibility strategy, not a promise that every future
+architecture can run on both units or that doing so is faster. The generic cut
+cannot reproduce CTV3's specialized 256-past/32-current attention rewrite unless
+that independence is already exposed in the exported graph. Dynamic boundaries,
+control flow and unsupported graph constructs are declined conservatively.
+
+Cache identity includes the source model, planner version, runtime/QNN policy
+and Android firmware identity. The chosen part files and provider contract are
+verified on reload. Changing any of those inputs requires fresh preparation.
+Existing Automatic and ordinary processor defaults remain unchanged.
+
+## Heat and sustained performance
+
+The Xiaomi 15 prototype became very hot during sustained combined NPU/GPU
+testing. Running both accelerators can increase power draw and heat; charging,
+an insulating case and a hot car can make this worse. Thermal throttling can
+erase the gain seen in a short benchmark. Qualify sustained performance with
+the intended charger and mount, provide airflow, and stop if Android reports
+overheating. An initial admission sample is not a sustained thermal qualification.
+The historical timings below are not a thermal guarantee.
+
+## Optional specialized CTV3 bundle
 
 Use the normal Android/Swift build prerequisites and the original catalog ONNX:
 
@@ -82,7 +111,8 @@ adb shell chmod 644 "$BUNDLE"/*.onnx "$BUNDLE/manifest.json"
 ```
 
 Keep the original CTV3 model available in Jetlink and select **NPU + GPU
-(experimental)**. The app verifies source/manifest/part hashes before copying;
+(experimental)**. Without this optional bundle, the automatic planner can still
+try a generic split and retain the normal route when it is unsuitable. The app verifies source/manifest/part hashes before copying;
 reload verifies the exact session contract and retained GPU/assembly graphs.
 Contexts compile locally for the device. Do not transfer another phone's
 compiled contexts; rebuild and recheck accuracy after firmware/runtime changes.
@@ -91,7 +121,10 @@ compiled contexts; rebuild and recheck accuracy after firmware/runtime changes.
 
 `SessionDAG` derives barriers from typed graph I/O and rejects cycles/multiple
 writers. All branches join before an error escapes. Recurrent parity advances
-only after a successful frame. Focused tests exercise reordered sessions,
+only after a successful frame. Sessions completed by upstream's early-frame
+`runAhead()` are reused rather than executed twice, with reset/invalidation
+discarding that work. Reload also checks any raw HTP source selected when the
+runtime does not produce a compiled context. Focused tests exercise reordered sessions,
 serial/parallel recurrent equivalence, reset, worker failure, generic provider
 options, model routing and invalid bundle/cache metadata.
 
