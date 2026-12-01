@@ -1,14 +1,57 @@
 import Foundation
-import JetlinkONNX
 import JetlinkRegistry
 import JetlinkTestSupport
 import Testing
 
+@testable import JetlinkONNX
 @testable import JetlinkORT
 @testable import JetlinkServer
 
 @Suite("Same-frame recurrent session DAG", .serialized)
 struct CausalSessionEngineTests {
+  @Test("Early vision is reused by a DAG, and invalidation makes it run again", arguments: [false, true])
+  func aheadBindings(parallel: Bool) throws {
+    let temporary = try TemporaryDirectory()
+    let vision = temporary.url.appending(path: "vision.onnx")
+    try Data(contentsOf: Fixture.url("parallel_vision.onnx")).withUnsafeBytes { bytes in
+      let source = Source(bytes: bytes)
+      var model = try Decode.model(source)
+      var graph = try #require(model.graph)
+      for i in graph.inputs.indices where graph.inputs[i].name == "x" { graph.inputs[i].name = ModelConstants.statefulFrame }
+      for i in graph.nodes.indices {
+        graph.nodes[i].inputs = graph.nodes[i].inputs.map { $0 == "x" ? ModelConstants.statefulFrame : $0 }
+      }
+      model.graph = graph
+      try PartWriter.write(Encode.model(model, source), source, to: vision, onWrite: { _ in })
+    }
+    let plans = ["vision", "history", "decode", "join"].map {
+      SessionPlan(model: $0 == "vision" ? vision : Fixture.url("parallel_\($0).onnx"), provider: nil, label: "CPU")
+    }
+    let engine = try OrtEngine(
+      plans: plans, device: "test", keepAlive: false, keepCPUWarm: false, dataflow: true, parallel: parallel)
+    defer { engine.close() }
+    let frame = try #require(engine.hostInput(ModelConstants.statefulFrame))
+    let output = try #require(engine.output("outputs"))
+    frame.storeBytes(of: Float(2), as: Float.self)
+    #expect(try engine.runAhead())
+    #expect(try !engine.runAhead())
+    frame.storeBytes(of: Float(100), as: Float.self)
+    try engine.run()
+    #expect(output.load(as: Float.self) == 5)
+    frame.storeBytes(of: Float(2), as: Float.self)
+    #expect(try engine.runAhead())
+    engine.invalidateAhead()
+    frame.storeBytes(of: Float(3), as: Float.self)
+    try engine.run()
+    #expect(output.load(as: Float.self) == 7)
+    frame.storeBytes(of: Float(2), as: Float.self)
+    #expect(try engine.runAhead())
+    frame.storeBytes(of: Float(4), as: Float.self)
+    engine.resetState()
+    try engine.run()
+    #expect(output.load(as: Float.self) == 9)
+  }
+
   @Test("Real ORT bindings follow graph dependencies and preserve recurrent state", arguments: [false, true])
   func statefulBindings(parallel: Bool) throws {
     // Deliberately not topological: graph I/O determines the host interface
@@ -33,6 +76,19 @@ struct CausalSessionEngineTests {
     engine.resetState()
     try engine.run()
     #expect(output.load(as: Float.self) == 5)
+
+  }
+
+  @Test("Feedback binding rejects missing or undersized destinations before aliasing")
+  func invalidFeedback() throws {
+    let engine = try OrtEngine(
+      plans: [SessionPlan(model: TinyModel.stateful, provider: nil, label: "CPU")],
+      device: "test", keepAlive: false, keepCPUWarm: false)
+    defer { engine.close() }
+    #expect(throws: OrtError.self) { try engine.loopState([("missing", "outputs")]) }
+    let output = try #require(engine.outputs["outputs"])
+    let state = try #require(engine.inputs.values.first { $0.name.hasPrefix("state_") && $0.byteCount != output.byteCount })
+    #expect(throws: OrtError.self) { try engine.loopState([(state.name, "outputs")]) }
   }
 
   @Test("Generic provider discovery keeps strict accelerator admission without a chip whitelist")
@@ -82,7 +138,10 @@ struct CausalSessionEngineTests {
 private enum Intercept: Error, Equatable { case whole, unexpected }
 private struct FallbackPreparer: ModelPreparer {
   func readSpec(model: URL, sha256: String, nbytes: Int64, frameSkip: Int) throws -> ModelSpec { throw Intercept.unexpected }
-  func prepare(model: URL, into directory: URL, layout: CoreMLPreparation.Layout, cacheKey: @escaping (String) -> String) throws -> PreparedModel {
+  func prepare(
+    model: URL, into directory: URL, layout: CoreMLPreparation.Layout, policyOnNeuralEngine: Bool,
+    visionWeightLimit: Int64?, cacheKey: @escaping (String) -> String
+  ) throws -> PreparedModel {
     throw layout == .aneWhole ? Intercept.whole : Intercept.unexpected
   }
 }

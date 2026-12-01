@@ -1,4 +1,5 @@
 import Foundation
+
 import Testing
 
 @testable import JetlinkORT
@@ -77,8 +78,21 @@ struct SessionDAGTests {
     #expect(throws: (any Error).self) { try SessionDAG(inputs: [["b"], ["a"]], outputs: [["a"], ["b"]]) }
     #expect(throws: (any Error).self) { try SessionDAG(inputs: [["x"], ["y"]], outputs: [["a"], ["a"]]) }
   }
-}
 
+  @Test("Early-frame work is not repeated and remaining dependencies still join", arguments: [false, true])
+  func completedPrefix(parallel: Bool) throws {
+    let dag = try fork()
+    let progress = Progress()
+    progress.finish(0)
+    progress.finish(1)
+    try dag.run(parallel: parallel, completedPrefix: 2) { stage in
+      #expect(stage >= 2)
+      if stage == 3 { #expect(progress.contains(2)) }
+      progress.finish(stage)
+    }
+    #expect(progress.contains(2) && progress.contains(3))
+  }
+}
 private enum Failure: Error { case expected }
 private final class Progress: @unchecked Sendable {
   private let lock = NSLock()

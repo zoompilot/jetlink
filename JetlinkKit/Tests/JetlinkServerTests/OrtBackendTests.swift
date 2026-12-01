@@ -1,14 +1,18 @@
 import Foundation
+
 import JetlinkKit
+
 import JetlinkTestSupport
+
 import Testing
 
 @testable import JetlinkORT
-@testable import JetlinkServer
 
 /// onnxruntime's profiles: their sessions, layouts and options, which need a
 /// Neural Engine or a Snapdragon to run, are only checked. The CPU profile
 /// serves the golden frames in ServerTests.
+@testable import JetlinkServer
+
 @Suite("onnxruntime backend", .serialized)
 struct OrtBackendTests {
   @Test("Each profile's sessions and layout")
