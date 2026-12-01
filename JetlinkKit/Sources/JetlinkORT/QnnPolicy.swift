@@ -1,10 +1,12 @@
 import CoreFoundation
+
 import Foundation
-import JetlinkServer
 
 /// Optional QNN HTP behavior. Defaults preserve the existing provider and caches.
 /// Shared I/O changes host allocation; strict mode changes fallback admission;
 /// disabling activation fusion is a separate numerical-correctness workaround.
+import JetlinkServer
+
 public struct QnnPolicy: Sendable, Equatable {
   public let sharedIO: Bool
   public let strict: Bool
@@ -52,7 +54,8 @@ public struct QnnPolicy: Sendable, Equatable {
     guard disableAdvancedActivationFusion else { return }
     guard let libraryDirectory, libraryDirectory.hasPrefix("/"), !libraryDirectory.contains("\0"),
       let runtimeIdentity, runtimeIdentity.count == 64,
-      runtimeIdentity.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+      runtimeIdentity.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+    else {
       throw HostError.invalid("the no-fusion adapter requires a matching SDK directory and runtime identity")
     }
   }

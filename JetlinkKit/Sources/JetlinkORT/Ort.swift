@@ -1,8 +1,19 @@
 import COrt
+
 import Foundation
-import JetlinkServer
 
 /// onnxruntime, through the C shim in COrt.
+import JetlinkServer
+
+/// The process's one onnxruntime environment.
+
+/// One onnxruntime session: a model file, an execution provider with its
+/// options, and the inputs and outputs it declares.
+
+/// Host-accessible allocations tracked by QNN for RPC memory registration.
+/// Retaining the session keeps its allocator valid until every buffer is freed.
+
+/// Caller-owned buffers bound to one session's inputs and outputs.
 public enum OrtRuntime {
   public static var version: String { String(cString: jl_version()) }
 
@@ -13,7 +24,6 @@ public enum OrtRuntime {
     _ = try OrtEnvironment.shared()
   }
 }
-
 public struct OrtError: Error, CustomStringConvertible {
   public let description: String
 
@@ -28,8 +38,6 @@ public struct OrtError: Error, CustomStringConvertible {
     throw OrtError(String(cString: message))
   }
 }
-
-/// The process's one onnxruntime environment.
 final class OrtEnvironment: @unchecked Sendable {
   let pointer: OpaquePointer
 
@@ -53,9 +61,6 @@ final class OrtEnvironment: @unchecked Sendable {
     return env
   }
 }
-
-/// One onnxruntime session: a model file, an execution provider with its
-/// options, and the inputs and outputs it declares.
 final class OrtSession: @unchecked Sendable {
   let pointer: OpaquePointer
   let inputs: [TensorSpec]
@@ -112,9 +117,6 @@ final class OrtSession: @unchecked Sendable {
     }
   }
 }
-
-/// Host-accessible allocations tracked by QNN for RPC memory registration.
-/// Retaining the session keeps its allocator valid until every buffer is freed.
 final class OrtSharedAllocator: @unchecked Sendable {
   let pointer: OpaquePointer
   private let session: OrtSession
@@ -144,13 +146,14 @@ final class OrtSharedAllocator: @unchecked Sendable {
       })
   }
 }
-
-/// Caller-owned buffers bound to one session's inputs and outputs.
 final class OrtBinding {
   private let pointer: OpaquePointer
   private let sharedAllocator: OrtSharedAllocator?
 
-  init(session: OrtSession, inputs: [(TensorSpec, UnsafeMutableRawPointer)], outputs: [(TensorSpec, UnsafeMutableRawPointer)], sharedAllocator: OrtSharedAllocator? = nil) throws {
+  init(
+    session: OrtSession, inputs: [(TensorSpec, UnsafeMutableRawPointer)], outputs: [(TensorSpec, UnsafeMutableRawPointer)],
+    sharedAllocator: OrtSharedAllocator? = nil
+  ) throws {
     self.sharedAllocator = sharedAllocator
     var names: [UnsafeMutablePointer<CChar>?] = []
     var dims: [UnsafeMutablePointer<Int64>] = []

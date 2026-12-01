@@ -1,7 +1,7 @@
-import Foundation
-
 /// A dataflow schedule over session I/O. Every layer is a completion barrier;
 /// sessions in one layer read completed tensors and have disjoint outputs.
+import Foundation
+
 struct SessionDAG: Sendable {
   let layers: [[Int]]
 
@@ -27,23 +27,25 @@ struct SessionDAG: Sendable {
     layers = result
   }
 
-  func run(parallel: Bool, stage: @Sendable (Int) throws -> Void) throws {
+  /// `completedPrefix` sessions already ran on this frame through runAhead().
+  /// Their tensors remain available; the remaining dependency barriers still apply.
+  func run(parallel: Bool, completedPrefix: Int = 0, stage: @Sendable (Int) throws -> Void) throws {
     for layer in layers {
-      if parallel && layer.count > 1 {
+      let pending = completedPrefix == 0 ? layer : layer.filter { $0 >= completedPrefix }
+      if parallel && pending.count > 1 {
         let failure = FirstFailure()
         // Join every branch, including after failure, before state can advance
         // or any shared tensor can be freed or reused.
-        DispatchQueue.concurrentPerform(iterations: layer.count) { offset in
-          do { try stage(layer[offset]) } catch { failure.store(error) }
+        DispatchQueue.concurrentPerform(iterations: pending.count) { offset in
+          do { try stage(pending[offset]) } catch { failure.store(error) }
         }
         if let error = failure.error { throw error }
       } else {
-        for index in layer { try stage(index) }
+        for index in pending { try stage(index) }
       }
     }
   }
 }
-
 private final class FirstFailure: @unchecked Sendable {
   private let lock = NSLock()
   private var value: (any Error)?

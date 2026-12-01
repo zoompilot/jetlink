@@ -1,13 +1,30 @@
 import Foundation
+
 import JetlinkKit
+
 import JetlinkONNX
+
 import JetlinkRegistry
-import JetlinkServer
 
 /// Where onnxruntime runs a model: the sessions the graph is prepared into
 /// and what runs each, CoreML's units on Apple platforms, QNN's on a
 /// Snapdragon, the CPU provider anywhere. The raw value is what `--device`
 /// and the apps' settings name, and the device part of the artifact's tag.
+import JetlinkServer
+
+/// What runs one session, and how the artifact's manifest names it.
+
+/// onnxruntime in process, on one of its profiles: the Swift form of the
+/// Python ort backend. The artifact is a directory of the sessions' models
+/// and their manifest (OrtArtifact), CoreML's compiled models or QNN's EP
+/// context beside them.
+///
+/// The causal profile uses a model-specific contract and generic QNN provider
+/// discovery. A phone/runtime still needs accuracy and sustained qualification.
+
+/// What a CoreML session creation is doing, read off its cache directory:
+/// onnxruntime writes the converted MLProgram first, then CoreML compiles it
+/// into `compiled_model.mlmodelc`. Which one is growing is the stage.
 public enum OrtProfile: String, CaseIterable, Sendable {
   /// The vision trunk on the Neural Engine, everything after it on the GPU.
   case ane
@@ -131,8 +148,6 @@ public enum OrtProfile: String, CaseIterable, Sendable {
     sessions.contains { if case .coreML = $0.unit { true } else { false } }
   }
 }
-
-/// What runs one session, and how the artifact's manifest names it.
 enum OrtUnit: Equatable {
   /// CoreML on these compute units, its compiled model kept in the artifact.
   case coreML(String)
@@ -163,14 +178,6 @@ enum OrtUnit: Equatable {
     }
   }
 }
-
-/// onnxruntime in process, on one of its profiles: the Swift form of the
-/// Python ort backend. The artifact is a directory of the sessions' models
-/// and their manifest (OrtArtifact), CoreML's compiled models or QNN's EP
-/// context beside them.
-///
-/// The causal profile uses a model-specific contract and generic QNN provider
-/// discovery. A phone/runtime still needs accuracy and sustained qualification.
 public final class OrtBackend: EngineBackend {
   /// A first NPU compile with no earlier build to go by. The QNN graph
   /// finalization of a big model is minutes on a phone (unmeasured).
@@ -203,9 +210,11 @@ public final class OrtBackend: EngineBackend {
     self.keepAlive = keepAlive
     self.keepCPUWarm = keepCPUWarm
     self.chip = HostChip.resolve(chip)
-    self.qnn = profile == .htpParallel ? QnnPolicy(
-      sharedIO: qnn.sharedIO, strict: true, disableAdvancedActivationFusion: qnn.disableAdvancedActivationFusion,
-      libraryDirectory: qnn.libraryDirectory, runtimeIdentity: qnn.runtimeIdentity) : qnn
+    self.qnn =
+      profile == .htpParallel
+      ? QnnPolicy(
+        sharedIO: qnn.sharedIO, strict: true, disableAdvancedActivationFusion: qnn.disableAdvancedActivationFusion,
+        libraryDirectory: qnn.libraryDirectory, runtimeIdentity: qnn.runtimeIdentity) : qnn
     self.causalBundle = causalBundle
   }
 
@@ -264,12 +273,14 @@ public final class OrtBackend: EngineBackend {
   func plan(_ unit: OrtUnit, model: URL, cache: URL?) -> SessionPlan {
     switch unit {
     case .coreML(let units): SessionPlan(model: model, computeUnits: units, cacheDirectory: cache)
-    case .htp: SessionPlan(
-      model: model, provider: "QNN", options: providerOptions(unit), config: qnn.sessionConfig,
-      label: "QNN(htp)", usesNeuralEngine: true)
-    case .qnnGPU: SessionPlan(
-      model: model, provider: "QNN", options: providerOptions(unit),
-      config: profile == .htpParallel ? qnn.sessionConfig : [:], label: "QNN(gpu)", usesGPU: true)
+    case .htp:
+      SessionPlan(
+        model: model, provider: "QNN", options: providerOptions(unit), config: qnn.sessionConfig,
+        label: "QNN(htp)", usesNeuralEngine: true)
+    case .qnnGPU:
+      SessionPlan(
+        model: model, provider: "QNN", options: providerOptions(unit),
+        config: profile == .htpParallel ? qnn.sessionConfig : [:], label: "QNN(gpu)", usesGPU: true)
     case .cpu: SessionPlan(model: model, provider: nil, threads: HostChip.cpuThreads, label: "CPU")
     }
   }
@@ -386,7 +397,7 @@ public final class OrtBackend: EngineBackend {
   /// Compiles an NPU session into its EP context, which then replaces its
   /// prepared model: the context carries the compiled graph and any nodes
   /// left to the CPU with their weights. Returns the file the session loads.
-  private func compileContext(_ session: String, file: String, in staged: URL, took: Double, report: @escaping ProgressFn) throws -> String {
+  func compileContext(_ session: String, file: String, in staged: URL, took: Double, report: @escaping ProgressFn) throws -> String {
     let source = staged.appending(path: file)
     let context = staged.appending(path: "\(session)_ctx.onnx")
     report("compile", 0, "compiling \(session) for the NPU")
@@ -405,10 +416,10 @@ public final class OrtBackend: EngineBackend {
   /// The same strict provider contract applies during compilation and reload.
   func contextConfiguration(context: URL) -> [String: String] {
     qnn.sessionConfig.merging([
-        "ep.context_enable": "1",
-        "ep.context_file_path": context.path,
-        // the context binary in a file of its own beside the model, not base64 inside it
-        "ep.context_embed_mode": "0",
+      "ep.context_enable": "1",
+      "ep.context_file_path": context.path,
+      // the context binary in a file of its own beside the model, not base64 inside it
+      "ep.context_embed_mode": "0",
     ]) { _, value in value }
   }
 
@@ -506,7 +517,8 @@ public final class OrtBackend: EngineBackend {
     if profile == .htpParallel, try artifactProfile(Artifact.sidecar(artifact)) == .htpWhole {
       let (manifest, _) = try OrtArtifact.open(artifact, version: OrtProfile.htpWhole.prepareVersion)
       guard manifest.count == 1, OrtUnit(entry: manifest[0]) == .htp,
-        ["model.onnx", "model_ctx.onnx"].contains(manifest[0]["model"] as? String ?? "") else {
+        ["model.onnx", "model_ctx.onnx"].contains(manifest[0]["model"] as? String ?? "")
+      else {
         throw ArtifactInvalid("causal-prefill fallback artifact is not the whole-NPU route")
       }
       return try wholeFallback().load(artifact: artifact, report: report)
@@ -529,7 +541,7 @@ public final class OrtBackend: EngineBackend {
           return file == "\(name).onnx" || ((name == "vision" || name == "decode") && file == "\(name)_ctx.onnx")
         })
       else { throw ArtifactInvalid("causal-prefill artifact has a different session contract") }
-      try CausalPrefillBundle.verifyRetainedParts(in: artifact)
+      try CausalPrefillBundle.verifyRetainedParts(in: artifact, models: manifest.compactMap { $0["model"] as? String })
     }
     if let limit = profile.visionWeightLimit, (meta["vision_weight_limit"] as? NSNumber)?.int64Value != limit,
       OrtBackend.oneOversizedTrunk(artifact, manifest, limit: limit)
@@ -545,10 +557,6 @@ public final class OrtBackend: EngineBackend {
     return engine
   }
 }
-
-/// What a CoreML session creation is doing, read off its cache directory:
-/// onnxruntime writes the converted MLProgram first, then CoreML compiles it
-/// into `compiled_model.mlmodelc`. Which one is growing is the stage.
 final class CoreMLProgress: @unchecked Sendable {
   static let compiledDir = "compiled_model.mlmodelc"
   /// The last resort for the compile's fraction, only on a first build.

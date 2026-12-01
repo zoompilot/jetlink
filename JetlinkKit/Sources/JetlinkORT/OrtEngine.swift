@@ -181,6 +181,11 @@ public final class OrtEngine: EngineCore, @unchecked Sendable {
 
   /// The state_ inputs double-buffered, the bindings made again to swap them.
   public override func bindLoop(_ pairs: [(input: String, output: String)]) throws {
+    for pair in pairs {
+      guard let input = inputs[pair.input], let output = outputs[pair.output],
+        input.type == output.type, input.byteCount == output.byteCount
+      else { throw OrtError("incompatible feedback buffers \(pair.output) -> \(pair.input)") }
+    }
     try doubleBuffer(pairs.map(\.input))
     try rebind(pairs)
   }
@@ -202,9 +207,10 @@ public final class OrtEngine: EngineCore, @unchecked Sendable {
         }
         // These allocations remain host-accessible. Only HTP sessions label
         // their bindings QnnHtpShared; CPU/GPU sessions use CPU memory metadata.
-        set.append(try OrtBinding(
-          session: session, inputs: ins, outputs: outs,
-          sharedAllocator: sharedSessions[index] ? sharedAllocator : nil))
+        set.append(
+          try OrtBinding(
+            session: session, inputs: ins, outputs: outs,
+            sharedAllocator: sharedSessions[index] ? sharedAllocator : nil))
       }
       sets.append(set)
     }
