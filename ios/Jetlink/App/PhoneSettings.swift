@@ -27,10 +27,22 @@ final class PhoneSettings {
     didSet { defaults.set(overWiFi, forKey: Keys.overWiFi) }
   }
 
-  /// Does the server listen on `port`? Only with Connect over Wi-Fi on and the
-  /// developer settings shown; otherwise the phone only dials the comma over
-  /// the cable, which is all driving needs.
-  var listening: Bool { developer && overWiFi }
+  /// Opt-in USB Host-mode listener on 127.0.0.1:5599 for testing full-frame
+  /// models via usbmuxd. Defaults to `false` so normal users stay on the
+  /// standard CDC-NCM dial setup (~4.3 ms/frame best case with UDP JFRM at
+  /// 393 KB, ~7.35 ms TCP, which cannot scale cleanly to ~4 MiB full frames);
+  /// binds strictly to loopback so LAN exposure and Local Network permission are avoided.
+  var fullFrameExperimentalNetwork: Bool {
+    didSet { defaults.set(fullFrameExperimentalNetwork, forKey: Keys.fullFrameExperimentalNetwork) }
+  }
+
+  /// Does the server listen on `listenHost:listenPort`? Either Connect over
+  /// Wi-Fi (developer) or Full Frame Experimental Network (127.0.0.1:5599).
+  var listening: Bool { (developer && overWiFi) || fullFrameExperimentalNetwork }
+
+  var listenHost: String { (developer && overWiFi) ? "0.0.0.0" : "127.0.0.1" }
+
+  var listenPort: UInt16 { (developer && overWiFi) ? port : 5599 }
 
   /// What runs the model. Automatic until one is chosen by hand.
   var device: Processor {
@@ -76,6 +88,7 @@ final class PhoneSettings {
     self.port = port > 0 && port < 65_536 ? UInt16(port) : 5599
     self.developer = defaults.bool(forKey: Keys.developer)
     self.overWiFi = defaults.bool(forKey: Keys.overWiFi)
+    self.fullFrameExperimentalNetwork = defaults.bool(forKey: Keys.fullFrameExperimentalNetwork)
     // A device stored before Automatic existed was chosen by hand, and stays.
     self.device = defaults.string(forKey: Keys.device).flatMap(Processor.init(rawValue:)) ?? .automatic
     self.automaticPicks = defaults.dictionary(forKey: Keys.automaticPicks) as? [String: String] ?? [:]
@@ -95,6 +108,7 @@ final class PhoneSettings {
     static let port = "port"
     static let developer = "developer"
     static let overWiFi = "overWiFi"
+    static let fullFrameExperimentalNetwork = "fullFrameExperimentalNetwork"
     static let device = "device"
     static let automaticPicks = "automaticPicks"
     static let keepGPUAwake = "keepGPUAwake"

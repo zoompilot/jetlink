@@ -170,15 +170,17 @@ def link_transport(mode: str | None = None, live: dict | None = None) -> str:
   if mode == 'wifi':
     return "Wi-Fi ({}:{})".format(*WIFI_DIAL)
   try:
-    if live is not None and live.get('link') in ('usb', 'cable'):
+    if live is not None and live.get('link') in ('usb', 'cable', 'usbmux'):
       kind, peer = live['link'], live.get('peer')
     else:
       kind, peer = gadget.link_state()
       kind = kind or gadget.link_kind(mode)
-    if kind == 'cable' and not peer:
+    if kind in ('cable', 'usbmux') and not peer:
       # the owner records the phone while it holds the dial; a borrower that
       # took the dial itself noted it in the link record
       peer = gadget.link_state()[1]
+    if kind == 'usbmux':
+      return f"iOS over usbmux ({peer})" if peer else "iOS over usbmux"
     if kind == 'cable':
       return f"iOS over USB ({peer})" if peer else "iOS over USB"
   except Exception:

@@ -422,6 +422,34 @@ struct ServerLifecycleTests {
     #expect(live.most == 1, "\(live.most) sessions served at once")
     #expect(interrupts.all.filter { $0 == "a" }.count == 1, "\(interrupts.all)")
   }
+
+  @Test("Loopback listener serves usbmuxd tunnel and 4 MB payloads with no UDP datagrams")
+  func loopbackUsbmuxServer() throws {
+    let cache = try TemporaryDirectory()
+    let server = try Server(
+      configuration: Server.Configuration(
+        host: TCPListener.loopbackHost, port: 0, cacheRoot: cache.url, preload: false, listen: true),
+      backend: cpuBackend())
+    try server.start()
+    defer { server.shutdown() }
+    let client = try TestClient(port: server.port!)
+    defer { client.close() }
+
+    let hello = try client.hello(
+      name: "modeld", link: ["kind": "cable", "usb_speed": "super-speed-plus", "transport": "usbmux"])
+    #expect(server.currentLink.isLoopback)
+    #expect(server.currentLink.linkMedium == .usb3)
+    #expect(hello["frame_port"] == nil)
+
+    let largeSeq = try client.send(.ping, Data(count: 4 * 1024 * 1024))
+    let pong = try client.recv(.pong)
+    #expect(pong.seq == largeSeq)
+
+    let golden = try Golden("tiny_queued")
+    let (_, count) = try client.replay(golden)
+    #expect(count == 8)
+    #expect(eventually { server.framesServed == count })
+  }
 }
 
 /// How many links are being read at once, and the most there ever were.

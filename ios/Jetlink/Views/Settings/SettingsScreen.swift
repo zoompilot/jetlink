@@ -80,6 +80,7 @@ struct SettingsScreen: View {
       .onChange(of: settings.keepGPUAwake) { app.server.restart() }
       .onChange(of: settings.keepCPUWarm) { app.server.restart() }
       .onChange(of: settings.listening) { app.server.restart() }
+      .onChange(of: settings.fullFrameExperimentalNetwork) { app.server.restart() }
       .sensoryFeedback(.success, trigger: settings.developer)
     }
   }
@@ -87,9 +88,30 @@ struct SettingsScreen: View {
   // MARK: connection
 
   private var connection: some View {
-    Section("Connection") {
-      LabeledContent("Link", value: app.server.linkMedium?.phoneTitle ?? (app.network.cable == nil ? "Not Connected" : "Connecting"))
+    @Bindable var settings = app.settings
+    return Section {
+      LabeledContent("Link", value: connectionLinkValue)
+      Toggle("Full Frame Experimental Network", isOn: $settings.fullFrameExperimentalNetwork)
+    } header: {
+      Text("Connection")
+    } footer: {
+      Text(
+        "Off uses the default Jetlink USB setup. Turn on to test full-frame models over comma USB Host mode (usbmuxd on 127.0.0.1:5599): connect over USB 3, unlock your iPhone, and tap \"Trust This Computer\" if prompted. Turning it off switches the comma back automatically."
+      )
     }
+  }
+
+  private var connectionLinkValue: String {
+    if app.settings.fullFrameExperimentalNetwork {
+      if app.server.link.state == .connected {
+        if let medium = app.server.linkMedium, medium != .tcp {
+          return "\(medium.title) (usbmuxd)"
+        }
+        return "Connected via usbmuxd"
+      }
+      return "Listening on USB (usbmuxd)"
+    }
+    return app.server.linkMedium?.phoneTitle ?? (app.network.cable == nil ? "Not Connected" : "Connecting")
   }
 
   // MARK: developer

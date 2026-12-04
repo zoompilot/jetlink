@@ -43,6 +43,9 @@ struct StatusContent: View {
 
   private var layout: some View {
     VStack(spacing: StatusContent.spacing) {
+      if state.link.state != .connected, let title = state.handoffTitle, let detail = state.handoffDetail {
+        banner(title, detail, symbol: state.handoffSymbol ?? "exclamationmark.triangle.fill")
+      }
       if state.needsForeground {
         banner(
           "Keep Jetlink on Screen", "The big model stops while Jetlink is in the background.",
@@ -80,7 +83,7 @@ struct StatusContent: View {
           if state.history.count > 1 {
             history
           }
-          SectionHeader("Link", detail: state.linkMedium?.phoneTitle)
+          SectionHeader("Link", detail: state.linkDisplayTitle)
           link(recent)
         }
         SectionHeader(state.deviceName)
@@ -114,7 +117,7 @@ struct StatusContent: View {
             if state.history.count > 1 {
               history
             }
-            SectionHeader("Link", detail: state.linkMedium?.phoneTitle)
+            SectionHeader("Link", detail: state.linkDisplayTitle)
             link(recent)
           }
           SectionHeader(state.deviceName)
@@ -189,7 +192,7 @@ struct StatusContent: View {
           note: health.memoryNote, noteTone: health.memoryTone)
         MetricTile(
           title: "Link", systemImage: state.linkMedium == nil ? "cable.connector.slash" : "cable.connector", tint: .teal,
-          value: state.linkMedium?.phoneTitle ?? "None",
+          value: state.linkDisplayTitle,
           note: linkNote, noteTone: state.linkMedium?.isSlow == true ? .orange : nil)
       }
     }
@@ -197,7 +200,12 @@ struct StatusContent: View {
 
   /// Under the Link tile: why there is none, or that a slow one costs frames.
   private var linkNote: String {
-    guard let medium = state.linkMedium else { return state.cableAddress == nil ? "Waiting" : "Connecting" }
+    guard let medium = state.linkMedium else {
+      if state.usbmuxMode {
+        return "Listening"
+      }
+      return state.cableAddress == nil ? "Waiting" : "Connecting"
+    }
     return medium.isSlow ? "Slow, use USB 3" : "Connected"
   }
 }

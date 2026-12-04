@@ -1,0 +1,36 @@
+{
+  "usbmuxd": {
+    "repo": "https://github.com/libimobiledevice/usbmuxd.git",
+    "sha": "78a75a31a6c016782a7aeb82cc14b331a7adbc83",
+    "ref": "HEAD"
+  },
+  "agnos_builder": {
+    "repo": "https://github.com/commaai/agnos-builder.git",
+    "sha": "e14707c73833f0e465e93adcadce22cc8cdf4786",
+    "ref": "HEAD",
+    "kernel_repo": "https://github.com/commaai/agnos-kernel-sdm845.git",
+    "kernel_submodule_sha": "e88ac80cc893f8d1808be58affdfc8c638e6b898",
+    "agnos_version": "20.6"
+  },
+  "jetlink_upstream": {
+    "repo": "https://github.com/zoompilot/jetlink.git",
+    "sha": "214c31c81e7d983a3853808d8afd1a1376bf0711",
+    "ref": "refs/heads/main"
+  },
+  "watched_jetlink_paths": [
+    "JetlinkKit/Sources/JetlinkKit/ControlProtocol.swift",
+    "JetlinkKit/Sources/JetlinkServer/Transport.swift",
+    "JetlinkKit/Sources/JetlinkUI/ModelStatusLabel.swift",
+    "ios/Jetlink/App/AppModel.swift",
+    "ios/Jetlink/App/PhoneSettings.swift",
+    "ios/Jetlink/Server/PhoneServer.swift",
+    "ios/Jetlink/Views/Settings/SettingsScreen.swift",
+    "ios/Jetlink/Views/Status/HeroCard.swift",
+    "ios/Jetlink/Views/Status/StatusContent.swift",
+    "ios/Jetlink/Views/Status/StatusState.swift",
+    "jetlink/client.py",
+    "jetlink/comma/jetlink-root.sh",
+    "scripts/bench_link.py",
+    "scripts/verify_parity.py"
+  ]
+}

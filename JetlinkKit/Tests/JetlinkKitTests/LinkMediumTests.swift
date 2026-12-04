@@ -16,6 +16,8 @@ struct LinkMediumTests {
   @Test("A hello's link names the medium, or nothing")
   func helloLinks() {
     #expect(LinkMedium(link: ["kind": "cable", "usb_speed": "high-speed"]) == .usb2)
+    #expect(LinkMedium(link: ["kind": "cable", "usb_speed": "super-speed-plus", "transport": "usbmux"]) == .usb3)
+    #expect(LinkMedium(link: ["kind": "cable", "usb_speed": "high-speed", "transport": "usbmux"]) == .usb2)
     #expect(LinkMedium(link: ["kind": "usb", "usb_speed": "super-speed"]) == .usb3)
     #expect(LinkMedium(link: ["kind": "usb"]) == .usb)
     // before a hello: the comma's cable address at the far end is the cable
@@ -25,6 +27,15 @@ struct LinkMediumTests {
     #expect(LinkMedium(link: ["kind": "tcp"]) == .tcp)
     #expect(LinkMedium(link: ["kind": "pigeon"]) == nil)
     #expect(LinkMedium(link: nil) == nil)
+  }
+
+  @Test("Loopback peer addresses identify usbmuxd tunnels")
+  func loopbackDetection() {
+    #expect(LinkEvent(state: .connected, detail: "", peer: "127.0.0.1:54321").isLoopback)
+    #expect(LinkEvent(state: .connected, detail: "", peer: "[::1]:54321").isLoopback)
+    #expect(!LinkEvent(state: .connected, detail: "", peer: "192.168.60.1:5599").isLoopback)
+    #expect(!LinkEvent(state: .connected, detail: "", peer: "10.0.0.5:5599").isLoopback)
+    #expect(!LinkEvent(state: .waiting, detail: "", peer: nil).isLoopback)
   }
 
   @Test("Only USB 2 and 1 are slow enough to warn about")

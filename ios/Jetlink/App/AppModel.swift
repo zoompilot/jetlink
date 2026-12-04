@@ -63,7 +63,11 @@ final class AppModel {
     state.defaultModel = models.rows.first { $0.isDefault }
     state.hasPreparedModel = !(models.inventory?.artifacts.filter(\.current).isEmpty ?? true)
     state.catalogUnavailable = models.catalog?.error != nil && (models.catalog?.models.isEmpty ?? true)
-    state.localNetworkDenied = localNetwork.state == .denied
+    state.usbmuxMode = settings.fullFrameExperimentalNetwork
+    state.localNetworkDenied = !settings.fullFrameExperimentalNetwork && localNetwork.state == .denied
+    state.handoffTitle = server.handoffNotice?.title
+    state.handoffDetail = server.handoffNotice?.detail
+    state.handoffSymbol = server.handoffNotice?.symbol
     return state
   }
 

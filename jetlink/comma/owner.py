@@ -51,7 +51,7 @@ import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from jetlink.comma import gadget, lending, port, root
+from jetlink.comma import gadget, lending, port, root, usbmux_host
 
 POLL = 0.5
 # how long the gadget is held after the last thing that wanted it. The server
@@ -232,8 +232,18 @@ class Owner:
     self.born: float | None = None
     self.port = port.Port(chestnut_ids)
     self.cable = lending.CableListener()
+    self.handoff = usbmux_host.HandoffListener()
+    self.pairer = usbmux_host.Pairer()
+    self.usbmux_mode = False
+    self.usbmux_ready = False
+    self.usbmux_error: str | None = None
+    self.next_usbmux_setup = 0.0
+    self.next_usbmux_role = 0.0
+    self.usbmux_role_tries = 0
+    self.next_usbmux_probe = 0.0
+    self.usbmux_app_seen = False
     self.lender = lending.Lender(self.lendable, self.bounce_gadget, cable=self.cable_mode, vacate=self.cable.vacate,
-                                 server=self.note_server)
+                                 server=self.note_server, usbmux=self.usbmux_lend_mode)
 
   # -- the gadget -----------------------------------------------------------
 
@@ -243,6 +253,7 @@ class Owner:
     transport, self.transport = self.transport, None
     # the phone's network interface goes with the gadget, and its dial with it
     self.cable.close()
+    self.handoff.close()
     self.net_ready = False
     self.publish()
     if transport is not None:
@@ -262,11 +273,63 @@ class Owner:
     not the setting: a setting moved while somebody borrowed waits for them."""
     return bool(self.built_ios)
 
+  def usbmux_lend_mode(self) -> bool:
+    """True when the comma is hosting the iPhone over usbmuxd instead of a gadget."""
+    return bool(self.usbmux_mode and self.usbmux_ready)
+
+  def enter_usbmux_mode(self, persist: bool = True) -> bool:
+    """Tear down CDC-NCM gadget and switch comma AUX port into USB Host (usbmuxd) mode."""
+    self.stop_worker()
+    self.close_link()
+    self.built_ios = None
+    self.attached = False
+    self.configured = False
+    self.dialed = False
+    self.usbmux_mode = True
+    self.usbmux_app_seen = False
+    self.usbmux_role_tries = 0
+    self.next_usbmux_role = 0.0
+    self.next_usbmux_probe = 0.0
+    self._peer = None
+    if persist:
+      usbmux_host.save_transport_mode('usbmux')
+    ok, err = usbmux_host.start_host_mode()
+    self.usbmux_ready = ok
+    self.usbmux_error = err
+    self.next_usbmux_setup = time.monotonic() + (0.0 if ok else RECONNECT_BACKOFF)
+    gadget.note_link('usbmux')
+    if self.tuned is None:
+      root.run('vm', 'apply')
+    self.tuned = 'usbmux'
+    return ok
+
+  def exit_usbmux_mode(self, clear_persisted: bool = True) -> None:
+    """Stop usbmuxd host mode and return to default CDC-NCM / USB gadget mode."""
+    self.stop_worker()
+    usbmux_host.stop_host_mode()
+    if clear_persisted:
+      usbmux_host.save_transport_mode('ncm')
+    self.usbmux_mode = False
+    self.usbmux_ready = False
+    self.usbmux_error = None
+    self.usbmux_app_seen = False
+    self.usbmux_role_tries = 0
+    self.attached = False
+    self.configured = False
+    self.dialed = False
+    self._peer = None
+    self.built_ios = None
+    self.tuned = None
+    self.port._reset()
+    gadget.clear_link()
+
   def publish(self, peer: str | None = None) -> None:
     """What the gadget is, for every other process's link_kind, and on the
     cable which phone dialed in."""
     self._peer = peer
-    if self.built_ios is None:
+    if self.usbmux_mode:
+      gadget.note_link('usbmux', peer)
+    elif self.built_ios is None:
       gadget.clear_link()
     else:
       gadget.note_link('cable' if self.built_ios else 'usb', peer)
@@ -538,6 +601,29 @@ class Owner:
     """What every other process reads instead of the gadget's files one by one
     (jetlink.openpilot.status), presence and its hold worked out once, here."""
     now = time.monotonic()
+    if self.usbmux_mode:
+      dev = usbmux_host.apple_device()
+      configured = dev is not None
+      if configured:
+        self.last_configured = now
+      present = configured or now - self.last_configured < gadget.PRESENCE_HOLD
+      return {
+        'pid': os.getpid(),
+        'at': now,
+        'mode': self.mode,
+        'link': 'usbmux',
+        'peer': self._peer,
+        'error': self.backing_off or self.usbmux_error or gadget.gadget_error(),
+        'net': None,
+        'dormant': False,
+        'udc': 'host',
+        'speed': dev['speed'] if dev else None,
+        'present': present,
+        'server': self.server,
+        'worker': self.worker is not None and self.worker.poll() is None,
+        'unfinished': self.unfinished,
+        'stopping': self.stop,
+      }
     state = gadget.udc_state()
     configured = state == 'configured'
     if configured:
@@ -631,6 +717,8 @@ class Owner:
     # no gadget, no run, no tuning, as with the link off. The owner stays up
     # for its heartbeat, which the panels and the offroad alert read
     if not self.settings.holds_port(mode):
+      if self.usbmux_mode:
+        self.exit_usbmux_mode(clear_persisted=(mode == 'off'))
       if self.transport is not None:
         gadget.log.warning("jetlink: link set to %s, releasing it", mode)
         self.close_link()
@@ -638,9 +726,22 @@ class Owner:
       self.wake()
       self.release_tuning()
       return
+    if self.usbmux_mode and mode != 'ios':
+      self.exit_usbmux_mode(clear_persisted=False)
     # before the gadget: a host is never drawn from while the link comes up
     self.steer_draw(True)
+    if self.usbmux_mode:
+      self.usbmux_step()
+      self.released = None
+      if self.tuned != 'usbmux':
+        if self.tuned is None:
+          root.run('vm', 'apply')
+        self.tuned = 'usbmux'
+      return
     self.link_step(mode == 'ios')
+    if self.usbmux_mode:
+      self.released = None
+      return
     self.released = None
     if self.tuned != mode:
       # jetlink-root.sh vm: the recording VM tuning the gadget's reads need;
@@ -757,6 +858,8 @@ class Owner:
       return
     self.attached = gadget.host_attached()
     self.watch_the_port()
+    if self.usbmux_mode:
+      return
     self.ensure_steered(offroad)
 
     # before the worker gate: hardwared waits 25 s for this and a build in
@@ -842,6 +945,13 @@ class Owner:
     if not self.built_ios:
       return
     self.ensure_net()
+    if self.net_ready and self.transport is not None:
+      if not self.handoff.listening:
+        self.handoff.open()
+      if self.handoff.poll():
+        gadget.log.warning("jetlink: iPhone requested Full Frame Experimental Network (usbmuxd); switching to USB Host mode")
+        self.enter_usbmux_mode(persist=True)
+        return
     if self.lender.lent:
       return   # the borrower listens for the phone; the port is its
     if self.transport is not None and self.net_ready and not self.cable.listening:
@@ -941,6 +1051,73 @@ class Owner:
       except (OSError, ValueError):
         heard = None
       self.server = heard if isinstance(heard, dict) else None
+    if self.settings.mode() == 'ios' and usbmux_host.saved_transport_mode() == 'usbmux' and usbmux_host.has_usbmuxd():
+      gadget.log.warning("jetlink: restoring saved Full Frame Experimental Network (usbmuxd) mode")
+      self.enter_usbmux_mode(persist=False)
+
+  def usbmux_step(self) -> None:
+    """One cycle in USB Host-mode (usbmuxd) for Full Frame Experimental Network."""
+    now = time.monotonic()
+    self.ensure_lender()
+    if (not self.usbmux_ready or not usbmux_host.usbmuxd_running()) and now >= self.next_usbmux_setup:
+      ok, err = usbmux_host.start_host_mode()
+      self.usbmux_ready = ok
+      self.usbmux_error = err
+      self.next_usbmux_setup = now + (0.0 if ok else RECONNECT_BACKOFF)
+
+    dev = usbmux_host.apple_device()
+    self.attached = dev is not None
+    if dev is None:
+      self.usbmux_app_seen = False
+      self.pairer.tick(False, None)
+      if self._peer is not None:
+        self.publish()
+      pr = port.power_role()
+      if pr in port.ATTACHED and port.data_role() != 'dfp':
+        if self.usbmux_role_tries < 3 and now >= self.next_usbmux_role:
+          self.usbmux_role_tries += 1
+          self.next_usbmux_role = now + 4.0
+          usbmux_host.ensure_host_role()
+      elif pr not in port.ATTACHED:
+        self.usbmux_role_tries = 0
+    else:
+      if not self.configured:
+        speed = dev.get('speed') or 'unknown speed'
+        gadget.log.warning("jetlink: Apple device connected over USB Host mode at %s", speed)
+        if speed == 'high-speed':
+          gadget.log.warning("jetlink: Apple device negotiated USB 2.0 (480 Mbps); check 10 Gbps USB 3 hub/cable")
+      self.usbmux_role_tries = 0
+      serial = dev.get('serial')
+      paired = self.pairer.tick(True, serial)
+      peer = (serial or 'iphone')[:12]
+      if self._peer != peer:
+        self.publish(peer)
+      if paired and not self.lender.lent and not self.worker_running() and now >= self.next_usbmux_probe:
+        self.next_usbmux_probe = now + 2.0
+        if usbmux_host.probe_ncm_request():
+          gadget.log.warning("jetlink: iPhone requested default CDC-NCM mode; leaving usbmux mode")
+          self.exit_usbmux_mode(clear_persisted=True)
+          return
+        if not self.usbmux_app_seen:
+          ready_udid = usbmux_host.probe_server_ready()
+          if ready_udid is not None:
+            self.publish(ready_udid[:12])
+            self.had_host = True
+            self.idle_since = now
+            self.usbmux_app_seen = True
+            self.dialed = True
+    self.configured = self.attached
+
+    offroad = self.settings.offroad()
+    if not offroad:
+      self.stop_worker()
+    if self.lender.lent or not offroad or self.worker_running():
+      return
+    if time.monotonic() < max(self.next_attempt, self.lease_settled):
+      return
+    why = self.wanted()
+    if why is not None and self.usbmux_ready and self.attached and self.pairer.paired and self.usbmux_app_seen:
+      self.spawn_worker(why)
 
   def sit_out(self, until: float, died: int) -> None:
     """A crash loop's backoff: hold nothing, not the gadget, the lender or
@@ -1036,6 +1213,9 @@ class Owner:
         else:
           gadget.log.warning("jetlink: a host is still on the USB-C port; the comma draws nothing from it "
                              "until a reboot")
+      self.handoff.close()
+      if self.usbmux_mode and not self.link_wanted():
+        usbmux_host.stop_host_mode()
       self.lender.stop()
       # about this process's lender; with no owner there is nothing to borrow
       # anyway, and a chestnut may be why it stopped

@@ -67,6 +67,13 @@ public struct LinkEvent: Codable, Sendable, Equatable {
   /// jetlink/openpilot/link.py's Link says in its hello.
   public var isDrive: Bool { state == .connected && client == "modeld" }
 
+  /// True when the connection arrived over loopback (127.0.0.1 / ::1),
+  /// which on iOS is a comma USB Host-mode usbmuxd tunnel.
+  public var isLoopback: Bool {
+    guard let peer else { return false }
+    return peer.hasPrefix("127.0.0.1:") || peer.hasPrefix("[::1]:") || peer.hasPrefix("::1:")
+  }
+
   /// What a connected link is carried over, for display: the server's word,
   /// or for a server or comma older than the field, a guess from the peer.
   /// The Python server's USB host says "usb", and a peer on the comma's cable

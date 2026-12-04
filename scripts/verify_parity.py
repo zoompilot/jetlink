@@ -164,6 +164,8 @@ def capture(args) -> int:
     client.want_hidden = True
   elif args.ffs:
     client = JetlinkClient.open_ffs(args.ffs_mount, gadget=args.gadget, want_hidden=True)
+  elif args.usbmux:
+    client = JetlinkClient.open_usbmux(args.port, socket_path=args.usbmux_socket, serial=args.udid, want_hidden=True)
   elif args.host:
     client = JetlinkClient.open_tcp(args.host, args.port, want_hidden=True)
   else:
@@ -464,6 +466,9 @@ def main() -> int:
   p.add_argument('--gadget', default='/sys/kernel/config/usb_gadget/jetlink')
   p.add_argument('--host', help='capture mode: the server over TCP')
   p.add_argument('--port', type=int, default=5599)
+  p.add_argument('--usbmux', action='store_true', help='capture mode: direct /var/run/usbmuxd tunnel')
+  p.add_argument('--usbmux-socket', default='/var/run/usbmuxd', help='--usbmux: path to usbmuxd Unix socket')
+  p.add_argument('--udid', help='--usbmux: optional Apple device serial/UDID')
   p.add_argument('--listen', metavar='[HOST:]PORT',
                  help='capture mode: accept one incoming dial (a phone over the cable network '
                       'dials the comma; from a Mac this stands in for it)')
@@ -471,8 +476,8 @@ def main() -> int:
                  help='--listen: how long to wait for the dial')
   args = p.parse_args()
 
-  if args.mode == 'capture' and sum(map(bool, (args.ffs, args.host, args.listen))) != 1:
-    p.error('capture takes one of --ffs, --host and --listen')
+  if args.mode == 'capture' and sum(map(bool, (args.ffs, args.host, args.listen, args.usbmux))) != 1:
+    p.error('capture takes one of --ffs, --host, --listen, or --usbmux')
 
   if args.mode == 'reference' and not args.onnx:
     raise SystemExit('reference mode needs --onnx')
