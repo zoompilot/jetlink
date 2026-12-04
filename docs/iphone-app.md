@@ -8,7 +8,9 @@
 
 - A USB-C iPhone on iOS 26.1 or later, or USB-C iPad on iPadOS 26.1 or later.
   Use a USB 3 model; see [compatible devices](#usb-3-matters).
-- About 3 GB free per model.
+- Free space: about 5 times the model's size plus 3 GB to download and
+  prepare it (7 GB for a 766 MB model, 12 GB for Lebowski), and the model's
+  size plus 3 GB kept free while it runs. See [storage](#storage).
 - A comma 3X or comma 4, powered separately.
 - A USB 3 USB-C data cable. The comma does not charge the phone over it; a
   powered USB 3 hub keeps the phone charging.
@@ -77,6 +79,35 @@ reduce overheating.
 
 To download a model ahead of time, see [Models](models.md#prepare-ahead-of-time-optional).
 
+<a id="storage"></a>
+## Storage
+
+A model takes about three times its size once prepared: the download, the
+prepared copy, and the Neural Engine's own compiled copy in the app's caches.
+Preparing it needs about as much again for a while, and the system needs room
+to spare: on a nearly full device it clears the Neural Engine's copies, the
+Neural Engine has no room to make them again, and models run on the CPU at
+hundreds of milliseconds a frame, so the comma stays on its small model.
+
+- **Models** says how much a download or a preparation needs when the device
+  has less, before it starts. One whose files cannot fit is refused rather
+  than fill the device; one that fits with too little left over asks first,
+  as does a prepared model with too little room to keep running well.
+- **Status** shows **Low Storage** while the model in use is short of room,
+  and **Big Model Running Slowly** when frames take more than twice the
+  50 ms budget.
+- **Settings > Storage** shows what the downloads, the prepared copies and
+  the Neural Engine's copies take, and what is free.
+- Deleting a model removes its download, its prepared copies and the Neural
+  Engine copies made for it. Prepared copies the app can no longer load, from
+  an older version, go by themselves, and so do the Neural Engine copies made
+  before the app kept track of them: each model compiles once more after the
+  update.
+
+The system's own storage screen counts the app's files under Jetlink; what
+it counts as System Data is the system's, and only freeing space or restarting
+the device gives it back.
+
 <a id="if-a-direct-cable-does-not-connect"></a>
 <a id="if-the-big-model-comes-and-goes"></a>
 
@@ -89,6 +120,7 @@ To download a model ahead of time, see [Models](models.md#prepare-ahead-of-time-
 | Direct cable fails or comma restarts | Update the comma, or use a powered USB 3 hub. |
 | Connection says **USB 2** | Check that the phone, cable, and hub all support USB 3. |
 | Slow frames or repeated fallbacks | Let the phone cool, repeat the 10-minute benchmark, and save the logs. |
+| Frames take hundreds of milliseconds | The Neural Engine is not running the model, usually for want of free space: see [storage](#storage). Free space, or restart the device if there is plenty. |
 
 <a id="logs"></a>
 
@@ -117,11 +149,36 @@ Sources: [Apple, iPhone](https://support.apple.com/en-us/105099),
 
 ## Settings
 
-Keep **Processor** on **Neural Engine + GPU**. **GPU** is an alternative when
-another app keeps the Neural Engine busy. Changing it prepares the model again.
+Keep **Processor** on **Automatic**. It runs a model on **Neural Engine Only**
+unless **Compare Processors** on the Benchmark tab has found another best for
+it. The others are there to choose by hand:
 
-Keep **Keep Screen On** enabled. **Keep CPU Awake** and **Keep GPU Awake** can
-reduce delays between frames but use more power.
+| Processor | Runs the model on |
+| --- | --- |
+| **Neural Engine Only** | the Neural Engine, in lower precision. The coolest, and what Automatic uses. Only Compare Processors checks a model's outputs on it. |
+| **Neural Engine + GPU** | the camera half on the Neural Engine, the rest on the GPU |
+| **GPU Only** | the GPU, for when another app keeps the Neural Engine busy |
+
+Changing it prepares the model again.
+
+<a id="compare-processors"></a>
+**Compare Processors** runs the loaded model on each processor for 20 seconds,
+waiting between runs until the device is no warmer than when it started, and
+sets Automatic to the first of Neural Engine Only,
+Neural Engine + GPU and GPU Only whose median frame is within 2 ms of the fastest with
+no more frames over the 50 ms budget. Neural Engine Only is taken only if its
+outputs match Neural Engine + GPU's on 32 fixed frames, by the rules of
+`scripts/verify_parity.py`. The pick is kept per model. The runs take a
+minute; preparing the model for each processor takes minutes more, and the
+app says how much space that takes before it starts, and refuses it when the
+copies cannot fit. Twenty seconds does not show how a processor holds
+up once the device is hot; run **10 Minutes** on the pick for that. Run it with the
+comma unplugged, charging, in the mount, and share the result from the
+toolbar if you can: it tells us what to make the default on your device.
+
+Keep **Keep Screen On** enabled. **Keep CPU Awake** can reduce delays between
+frames but uses more power. **Keep GPU Awake** is off by default: on an iPad
+Air (M1) it made frames slower and less steady. Try it if frames run late.
 
 Tap **Version** under **About** seven times to show **Developer** settings: a
 port that bench tools on a Mac can reach the phone on over Wi-Fi. Driving does

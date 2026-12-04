@@ -26,13 +26,35 @@ model. On a Mac:
 | `--device` | Layout |
 | --- | --- |
 | `ane` (default) | vision trunk on the Neural Engine, the rest on the GPU |
+| `ane-both` | the `ane` cut with the policy on the Neural Engine too, nothing on the GPU. Experimental: the policy's LayerNormalizations run in fp16 (see [how the default runs](mac-performance.md#how-the-default-runs)), so check a model's parity on it before driving. In the iPhone app on an iPad Air (M1) with Light Speed 2: 25.1 ms median and 26.5 worst over 3,600 frames at 20 Hz (`ane`: 32.2 and 44.6). It passes `scripts/verify_parity.py` against the CPU, hidden state included, on its 32 frames and on 300 real night frames, the policy's mean errors 1.5 to 8 times `ane`'s. |
 | `coreml` | everything on the GPU |
 | `ane-whole` | one CoreML program, every compute unit allowed (policy LayerNormalization inputs scaled by 1/8 so their fp16 squares do not overflow; heads after the trunk in fp32). For comparing against the default, not daily use; see [how the default runs](mac-performance.md#how-the-default-runs). |
 | `cpu` | ONNX Runtime's CPU provider, for tests |
 
-The iPhone app's **Processor** offers `ane` (**Neural Engine + GPU**, the
-default: 14 ms a frame on an iPhone 18 Pro) and `coreml` (**GPU**); `cpu` in
-the Simulator.
+On iPhone and iPad, `ane` and `ane-both` cut a vision trunk of more than
+950 MB of weights into pieces within that, at points where one tensor
+crosses: Apple documents that the Neural Engine there needs models of under
+1 GB of weights (ml-stable-diffusion's `--chunk-unet`), and CoreML runs what
+it does not take on the CPU. Lebowski's 1.7 GB trunk becomes two pieces of
+854 and 836 MB; on an iPad Air (M1) CoreML puts all 391 and 173 of their
+operations on the Neural Engine, at about 40 ms a frame. The pieces run in
+turn, and on a Mac's Neural Engine their outputs are bit for bit the uncut
+model's. Every 766 MB model's trunk is
+within the limit and is prepared as before. With the policy on the Neural
+Engine (`ane-both`, `ane-whole`) its constant Gathers are written as Slices
+(prepare 8), which the Neural Engine takes: Light Speed 2 23.2 ms against
+24.5, its outputs unchanged. Prepare 9 reads the next hidden state from where
+it is made instead of slicing it out of the 18452 wide `outputs`, gives the
+`ane-both` policy fp16 inputs and outputs, and writes a Gather by a few runs
+of indices as a Slice each and a Concat, so that the whole policy runs on the
+Neural Engine: [the policy on the Neural Engine](mac-performance.md#the-policy-on-the-neural-engine).
+
+The iPhone app's **Processor** offers **Automatic** (the default), `ane-both`
+(**Neural Engine Only**), `ane` (**Neural Engine + GPU**: 14 ms a frame on an
+iPhone 18 Pro) and `coreml` (**GPU Only**); `cpu` in the Simulator. Automatic
+runs a model on `ane-both` unless [Compare Processors](iphone-app.md#compare-processors)
+has picked another for it. The Mac app's **Backend** offers the same four,
+and its Automatic is `ane-both`. The command-line server's default stays `ane`.
 
 The Android app's **Processor**, on the same preparation:
 

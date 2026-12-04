@@ -197,14 +197,21 @@ class FakeQcomDevice:
     self.keep = ~0
     self.allocs, self.freed = [], []
     self.synchronize = mock.Mock(name='synchronize')
+    self.iface = SimpleNamespace(alloc=self._alloc, free=self.freed.append)
 
-  def _gpu_alloc(self, size, flags=0):
+  def _alloc(self, size, flags=0):
     mem = SimpleNamespace(size=size, meta=(SimpleNamespace(flags=flags & self.keep | 0x100c0000), True))
     self.allocs.append(mem)
     return mem
 
-  def _gpu_free(self, mem):
-    self.freed.append(mem)
+
+class FakeOldQcomDevice(FakeQcomDevice):
+  """tinygrad before 2026-11: QCOMDevice allocates itself, with no iface."""
+
+  def __init__(self):
+    super().__init__()
+    del self.iface
+    self._gpu_alloc, self._gpu_free = self._alloc, self.freed.append
 
 
 class FakeOutput:
@@ -288,6 +295,12 @@ class TestWarp(unittest.TestCase):
 
   def test_an_adapters_buffer_is_moved_the_same_way(self):
     # what a fork's model_warp calls on its own warp's output
+    out = FakeOutput('QCOM')
+    warp.make_coherent(out)
+    self.assertIs(out._storage, self.devices['QCOM'].allocs[0])
+
+  def test_tinygrad_before_the_iface_split_allocates_on_the_device(self):
+    self.devices['QCOM'] = FakeOldQcomDevice()
     out = FakeOutput('QCOM')
     warp.make_coherent(out)
     self.assertIs(out._storage, self.devices['QCOM'].allocs[0])

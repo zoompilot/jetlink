@@ -1,4 +1,76 @@
 <!-- Each release: a "Jetlink vX.Y.Z" heading underlined with =, newest first. A release that changes the fork contract ends with a **Forks** group (docs/publishing.md). -->
+Jetlink v0.10.4
+===============
+**Mac**
+* **Neural Engine Only is fast again on newer Macs.** Since v0.10.2 an M5 Max ran half of every model on the CPU, about 80 ms a frame. It is now about 11 ms.
+* **The whole model runs on the Neural Engine.** That is 2 ms a frame faster on an M5 Max than it has been before, and 1 ms faster on an M1 Pro.
+* The model is prepared again the first time it loads on Neural Engine Only.
+
+**iPhone & iPad**
+* The model is prepared again the first time it loads on Neural Engine Only, with the same changes as the Mac.
+
+Jetlink v0.10.3
+===============
+**iPhone & iPad**
+* **Supports more devices.** Older phones that were not fast enough may now run. 33 ms on my iPhone 13 mini!
+* **Keep CPU Awake Tuning.** CPU Awake is tuned to only activate whilst in-between frames. This saves heat and reduces latency so re-enable if you turned it off. Thanks @moltenglue!
+
+**Mac**
+* **Neural Engine Only is default.** It is now the fastest on all Macs. 24 ms on an M1 Pro.
+* **Keep CPU Awake Tuning.** CPU Awake is tuned to only activate whilst in-between frames. This saves heat and reduces latency so re-enable if you turned it off. Thanks @moltenglue!
+
+**General Updates & Fixes**
+* **Frames start sooner.** The comma can send a frame's image ahead of the rest of its request to reduce end-to-end latency. On a comma four with a Jetson, a frame reaches the planner about 9 ms sooner (47 ms to 37 ms) with the Jetson's split plan on (`JETLINK_TRT_SPLIT=1`).
+
+**Forks**
+* API stays 4. New and optional: `camera_clients()` on the adapter lets Jetlink warp each frame as its rows arrive and send it ahead; without it nothing changes. Keep the transforms you pass to `model.run()` the same, bit for bit, while calibration is not moving. See [porting](https://github.com/zoompilot/jetlink/blob/main/docs/porting.md#the-early-warp).
+
+Jetlink v0.10.2
+===============
+**iPhone & iPad**
+* **Lebowski runs on the Neural Engine.** A model too large for it is now split into pieces it takes. Thanks Alexandru (@alexandrupetraru)!
+* **Storage checks:** the app says when a model will not fit, or fits with too little room left to stay fast. Status shows **Low Storage** and **Big Model Running Slowly**.
+* Settings shows the space the Neural Engine's copies take.
+* Neural Engine Only is slightly faster.
+
+**Mac**
+* A download that cannot fit is refused and says what it needs.
+* Models shows the space the Neural Engine's copies take.
+
+**General Updates & Fixes**
+* Deleting a model frees its Neural Engine copies. Old copies and prepared models that can no longer load are removed, which can free several GB.
+* Models are prepared again the first time they load on Neural Engine Only, and take a little longer to load once on the others.
+
+Jetlink v0.10.1
+===============
+**Mac, iPhone & iPad**
+* **Neural Engine Only is fast again on macOS 27.** macOS 27 moved part of Cinque Terre V3 off the Neural Engine and onto the CPU, which made each frame take about three times as long. On an M5 Max a frame is back to about 13 ms, from about 35.
+* The model is prepared again the first time it loads on Neural Engine Only.
+
+Jetlink v0.10.0
+===============
+**iPhone & iPad**
+* **Neural Engine Only:** a new processor that keeps the GPU idle, for less heat and battery use. It is the new default. Thanks Alexandru (@alexandrupetraru)!
+* **Compare Processors** on the Benchmark tab tries each Engine for 20 seconds and sets Automatic to the best one for that model.
+* The Engines are now named Neural Engine Only, Neural Engine + GPU and GPU Only.
+* Keep GPU Awake is off by default.
+
+**Mac**
+* **Neural Engine Only** added. Automatic uses it on every Mac but the M1 series, which stay on Neural Engine + GPU. If frames are slower after updating, choose Neural Engine + GPU in Settings.
+* New **Keep CPU Awake** and **Keep GPU Awake** settings (default settings for speed, but you can disable now).
+* Changing these restarts the server and reloads the model by itself, unless a comma is connected.
+
+**Jetson**
+* The installer adds minimum swap needed, so models now build on a 64 GB SD card.
+* Custom power mode for top speed and slightly reduced noise.
+* Swap and performance settings on the web page, and `jetlink power`.
+
+**Models**
+* **Fairy Tale Model v1.1** is the default.
+
+**General Updates & Fixes**
+* Restarting the server stops a running benchmark.
+
 Jetlink v0.9.0
 ==============
 **Models**

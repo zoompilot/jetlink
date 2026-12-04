@@ -12,9 +12,25 @@ import Foundation
 /// 6. for `.aneWhole` only (`layout='ane-whole'`), feed the policy's fp16
 ///    LayerNormalizations their input times 1/8 and run the heads after the
 ///    vision trunk in fp32;
+/// 6a. when the policy runs on the Neural Engine (`policyOnNeuralEngine`),
+///    rewrite each constant attention mask's Where as an Add and fold the
+///    middle axes of each four-axis MatMul by a constant: the Neural
+///    Engine's compiler on macOS 27 takes neither as exported, and the
+///    attention around them falls to the CPU. Then read a Slice that takes
+///    one input of a Concat back out of it from that input, which is how
+///    the next hidden state leaves the 18452 wide `outputs` the Neural
+///    Engine cannot hold, and write constant Gathers as Slices, a few
+///    runs of indices as a Slice each and a Concat. Swift's alone, not
+///    Python's;
 /// 7. cut the graph where the vision trunk ends (`.split`, writing
 ///    vision.onnx and policy.onnx), or keep it whole (`.whole` and
-///    `.aneWhole`, model.onnx);
+///    `.aneWhole`, model.onnx). With `visionWeightLimit`, a trunk of more
+///    weight bytes than that is cut again into pieces within it (vision.onnx,
+///    vision2.onnx, ...): on iPhone and iPad the Neural Engine does not take
+///    a model of 1 GB of weights or more, and one it does not take runs on
+///    the CPU. A policy cut off for the Neural Engine then has its fp32
+///    inputs and outputs retyped to fp16, the queues it shifts among them,
+///    so that all of it runs there. Swift's alone, not Python's;
 /// 8. give each file a COREML_CACHE_KEY in its metadata_props.
 ///
 /// `.plain` is TensorRT's preparation (`onnx_patch.patch_file`, what
@@ -45,10 +61,27 @@ public enum CoreMLPreparation {
     /// One model for TensorRT or the CPU: model.onnx, tinygrad's ops
     /// stripped and the images fp16, nothing else changed.
     case plain
+    /// `.plain`, cut where the vision trunk ends: vision.onnx and
+    /// policy.onnx, for a TensorRT engine that starts the trunk as soon as
+    /// a frame is staged and the policy when its request comes.
+    case plainSplit
+  }
+
+  /// What type the image inputs keep in a `.plain` preparation.
+  public enum Images: String, Sendable {
+    /// Every uint8 input retyped to fp16, the head Cast dropped (TensorRT 10.3
+    /// takes no uint8 input).
+    case fp16
+    /// As the model came: uint8 inputs, uint8 queues, the head Cast.
+    case uint8
+    /// `.fp16`, then the stateful frame input back to uint8 with a Cast
+    /// behind it: the host copies bytes, the device casts.
+    case cast
   }
 
   public struct Part: Sendable, Equatable {
-    /// "vision", "policy" or "model"; the file is `<name>.onnx`.
+    /// "vision" (then "vision2", ... for a trunk in pieces), "policy" or
+    /// "model"; the file is `<name>.onnx`.
     public let name: String
     public let url: URL
     /// The initializers' raw_data bytes in this part, which is what
@@ -73,6 +106,19 @@ public enum CoreMLPreparation {
     public let norms: Int
     /// Vision head nodes moved to fp32; 0 unless the layout is `.aneWhole`.
     public let heads: Int
+    /// Attention-mask Wheres rewritten as Add; 0 unless the policy runs on the Neural Engine.
+    public let masks: Int
+    /// Four-axis MatMuls folded to three axes; 0 unless the policy runs on the Neural Engine.
+    public let folds: Int
+    /// Constant-index Gathers and GatherNDs rewritten as Slices; 0 unless the
+    /// policy runs on the Neural Engine.
+    public let slices: Int
+    /// Slices of a Concat that take one of its inputs, read from that input
+    /// instead; 0 unless the policy runs on the Neural Engine.
+    public let sources: Int
+    /// The policy part's fp32 inputs and outputs retyped to fp16; 0 unless
+    /// the policy runs on the Neural Engine in a part of its own.
+    public let halved: Int
     public let parts: [Part]
   }
 
@@ -91,33 +137,51 @@ public enum CoreMLPreparation {
     return String(String.UnicodeScalarView(kept.prefix(63)))
   }
 
+  /// The most weight bytes a vision piece holds when the trunk runs on the
+  /// Neural Engine: under 1 GB whether Apple counts 10^9 bytes or 2^30.
+  /// Every 766 MB model's trunk is within it, so only Lebowski's 1.7 GB is
+  /// cut.
+  public static let neuralEngineWeightLimit: Int64 = 950_000_000
+
   public static func prepare(
     source: URL, into directory: URL, layout: Layout,
+    images: Images = .fp16,
+    policyOnNeuralEngine: Bool = false,
+    visionWeightLimit: Int64? = nil,
     cacheKey: (String) -> String,
     progress: ((Double) -> Void)? = nil
   ) throws -> Report {
     let data = try Data(contentsOf: source, options: .alwaysMapped)
     return try data.withUnsafeBytes { buf in
-      try prepare(Source(bytes: buf), into: directory, layout: layout, cacheKey: cacheKey, progress: progress)
+      try prepare(
+        Source(bytes: buf), into: directory, layout: layout, images: images, policyOnNeuralEngine: policyOnNeuralEngine,
+        visionWeightLimit: visionWeightLimit, cacheKey: cacheKey, progress: progress)
     }
   }
 
   private static func prepare(
     _ src: Source, into directory: URL, layout: Layout,
+    images: Images,
+    policyOnNeuralEngine: Bool,
+    visionWeightLimit: Int64?,
     cacheKey: (String) -> String,
     progress: ((Double) -> Void)?
   ) throws -> Report {
     var (model, g) = try Decode.preparable(src)
 
     let stripped = try Patches.stripTinygradOps(&g, &model.opsets)
-    let retyped = Patches.needsPatch(g)
+    let retyped = Patches.needsPatch(g) && images != .uint8
     if retyped {
       try Patches.patchUint8Inputs(&g)
+      if images == .cast {
+        _ = Patches.castFrameInput(&g, "new_img")
+      }
     }
     var gathers = 0
     var gemms = 0
     var tiles = 0
-    if layout != .plain {
+    let plain = layout == .plain || layout == .plainSplit
+    if !plain {
       gathers = try Patches.normalizeGatherIndices(&g, src)
       gemms = try Patches.gemmWithTransposedWeight(&g, src)
       tiles = try Patches.expandToTile(&g, src)
@@ -128,17 +192,37 @@ public enum CoreMLPreparation {
       norms = try Patches.prescaleLayerNorm(&g)
       heads = try Patches.headsInFP32(&g, src)
     }
+    var masks = 0
+    var folds = 0
+    var slices = 0
+    var sources = 0
+    if policyOnNeuralEngine, !plain {
+      masks = try Patches.maskedFillAsAdd(&g, src)
+      folds = Patches.foldMatMulAxes(&g)
+      sources = try Patches.sliceOfConcatAsInput(&g, src)
+      slices = try Patches.constantGathersAsSlices(&g, src)
+    }
     model.graph = g
 
+    var halved = 0
     var parts: [(name: String, model: Model)]
     switch layout {
     case .split:
+      let (vision, wholePolicy) = try Split.visionPolicy(model)
+      var policy = wholePolicy
+      if policyOnNeuralEngine, var policyGraph = policy.graph {
+        halved = Patches.floatEdgesAsFP16(&policyGraph)
+        policy.graph = policyGraph
+      }
+      let pieces = try visionWeightLimit.map { try Split.chunks(vision, limit: $0) } ?? [vision]
+      parts = pieces.enumerated().map { ($0.offset == 0 ? "vision" : "vision\($0.offset + 1)", $0.element) } + [("policy", policy)]
+    case .plainSplit:
       let (vision, policy) = try Split.visionPolicy(model)
       parts = [("vision", vision), ("policy", policy)]
     case .whole, .aneWhole, .plain:
       parts = [("model", model)]
     }
-    for i in parts.indices where layout != .plain {
+    for i in parts.indices where !plain {
       // _with_cache_key: any key already there goes, the part's own is added last.
       parts[i].model.props.removeAll { $0.key == cacheKeyProp || $0.key == "CACHE_KEY" }
       parts[i].model.props.append(Prop(raw: nil, key: cacheKeyProp, value: cacheKey(parts[i].name)))
@@ -146,7 +230,7 @@ public enum CoreMLPreparation {
     let reported = try write(parts, src, into: directory, progress: progress)
     return Report(
       stripped: stripped, retypedImages: retyped, gathers: gathers, gemms: gemms, tiles: tiles,
-      norms: norms, heads: heads, parts: reported)
+      norms: norms, heads: heads, masks: masks, folds: folds, slices: slices, sources: sources, halved: halved, parts: reported)
   }
 
   /// Encodes each part and streams it to `<name>.onnx` in `directory`; on a

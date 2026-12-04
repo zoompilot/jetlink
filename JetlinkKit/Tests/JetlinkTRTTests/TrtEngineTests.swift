@@ -47,6 +47,95 @@
       engine.close()
     }
 
+    /// The fake's model in two plans, as a split build writes them: the
+    /// trunk hands `feat` (= x) to the policy, which makes y = feat + state.
+    func loadSplit() throws -> TrtEngine {
+      let vision = try tmp.file("vision.plan", fakePlan("input x float16 1 8\noutput feat float16 1 8\n"))
+      let policy = try tmp.file(
+        "policy.plan",
+        fakePlan("input feat float16 1 8\ninput state float16 1 8\noutput y float32 1 8\noutput next_state float16 1 8 from state\n"))
+      let plan = vision.deletingLastPathComponent().appending(path: "split.plan")
+      try TrtPlan.writeSplit(vision: vision, policy: policy, to: plan)
+      return try TrtEngine(plan: plan, trt: trt)
+    }
+
+    @Test("A split plan is the model in two halves: the trunk ahead of the request or with it, the same numbers")
+    func splitPlan() throws {
+      let engine = try loadSplit()
+      #expect(engine.isSplit)
+      // what the trunk hands the policy is neither an input nor an output
+      #expect(engine.inputs.keys.sorted() == ["state", "x"] && engine.outputs.keys.sorted() == ["next_state", "y"])
+      try engine.loopState([(input: "state", output: "next_state")])
+      engine.setInput("x", [1, 2, 3, 4, 5, 6, 7, 8])
+      // nothing runs ahead before the graphs are captured
+      #expect(try !engine.runAhead())
+      #expect(try engine.warm() == "cuda graph captured")
+      engine.resetState()
+      // a reset is pending: the run zeroes the state before either half
+      #expect(try !engine.runAhead())
+      try engine.run()
+      #expect(engine.floats("y") == (1...8).map { Float($0) })
+      // the trunk at once, and once; the policy with the request
+      #expect(try engine.runAhead())
+      #expect(try !engine.runAhead())
+      try engine.run()
+      #expect(engine.floats("y") == (1...8).map { Float($0 + 1) })
+      // a frame replaced after the trunk ran on it: the trunk runs again, and the state moved one frame
+      #expect(try engine.runAhead())
+      engine.setInput("x", [10, 20, 30, 40, 50, 60, 70, 80])
+      engine.invalidateAhead()
+      try engine.run()
+      #expect(engine.floats("y") == [10, 20, 30, 40, 50, 60, 70, 80].map { Float($0 + 2) })
+      // a reset after the trunk ran ahead: both halves again, on an empty state
+      #expect(try engine.runAhead())
+      engine.resetState()
+      try engine.run()
+      #expect(engine.floats("y") == [10, 20, 30, 40, 50, 60, 70, 80])
+      engine.close()
+      #expect(trt.live.allSatisfy { $0 == 0 }, "\(trt.live)")
+    }
+
+    @Test("A split file that is cut short is ArtifactInvalid")
+    func splitTruncated() throws {
+      let whole = try loadSplit()
+      whole.close()
+      let plan = tmp.url.appending(path: "split.plan")
+      let data = try Data(contentsOf: plan)
+      try data.prefix(TrtPlan.headerSize + 4).write(to: plan)
+      #expect(throws: ArtifactInvalid.self) { try TrtEngine(plan: plan, trt: trt) }
+    }
+
+    @Test("A split file whose length word is nonsense is ArtifactInvalid, whatever the word", arguments: [UInt64.max, 1 << 63, 1 << 62, 0])
+    func splitCorruptLength(length: UInt64) throws {
+      let whole = try loadSplit()
+      whole.close()
+      let plan = tmp.url.appending(path: "split.plan")
+      var data = try Data(contentsOf: plan)
+      withUnsafeBytes(of: length.littleEndian) { data.replaceSubrange(TrtPlan.magic.count..<TrtPlan.headerSize, with: $0) }
+      try data.write(to: plan)
+      #expect(throws: ArtifactInvalid.self) { try TrtEngine(plan: plan, trt: trt) }
+    }
+
+    @Test("Frames staged again and again with no request between still run as one frame")
+    func splitAheadRepeated() throws {
+      let engine = try loadSplit()
+      try engine.loopState([(input: "state", output: "next_state")])
+      engine.setInput("x", [1, 2, 3, 4, 5, 6, 7, 8])
+      _ = try engine.warm()
+      engine.resetState()
+      try engine.run()
+      for value in 1...5 {
+        engine.setInput("x", Array(repeating: Float(value), count: 8))
+        engine.invalidateAhead()
+        #expect(try engine.runAhead())
+      }
+      try engine.run()
+      // the last frame staged, and the state moved one frame, not five
+      #expect(engine.floats("y") == Array(repeating: Float(5 + 1), count: 8))
+      engine.close()
+      #expect(trt.live.allSatisfy { $0 == 0 }, "\(trt.live)")
+    }
+
     @Test("A frame copies the host's input in and its output back, and nothing of the loop")
     func copiesOnlyWhatTheHostReads() throws {
       let engine = try load()

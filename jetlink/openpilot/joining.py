@@ -49,6 +49,7 @@ import time
 
 from jetlink import protocol as P
 from jetlink.comma import gadget
+from jetlink.openpilot.interface import WIFI_DIAL
 from jetlink.openpilot.model_state import JetlinkModelState
 from jetlink.transport.priority import background_thread
 
@@ -420,6 +421,8 @@ class JoiningModelState:
     the link, moments later. Counted as a lost link or a hand-back for lag,
     and backed off."""
     big, self._big = self._big, None
+    # nothing more of this model's goes ahead on the link, from this frame on
+    getattr(big, 'stop_ahead', lambda wait: None)(wait=False)
     if why in LAGS:
       self._lags += 1
     else:
@@ -443,6 +446,11 @@ class JoiningModelState:
     hello and a model request over it and not a reconnect: a model that fell
     behind, or failed on the comma's side, leaves one. `retired` is the model
     state, or the bare client of a build that failed."""
+    try:
+      # before the goodbye: its thread writes to this link, kept or not
+      getattr(retired, 'stop_ahead', lambda: None)()
+    except Exception:
+      self._log.exception('jetlink: stopping the retired early warp')
     self._leave(retired, LEAVING.get(why, why))
     if not getattr(getattr(retired, 'client', retired), 'dead', True):
       return
@@ -731,6 +739,26 @@ class JoiningModelState:
       close()
 
 
+def _ahead(cameras, client, warp, model_size: tuple[int, int], log):
+  """The early warp for a host that takes frames in parts, over the cameras
+  the join prepared (ahead.prepare); None without either, and the frame loop
+  is then exactly what it was. Light: this runs on a driving frame."""
+  if cameras is None or not getattr(client, 'frame_parts', False):
+    return None
+  if not getattr(getattr(client, 't', None), 'frames_ahead', False):
+    # a link a second thread cannot write to without the frame loop waiting
+    # on it, or one whose frames can pass each other (Transport.frames_ahead)
+    return None
+  from jetlink.openpilot import ahead
+  try:
+    made = ahead.AheadWarp(cameras, warp, client, model_size, log)
+    # off from the start: rows of this camera changed after they were read, earlier this drive
+    return None if made.off() is not None else made
+  except Exception as error:
+    log.warning("jetlink: no early warp here (%s: %s); frames warp when camerad publishes them", type(error).__name__, error)
+    return None
+
+
 def join(parts, cam_w: int, cam_h: int, small) -> JoiningModelState:
   """The model modeld runs: the small model now, the Jetson once it is there.
   Returns straight away; the join runs in the background.
@@ -743,7 +771,8 @@ def join(parts, cam_w: int, cam_h: int, small) -> JoiningModelState:
   op = parts.op
   face = op.model_face()
   ready: dict = {}
-  link = links.Link(parts.log)
+  # the setting as this modeld starts: a change waits for the next drive
+  link = links.Link(parts.log, dial=WIFI_DIAL if parts.settings.mode() == 'wifi' else None)
 
   def prepare():
     from jetlink.openpilot.interface import FrameWarp, conformance
@@ -770,14 +799,20 @@ def join(parts, cam_w: int, cam_h: int, small) -> JoiningModelState:
     except Exception:
       link.close()
       raise
-    ready.update(warp=warp, geometry=geometry)
+    from jetlink.openpilot import ahead
+    # over Wi-Fi no frame goes ahead (TcpTransport.frames_ahead): no cameras, no learning frames
+    cameras = None if link.dial is not None else ahead.prepare(op, warp, parts.log)
+    ready.update(warp=warp, geometry=geometry, cameras=cameras)
 
   def build(client, spec):
     img_h, img_w = spec.model_hw
     warp = ready.get('warp') if ready.get('geometry') == (img_w * 2, img_h * 2) else None
     if warp is None:
       raise RuntimeError('no prepared warp for the server model geometry')
-    return JetlinkModelState(client, spec, warp, face=face, log=parts.log, event=op.event)
+    state = JetlinkModelState(client, spec, warp, face=face, log=parts.log, event=op.event)
+    # last: its thread has an owner to stop it from here on
+    state.ahead = _ahead(ready.get('cameras'), client, warp, (img_w * 2, img_h * 2), parts.log)
+    return state
 
   def connect(should_stop=None):
     return links.open_link(parts, link, should_stop)

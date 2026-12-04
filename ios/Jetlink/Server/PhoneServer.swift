@@ -1,6 +1,7 @@
 import Foundation
 import JetlinkKit
 import JetlinkORT
+import JetlinkRegistry
 import JetlinkServer
 import Observation
 import os
@@ -21,6 +22,13 @@ final class PhoneServer: ServerControlling {
   private(set) var recent: StatsEvent?
   private(set) var lastFailure: String?
   let modelEvents: AsyncStream<ControlEvent>
+  /// The profile the running server was started on.
+  private(set) var profile = Processor.fallback
+  /// A processor comparison runs each candidate in turn: while this is set
+  /// the server runs it, whatever the setting says (`restart(on:)`).
+  @ObservationIgnored private var profileOverride: OrtProfile?
+  /// A model on its way to a server on its own profile (`followModel`).
+  @ObservationIgnored private var following: String?
 
   /// How far back the dashboard's headline reaches.
   static let recentWindow: TimeInterval = 10
@@ -104,13 +112,15 @@ final class PhoneServer: ServerControlling {
     }
     runState = .starting
     lastFailure = nil
+    let profile = profileOverride ?? following.map(settings.profile(for:)) ?? wantedProfile
+    self.profile = profile
     do {
       let root = try PhoneServer.prepareCacheDirectory()
       let embedded = try EmbeddedServer(
-        // The listener is only for bench tools over Wi-Fi; the comma never dials the phone.
-        configuration: Server.Configuration(port: settings.port, cacheRoot: root, listen: settings.developer, keepPlans: 2),
+        // The listener is for a comma on Wi-Fi and bench tools; over the cable the phone dials the comma.
+        configuration: Server.Configuration(port: settings.port, cacheRoot: root, preload: following == nil, listen: settings.listening, keepPlans: 2),
         backend: OrtBackend(
-          profile: settings.device, preparer: ONNXPreparer(), keepAlive: settings.keepGPUAwake, keepCPUWarm: settings.keepCPUWarm))
+          profile: profile, preparer: ONNXPreparer(), keepAlive: settings.keepGPUAwake, keepCPUWarm: settings.keepCPUWarm))
       self.embedded = embedded
       consumeTask = Task { [weak self] in
         for await event in embedded.events {
@@ -123,7 +133,7 @@ final class PhoneServer: ServerControlling {
       runState = .serving
       startRecentTicker()
       updateDial()
-      log.info("serving\(server.port.map { " on port \($0)" } ?? ", not listening")")
+      log.info("serving on \(profile.rawValue)\(server.port.map { ", port \($0)" } ?? ", not listening")")
     } catch {
       fail("Jetlink could not start its server: \(error)")
     }
@@ -156,6 +166,21 @@ final class PhoneServer: ServerControlling {
   func restart() {
     stop()
     start()
+  }
+
+  /// The profile the setting asks for: Automatic's goes by the model the
+  /// server loads at its start, the one it had loaded last.
+  private var wantedProfile: OrtProfile {
+    settings.profile(for: CacheLayout(root: PhoneSettings.cacheDirectory).lastLoaded()?.sha256)
+  }
+
+  /// A server on `profile` whatever the setting says, for a processor
+  /// comparison; nil goes back to the setting, with no restart when the
+  /// server is on its profile already.
+  func restart(on profile: OrtProfile?) {
+    profileOverride = profile
+    if profile == nil, runState == .serving, self.profile == wantedProfile { return }
+    restart()
   }
 
   /// iOS takes a suspended app's listening socket; listen again on the way back.
@@ -207,6 +232,12 @@ final class PhoneServer: ServerControlling {
     return await embedded.handle(command)
   }
 
+  /// The loaded engine's outputs on the comparison's fixed frames.
+  func probe() async throws -> ProbeCapture {
+    guard let host = server?.host else { throw ServerUnavailable() }
+    return try await Task.detached { try host.probe() }.value
+  }
+
   func startIfNeeded() async throws {
     if runState != .serving {
       start()
@@ -229,6 +260,31 @@ final class PhoneServer: ServerControlling {
     }
     if case .link(let value) = event, value.state != .connected {
       recent = nil
+    }
+    if case .engine(let value) = event, let sha256 = value.sha256 {
+      followModel(sha256)
+    }
+  }
+
+  /// Automatic runs each model on what a comparison picked for it, and a
+  /// server runs one profile: a model with another pick takes a server on
+  /// that profile, which is asked for the model in place of the one it
+  /// would load at its start.
+  private func followModel(_ sha256: String) {
+    if following == sha256 {
+      following = nil
+    }
+    guard following == nil, profileOverride == nil, runState == .serving else { return }
+    let wanted = settings.profile(for: sha256)
+    guard wanted != profile else { return }
+    note(.info, "this model runs on \(wanted.rawValue) here; restarting the server from \(profile.rawValue)")
+    following = sha256
+    restart()
+    Task {
+      let reply = try? await send(.prepare(sha256: sha256, frameSkip: ModelStore.defaultFrameSkip))
+      if reply?.ok != true, following == sha256 {
+        following = nil
+      }
     }
   }
 

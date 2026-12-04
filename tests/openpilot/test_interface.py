@@ -46,6 +46,7 @@ MODELD = {
   'event': '(name: str, **fields: Any) -> None',
   'small_reset': '(small: Any) -> Callable[[], None] | None',
   'model_warp': '(small: Any, cam_w: int, cam_h: int, model_w: int, model_h: int) -> FrameWarp | None',
+  'camera_clients': '() -> tuple[Any, Any] | None',
 }
 SIDES = {'StatusSide': READERS, 'WorkerSide': WORKER, 'ModelSide': MODELD, 'Openpilot': MODELD}
 # what modeld hands attach, and what it reads off and writes onto the result
@@ -58,7 +59,7 @@ JOINED = {'handovers': None, 'big_model_state': None, 'chestnut': None, 'get_act
 WARP = {'output': None, 'start': '(frame: int, big_frame: int, tfm: Any, big_tfm: Any) -> None', 'wait': '() -> None'}
 MODELS = {'SmallModel': SMALL, 'JoinedModel': JOINED, 'FrameWarp': WARP}
 # the members an implementation may lack: jetlink reads them with getattr and a fallback
-OPTIONAL = {'ModelSide': {'small_reset', 'model_warp'}, 'Openpilot': {'small_reset', 'model_warp'},
+OPTIONAL = {'ModelSide': {'small_reset', 'model_warp', 'camera_clients'}, 'Openpilot': {'small_reset', 'model_warp', 'camera_clients'},
             'SmallModel': {'desire_key', 'numpy_inputs', 'lat_delay', 'PLANPLUS_CONTROL'},
             'JoinedModel': {'get_action_from_model', 'constants', 'LAT_SMOOTH_SECONDS', 'LONG_SMOOTH_SECONDS', 'lat_delay'}}
 
@@ -104,7 +105,7 @@ class TestTheContract(unittest.TestCase):
 
   def test_the_settings_and_the_states_are_the_forks_names(self):
     # the panels store an index into MODES; selfdrived reads STATES as capnp enum names
-    self.assertEqual(jo.MODES, ('off', 'usb', 'ios'))
+    self.assertEqual(jo.MODES, ('off', 'usb', 'ios', 'wifi'))
     self.assertEqual(jo.STATES, ('none', 'joining', 'retrying', 'ready', 'running', 'unavailable'))
 
   def test_keys_without_a_model_manager(self):
@@ -212,7 +213,7 @@ class TestFileParams(unittest.TestCase):
     self.assertEqual(self.settings.mode(), 'off')
 
   def test_the_link_setting_is_an_index(self):
-    for raw, expected in ((b'0', 'off'), (b'1', 'usb'), (b'2', 'ios'), (b'3', 'off'), (b'-1', 'off'),
+    for raw, expected in ((b'0', 'off'), (b'1', 'usb'), (b'2', 'ios'), (b'3', 'wifi'), (b'4', 'off'), (b'-1', 'off'),
                           (b'usb', 'off'), (b'', 'off')):
       self.write('JetlinkLink', raw)
       self.assertEqual(self.settings.mode(), expected, raw)

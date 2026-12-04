@@ -31,19 +31,27 @@ struct SettingsScreen: View {
         connection
         Section {
           Picker("Processor", selection: $settings.device) {
-            Text(OrtProfile.ane.title).tag(OrtProfile.ane)
-            Text(OrtProfile.coreml.title).tag(OrtProfile.coreml)
+            Text(Processor.automatic.title).tag(Processor.automatic)
+            Text(Processor.aneBoth.title).tag(Processor.aneBoth)
+            Text(Processor.ane.title).tag(Processor.ane)
+            Text(Processor.coreml.title).tag(Processor.coreml)
             #if targetEnvironment(simulator)
               // The simulator has no Neural Engine and runs CoreML on the CPU anyway.
-              Text(OrtProfile.cpu.title).tag(OrtProfile.cpu)
+              Text(Processor.cpu.title).tag(Processor.cpu)
             #endif
+          }
+          .disabled(app.comparison.running)
+          if settings.device == .automatic {
+            LabeledContent("Running On", value: app.server.profile.title)
           }
           Toggle("Keep CPU Awake", isOn: $settings.keepCPUWarm)
           Toggle("Keep GPU Awake", isOn: $settings.keepGPUAwake)
         } header: {
           Text("Performance")
         } footer: {
-          Text("Changing the processor prepares models again.")
+          Text(
+            "Automatic uses Neural Engine Only, the coolest, unless Compare Processors on the Benchmark tab finds another best for a model. It runs in lower precision, and Compare Processors checks a model's outputs on it. Changing the processor prepares models again."
+          )
         }
         Section {
           Toggle("Keep Screen On", isOn: $settings.keepScreenOn)
@@ -71,7 +79,7 @@ struct SettingsScreen: View {
       .onChange(of: settings.device) { app.server.restart() }
       .onChange(of: settings.keepGPUAwake) { app.server.restart() }
       .onChange(of: settings.keepCPUWarm) { app.server.restart() }
-      .onChange(of: settings.developer) { app.server.restart() }
+      .onChange(of: settings.listening) { app.server.restart() }
       .sensoryFeedback(.success, trigger: settings.developer)
     }
   }
@@ -86,35 +94,46 @@ struct SettingsScreen: View {
 
   // MARK: developer
 
-  /// The port bench tools on a Mac reach the phone on over Wi-Fi. Driving
-  /// never uses it: over the cable the phone dials the comma.
+  /// Connect over Wi-Fi, and the port a comma on Wi-Fi or bench tools on a Mac
+  /// reach the phone on. Driving over the cable never uses it: the phone dials the comma.
   private var developer: some View {
-    Section {
-      LabeledContent("Port") {
-        TextField("5599", text: $portText)
-          .keyboardType(.numberPad)
-          .multilineTextAlignment(.trailing)
-          .monospacedDigit()
-          .onSubmit(applyPort)
-      }
-      if portChanged {
-        Button("Use Port \(portText)", action: applyPort)
-      }
-      // The cable's address is the comma's to hand out and the phone's to
-      // dial; nobody types it.
-      ForEach(app.network.addresses.filter { $0.kind != .cable }) { address in
-        LabeledContent {
-          Text("\(address.address):\(app.server.port.map(String.init) ?? portText)")
-            .monospacedDigit()
-            .textSelection(.enabled)
-        } label: {
-          Label(address.kind.title, systemImage: address.kind.symbol)
-        }
+    @Bindable var settings = app.settings
+    return Section {
+      Toggle("Connect over Wi-Fi", isOn: $settings.overWiFi)
+      if settings.overWiFi {
+        wiFiDetails
       }
     } header: {
       Text("Developer")
     } footer: {
-      Text("Lets bench tools on a Mac reach the phone over Wi-Fi. Driving does not need it.")
+      Text(
+        "Lets a comma with Jetlink set to Wi-Fi, and bench tools on a Mac, reach the phone over Wi-Fi. Use Personal Hotspot with Maximize Compatibility off; the comma dials port 5599. Driving over the cable does not need it."
+      )
+    }
+  }
+
+  @ViewBuilder
+  private var wiFiDetails: some View {
+    LabeledContent("Port") {
+      TextField("5599", text: $portText)
+        .keyboardType(.numberPad)
+        .multilineTextAlignment(.trailing)
+        .monospacedDigit()
+        .onSubmit(applyPort)
+    }
+    if portChanged {
+      Button("Use Port \(portText)", action: applyPort)
+    }
+    // The cable's address is the comma's to hand out and the phone's to
+    // dial; nobody types it.
+    ForEach(app.network.addresses.filter { $0.kind != .cable }) { address in
+      LabeledContent {
+        Text("\(address.address):\(app.server.port.map(String.init) ?? portText)")
+          .monospacedDigit()
+          .textSelection(.enabled)
+      } label: {
+        Label(address.kind.title, systemImage: address.kind.symbol)
+      }
     }
   }
 
@@ -137,10 +156,20 @@ struct SettingsScreen: View {
   @ViewBuilder
   private var storage: some View {
     if let disk = app.models.inventory?.disk {
-      Section("Storage") {
+      Section {
         LabeledContent("Downloaded", value: ByteCount.string(disk.modelsBytes))
         LabeledContent("Prepared", value: ByteCount.string(disk.enginesBytes))
+        // CoreML's compiled copies in the app's caches, which iOS counts as Jetlink's data
+        if let copies = disk.neuralEngineBytes {
+          LabeledContent("Neural Engine Copies", value: ByteCount.string(copies))
+        }
         LabeledContent("Available", value: ByteCount.string(disk.freeBytes))
+      } header: {
+        Text("Storage")
+      } footer: {
+        if let short = app.models.runningShortfall {
+          Text(short.message)
+        }
       }
     }
   }

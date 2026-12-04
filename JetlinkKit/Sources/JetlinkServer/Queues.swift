@@ -3,6 +3,21 @@ import Foundation
 /// Copies with the casts the model's inputs need, into whatever type the engine
 /// declared. The Swift form of `queues.store`, the bulk casts through Convert.
 enum Stage {
+  /// FRAME_SUM's two over `words` 8-byte little-endian words at `bytes`:
+  /// their sum, and the sum of (index + 1) * word, both mod 2^64, so bytes
+  /// in the wrong place show as well as wrong bytes. A trailing part word is
+  /// left out.
+  static func sums(_ bytes: UnsafeRawPointer, words: Int) -> (UInt64, UInt64) {
+    var s1: UInt64 = 0
+    var s2: UInt64 = 0
+    for i in 0..<words {
+      let w = UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: i * 8, as: UInt64.self))
+      s1 &+= w
+      s2 &+= UInt64(i + 1) &* w
+    }
+    return (s1, s2)
+  }
+
   static func store(u8 source: UnsafeRawPointer, count: Int, into dest: UnsafeMutableRawPointer, as type: ElementType) {
     switch type {
     case .float16:
@@ -123,6 +138,127 @@ protocol FrameStaging: AnyObject {
   /// the next frame feeds back. Never after NOT_FINITE or a failed run:
   /// modeld fed back only what reached it, and those raise on the comma first.
   func keep(outputs: UnsafeRawPointer, type: ElementType)
+  /// The frame FRAME_PARTs are bringing. It lives here, with the bytes it
+  /// counts: whatever else writes the frame (a whole one, the idle warm run)
+  /// drops it, and a new engine's staging starts without one.
+  var arriving: Arriving { get set }
+  /// Puts `count` bytes (more than none) of the arriving frame where they
+  /// wait for its request, at `offset`. Unchecked: `stage(part:)` has
+  /// counted them in.
+  func write(part source: UnsafeRawPointer, offset: Int, count: Int)
+  /// A frame whose image FRAME_PARTs already staged: everything else. The
+  /// arriving frame is taken: it serves one request.
+  func stage(packed: UnsafeRawPointer) throws
+  /// Two sums over the staged frame's bytes as uint8 (`Stage.sums`), or nil
+  /// where they cannot be read back as that.
+  func frameSum() -> (UInt64, UInt64)?
+  /// Starts what the model can do with the frame alone, once its parts are
+  /// all staged; nothing for staging whose frame waits for the request.
+  /// True when the engine started on it. A throw is the engine's, which the
+  /// request's own run meets again and answers for.
+  func frameStaged() throws -> Bool
+}
+
+extension FrameStaging {
+  func frameStaged() throws -> Bool { false }
+
+  /// Writes `count` bytes of the arriving frame at `offset`, ahead of its
+  /// INFER_REQ. Throws, and the frame stays short, for bytes outside it or
+  /// that came already (`Arriving.add`).
+  func stage(part source: UnsafeRawPointer, offset: Int, count: Int) throws {
+    try arriving.add(offset: offset, count: count)
+    // nothing to write and nothing changed: what was started on the frame stands
+    if count > 0 {
+      write(part: source, offset: offset, count: count)
+    }
+  }
+}
+
+/// The frame FRAME_PARTs are bringing: whose it is and which of its bytes
+/// have come. A frame is whole when every byte came exactly once, so a part
+/// sent twice or a total that is not the frame's cannot pass a frame with
+/// another's bytes left in it as complete.
+struct Arriving {
+  /// The frame's bytes: the only total a part may give.
+  let size: Int
+  private(set) var frameID: UInt32?
+  /// A part that did not fit: the frame stays short until it starts over.
+  private(set) var broken = false
+  /// The bytes that have come, ascending, apart and merged where they touch.
+  private var covered: [Range<Int>] = []
+
+  /// More ranges apart than a client streaming a frame's planes in order
+  /// ever leaves (four); past it the frame is broken rather than the list long.
+  static let maxRanges = 64
+
+  init(size: Int) {
+    self.size = size
+  }
+
+  /// A FRAME_PART's header. Another frame's, or `restart`, starts the count
+  /// over: what came before does not count.
+  mutating func begin(frame: UInt32, total: Int, restart: Bool) {
+    if restart || frameID != frame {
+      frameID = frame
+      covered.removeAll(keepingCapacity: true)
+      broken = false
+    }
+    if total != size {
+      broken = true
+    }
+  }
+
+  /// Counts `count` bytes at `offset` in. Throws, and the frame is broken,
+  /// when no frame is arriving, the bytes are outside it, or any of them
+  /// came before.
+  mutating func add(offset: Int, count: Int) throws {
+    guard offset >= 0, count >= 0, offset <= size, count <= size - offset else {
+      broken = true
+      throw StagingError.partOutOfRange(offset, count)
+    }
+    let range = offset..<offset + count
+    guard frameID != nil, !broken else {
+      broken = true
+      throw StagingError.partRepeats(offset, count)
+    }
+    guard !range.isEmpty else { return }
+    let at = covered.firstIndex { $0.lowerBound >= range.lowerBound } ?? covered.count
+    let overlaps = (at > 0 && covered[at - 1].upperBound > range.lowerBound) || (at < covered.count && covered[at].lowerBound < range.upperBound)
+    var merged = range
+    var from = at
+    var to = at
+    if at > 0, covered[at - 1].upperBound == range.lowerBound {
+      merged = covered[at - 1].lowerBound..<merged.upperBound
+      from = at - 1
+    }
+    if at < covered.count, covered[at].lowerBound == range.upperBound {
+      merged = merged.lowerBound..<covered[at].upperBound
+      to = at + 1
+    }
+    // one more range apart than the list may hold breaks the frame too
+    guard !overlaps, covered.count - (to - from) + 1 <= Self.maxRanges else {
+      broken = true
+      throw StagingError.partRepeats(offset, count)
+    }
+    covered.replaceSubrange(from..<to, with: [merged])
+  }
+
+  /// How many bytes parts have brought of the last frame that came in them,
+  /// until the next one starts: FRAME_SUM's count, asked for after the
+  /// request as well as before it.
+  var staged: Int { covered.reduce(0) { $0 + $1.count } }
+
+  /// Whether `frame` is the one arriving and all of it has come.
+  func complete(_ frame: UInt32) -> Bool {
+    frameID == frame && !broken && size > 0 && covered.count == 1 && covered[0] == 0..<size
+  }
+
+  /// Nothing is arriving: the frame was taken, or written another way. No
+  /// frame completes until a part begins one, which starts the count over.
+  mutating func clear() {
+    frameID = nil
+    broken = false
+  }
 }
 
 /// A model's INFER_REQ and reply as the session handles them, from the spec
@@ -154,9 +290,14 @@ enum StagingError: Error, CustomStringConvertible {
   case missingInput(String)
   case noStatePairs
   case noHiddenState(Int)
+  case partOutOfRange(Int, Int)
+  case partRepeats(Int, Int)
 
   var description: String {
     switch self {
+    case .partOutOfRange(let offset, let count): return "a frame part of \(count) bytes at \(offset) is outside the frame"
+    case .partRepeats(let offset, let count):
+      return "a frame part of \(count) bytes at \(offset) is not this frame's, or brings bytes that came already"
     case .missingInput(let name): return "the engine has no input \(name) to stage"
     case .noStatePairs: return "the graph takes new_img but returns no next_state_ outputs"
     case .noHiddenState(let count): return "a queued graph needs a hidden_state output of \(count) floats to feed back"
@@ -185,6 +326,7 @@ struct StagingTarget {
 /// feature queue where modeld's prev_feat went.
 final class PolicyQueues: FrameStaging {
   let layout: FrameLayout
+  var arriving: Arriving
   private let frameSkip: Int
   /// One camera's share of the warped frame.
   private let cameraBytes: Int
@@ -206,6 +348,7 @@ final class PolicyQueues: FrameStaging {
 
   init(spec: ModelSpec, engine: any Engine) throws {
     layout = FrameLayout(spec: spec, engine: engine)
+    arriving = Arriving(size: layout.warpedBytes)
     frameSkip = spec.frameSkip
     cameraBytes = spec.warpedBytes / 2
     guard let hidden = spec.hiddenRange, hidden.count == spec.prevFeatCount else {
@@ -229,6 +372,7 @@ final class PolicyQueues: FrameStaging {
   }
 
   deinit {
+    partsBuffer?.deallocate()
     prevFeat.deallocate()
   }
 
@@ -249,7 +393,32 @@ final class PolicyQueues: FrameStaging {
     }
   }
 
+  /// A frame that came in parts: they wait here for the request, since a
+  /// queue takes a frame whole.
+  private var partsBuffer: UnsafeMutableRawPointer?
+
+  private var parts: UnsafeMutableRawPointer {
+    if let partsBuffer { return partsBuffer }
+    let buffer = UnsafeMutableRawPointer.allocate(byteCount: max(layout.warpedBytes, 1), alignment: 64)
+    buffer.initializeMemory(as: UInt8.self, repeating: 0, count: max(layout.warpedBytes, 1))
+    partsBuffer = buffer
+    return buffer
+  }
+
+  func write(part source: UnsafeRawPointer, offset: Int, count: Int) {
+    (parts + offset).copyMemory(from: source, byteCount: count)
+  }
+
+  func stage(packed: UnsafeRawPointer) throws {
+    try stage(warped: parts, packed: packed)
+  }
+
+  func frameSum() -> (UInt64, UInt64)? {
+    Stage.sums(parts, words: layout.warpedBytes / 8)
+  }
+
   func stage(warped: UnsafeRawPointer, packed: UnsafeRawPointer) throws {
+    arriving.clear()
     // push casts into the queue's float16, so the cast costs one row here
     // rather than the whole sampled window later
     imgQueue.push(u8: warped)
@@ -299,6 +468,7 @@ final class PolicyQueues: FrameStaging {
 /// scalars into their inputs as they are; the engine loops the queues itself.
 final class StateLoop: FrameStaging {
   let layout: FrameLayout
+  var arriving: Arriving
   private let engine: any Engine
   /// new_img's type picks the conversion: uint8 would be a plain copy, for
   /// an engine that casts on the device.
@@ -308,6 +478,7 @@ final class StateLoop: FrameStaging {
   init(spec: ModelSpec, engine: any Engine) throws {
     self.engine = engine
     layout = FrameLayout(spec: spec, engine: engine)
+    arriving = Arriving(size: layout.warpedBytes)
     let pairs = spec.statePairs
     guard !pairs.isEmpty else { throw StagingError.noStatePairs }
     for name in [ModelConstants.statefulFrame] + spec.packedLayout.map(\.name) where engine.inputs[name] == nil {
@@ -330,9 +501,53 @@ final class StateLoop: FrameStaging {
   func keep(outputs: UnsafeRawPointer, type: ElementType) {}
 
   func stage(warped: UnsafeRawPointer, packed: UnsafeRawPointer) throws {
+    // new_img is this frame's now, whatever parts had brought
+    arriving.clear()
+    engine.invalidateAhead()
     Stage.store(u8: warped, count: layout.warpedBytes, into: frame.pointer, as: frame.type)
+    stage(scalars: packed)
+  }
+
+  /// The frame is whole in the engine's input: its vision trunk may start
+  /// now, ahead of the request and the inputs it brings.
+  func frameStaged() throws -> Bool {
+    do {
+      return try engine.runAhead()
+    } catch {
+      // the request's run() starts the trunk itself
+      engine.invalidateAhead()
+      throw error
+    }
+  }
+
+  func stage(packed: UnsafeRawPointer) throws {
+    arriving.clear()
+    stage(scalars: packed)
+  }
+
+  private func stage(scalars packed: UnsafeRawPointer) {
     for scalar in scalars {
       Stage.store(f32: packed + scalar.offset, count: scalar.count, into: scalar.target.pointer, as: scalar.target.type)
+    }
+  }
+
+  func write(part source: UnsafeRawPointer, offset: Int, count: Int) {
+    engine.invalidateAhead()
+    Stage.store(u8: source, count: count, into: frame.pointer + offset * frame.type.size, as: frame.type)
+  }
+
+  func frameSum() -> (UInt64, UInt64)? {
+    let words = layout.warpedBytes / 8
+    switch frame.type {
+    case .uint8:
+      return Stage.sums(frame.pointer, words: words)
+    case .float16:
+      // back to the bytes that came: a debug read, so a copy is no matter
+      var bytes = [UInt8](repeating: 0, count: words * 8)
+      bytes.withUnsafeMutableBytes { Convert.f16ToU8(frame.pointer.assumingMemoryBound(to: UInt16.self), $0.baseAddress!, count: words * 8) }
+      return bytes.withUnsafeBytes { Stage.sums($0.baseAddress!, words: words) }
+    default:
+      return nil
     }
   }
 }
