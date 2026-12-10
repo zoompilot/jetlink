@@ -367,7 +367,7 @@ class TestTheFetchRun(OwnerTest):
     def spawn(why, offroad):
       spawned.append(why)
       # what spawn_fetch notes before it starts the run
-      o.fetch_seen, o.fetch_offroad = o.settings.fetch_marks(), offroad
+      o.fetch_seen, o.fetch_offroad = o.settings.marks(), offroad
       o.fetch_route, o.fetch_poke = owner.network.route_mark(), False
       o.fetcher = mock.Mock(**{'poll.return_value': None})
     p = mock.patch.object(o, 'spawn_fetch', side_effect=spawn)
@@ -413,7 +413,7 @@ class TestTheFetchRun(OwnerTest):
     o.step()
     o.spawn_worker.assert_called_once_with('the comma downloaded the model')
 
-  def test_waiting_for_wifi_starts_again_when_the_network_changes(self):
+  def test_waiting_for_a_network_starts_again_when_it_changes(self):
     o, spawned = self.fetching()
     o.step()
     self.exit(o, 3)
@@ -423,15 +423,6 @@ class TestTheFetchRun(OwnerTest):
     self.route('wlan1')
     o.step()
     self.assertEqual(spawned[-1], 'the network changed')
-
-  def test_a_say_over_cellular_starts_one(self):
-    o, spawned = self.fetching()
-    o.step()
-    self.exit(o, 3)
-    o.step()
-    self.write('JetlinkCellular', b'1')
-    o.step()
-    self.assertEqual(spawned[-1], 'JetlinkCellular changed')
 
   def test_an_unfinished_one_is_tried_again_on_its_timer(self):
     o, spawned = self.fetching()

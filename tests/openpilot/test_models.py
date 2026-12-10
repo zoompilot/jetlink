@@ -727,13 +727,13 @@ class TestFetchShippedModel(ModelsTest):
          mock.patch.object(models, 'DOWNLOAD_RETRY_DELAYS', (60.0,)), self.assertRaises(Stopped):
       self.models.fetch_shipped_model(should_stop=lambda: True)
 
-  def test_a_network_it_may_not_use_ends_the_wait(self):
+  def test_no_network_ends_the_wait(self):
     from jetlink.openpilot import models
     from jetlink.openpilot.fetch import NotAllowed
     with mock.patch('jetlink.registry.lfs.lfs_resolve', return_value=None), \
          mock.patch.object(models, 'DOWNLOAD_RETRY_DELAYS', (60.0,)), self.assertRaises(NotAllowed) as caught:
-      self.models.fetch_shipped_model(block=lambda: 'waiting_wifi')
-    self.assertEqual(caught.exception.reason, 'waiting_wifi')
+      self.models.fetch_shipped_model(block=lambda: 'offline')
+    self.assertEqual(caught.exception.reason, 'offline')
 
   def test_a_network_change_tries_again_at_once(self):
     from jetlink.openpilot import models

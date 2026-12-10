@@ -182,7 +182,7 @@ class Owner:
     # fetch_step); None for none. Same directory and environment
     self.fetch_argv = list(fetcher) if fetcher else None
     self.fetcher: subprocess.Popen | None = None
-    self.fetch_seen: dict[str, int] | None = None  # fetch_marks() at the last fetch run's start
+    self.fetch_seen: dict[str, int] | None = None  # marks() at the last fetch run's start
     self.fetch_offroad: bool | None = None         # parked at the last fetch run's start
     self.fetch_route: str | None = None            # the default route then
     self.fetch_state: str | None = None            # 'waiting' for the network, 'unfinished', or None
@@ -582,9 +582,6 @@ class Owner:
     gadget.log.warning("jetlink: the fetch run finished (%s)", code)
     self.fetcher = None
     self.fetch_state = None
-    # a finished download clears the say over cellular itself: not a change to start another for
-    if self.fetch_seen is not None and (key := self.settings.keys.cellular):
-      self.fetch_seen[key] = self.settings.fetch_marks().get(key, 0)
     if code == FETCH_FETCHED:
       self.fetched = True
     elif code == FETCH_WAITING:
@@ -596,10 +593,10 @@ class Owner:
 
   def fetch_wanted(self, offroad: bool) -> str | None:
     """Why a fetch run should start now, or None: what the fetch run decides
-    on (the pick, the built model, the network policy) moved since the last
-    one, the drive started or ended, a provisioning run finished, or the
-    network changed under one that waited for it."""
-    marks = self.settings.fetch_marks()
+    on (the pick, the built model) moved since the last one, the drive
+    started or ended, a provisioning run finished, or the network changed
+    under one that waited for it."""
+    marks = self.settings.marks()
     if self.fetch_seen is None:
       return 'nothing has been checked since boot'
     if changed := _changed(self.fetch_seen, marks):
@@ -616,7 +613,7 @@ class Owner:
 
   def spawn_fetch(self, why: str, offroad: bool) -> None:
     gadget.log.warning("jetlink: starting a fetch run: %s", why)
-    self.fetch_seen = self.settings.fetch_marks()
+    self.fetch_seen = self.settings.marks()
     self.fetch_offroad = offroad
     self.fetch_route = network.route_mark()
     self.fetch_poke = False

@@ -114,12 +114,11 @@ class ProvisioningRun:
     from jetlink.openpilot.fetch import NotAllowed, network_block
     try:
       path = parts.models.fetch_shipped_model(transfer=transfer, should_stop=lambda: self.stop, retrying=retrying,
-                                              block=lambda: network_block(parts.settings))
+                                              block=network_block)
     except NotAllowed as e:
-      # parked on cellular: the fetch run waits for Wi-Fi once this run is over
-      self.log.warning("jetlink: not downloading the large model over this network (%s)", e.reason)
-      parts.progress.report('waiting', got, 'waiting for wi-fi' if e.reason == 'waiting_wifi' else 'offline',
-                            code=e.reason)
+      # parked with no network: the fetch run waits for one once this run is over
+      self.log.warning("jetlink: no network for the large model (%s)", e.reason)
+      parts.progress.report('waiting', got, 'offline', code=e.reason)
       self.fetch_failed = True
       return None
     except Exception:

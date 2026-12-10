@@ -323,14 +323,14 @@ class TestFetching(OpenpilotTest):
 
 
 class TestTheNetwork(OpenpilotTest):
-  def test_parked_on_cellular_it_leaves_the_download_to_the_fetch_run(self):
+  def test_parked_offline_it_leaves_the_download_to_the_fetch_run(self):
     from jetlink.openpilot.fetch import NotAllowed
     d = provision.ProvisioningRun(self.parts)
     progress = self.patch(self.parts, 'progress', mock.Mock())
-    with mock.patch.object(self.parts.models, 'fetch_shipped_model', side_effect=NotAllowed('waiting_wifi')) as fetch:
+    with mock.patch.object(self.parts.models, 'fetch_shipped_model', side_effect=NotAllowed('offline')) as fetch:
       self.assertIsNone(d.fetch_model())
     self.assertIsNotNone(fetch.call_args.kwargs['block'])
-    progress.report.assert_called_once_with('waiting', 0.0, 'waiting for wi-fi', code='waiting_wifi')
+    progress.report.assert_called_once_with('waiting', 0.0, 'offline', code='offline')
 
 
 class TestTheLoan(OpenpilotTest):

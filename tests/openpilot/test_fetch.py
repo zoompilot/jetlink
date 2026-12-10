@@ -162,8 +162,8 @@ class TestParallelDownload(DownloadTest):
   def test_a_network_it_may_not_use_stops_it(self):
     server = self.serve()
     with self.assertRaises(fetch.NotAllowed) as caught:
-      self.download(server, block=lambda: fetch.WAITING_WIFI, connections=1).run()
-    self.assertEqual(caught.exception.reason, fetch.WAITING_WIFI)
+      self.download(server, block=lambda: fetch.OFFLINE, connections=1).run()
+    self.assertEqual(caught.exception.reason, fetch.OFFLINE)
 
   def test_a_stop_is_a_stop(self):
     server = self.serve()
@@ -198,27 +198,17 @@ class TestPolicy(OpenpilotTest):
   def route(self, *routes):
     network.ROUTES.write_text(route_table(*routes))
 
-  def flag(self, key: str, on: bool):
-    (self.op.store_dir / key).write_bytes(b'1' if on else b'0')
-
   def test_wifi_is_used(self):
     self.route(('wlan0', 600))
-    self.assertIsNone(fetch.network_block(self.parts.settings))
+    self.assertIsNone(fetch.network_block())
 
-  def test_cellular_waits_for_wifi_unless_allowed(self):
+  def test_cellular_is_used(self):
     self.route(('rmnet_data0', 1000))
-    self.assertEqual(fetch.network_block(self.parts.settings), fetch.WAITING_WIFI)
-    self.flag(self.op.keys.cellular, True)
-    self.assertIsNone(fetch.network_block(self.parts.settings))
-
-  def test_a_metered_hotspot_waits_as_cellular_does(self):
-    self.route(('wlan0', 600))
-    self.flag(self.op.keys.metered, True)
-    self.assertEqual(fetch.network_block(self.parts.settings), fetch.WAITING_WIFI)
+    self.assertIsNone(fetch.network_block())
 
   def test_no_route_is_offline(self):
     self.route()
-    self.assertEqual(fetch.network_block(self.parts.settings), fetch.OFFLINE)
+    self.assertEqual(fetch.network_block(), fetch.OFFLINE)
 
 
 class TestFetchRun(OpenpilotTest):
@@ -245,8 +235,6 @@ class TestFetchRun(OpenpilotTest):
     download.assert_not_called()
 
   def test_a_download_is_told_of_and_cleared_once_done(self):
-    self.op.put(self.op.keys.cellular, True)
-
     def download(**kw):
       kw['transfer'](fetch.DOWNLOADING, 1024, 4096, 2048.0)
       self.seen = self.record()
@@ -260,21 +248,26 @@ class TestFetchRun(OpenpilotTest):
     self.assertEqual(self.seen['pid'], os.getpid())
     # retried without end, until the run is stopped
     self.assertIsNotNone(fetched.call_args.kwargs['delays'])
-    # done: the record goes, and so does the one-off say over cellular
+    # done: the record goes
     self.assertIsNone(self.record())
-    self.assertIsNone(self.op.get(self.op.keys.cellular))
 
-  def test_cellular_waits_without_starting(self):
+  def test_cellular_downloads(self):
     network.ROUTES.write_text(route_table(('rmnet_data0', 1000)))
+    with mock.patch.object(self.parts.models, 'fetch_shipped_model', return_value=Path('/m.onnx')) as download:
+      self.assertEqual(self.run_.run(), fetch.EXIT_FETCHED)
+    download.assert_called_once()
+
+  def test_no_network_waits_without_starting(self):
+    network.ROUTES.write_text(route_table())
     with mock.patch.object(self.parts.models, 'fetch_shipped_model') as download:
       self.assertEqual(self.run_.run(), fetch.EXIT_WAITING)
     download.assert_not_called()
-    self.assertEqual(self.record()['state'], fetch.WAITING_WIFI)
+    self.assertEqual(self.record()['state'], fetch.OFFLINE)
 
-  def test_wifi_going_mid_download_waits(self):
-    with mock.patch.object(self.parts.models, 'fetch_shipped_model', side_effect=fetch.NotAllowed(fetch.WAITING_WIFI)):
+  def test_the_network_going_mid_download_waits(self):
+    with mock.patch.object(self.parts.models, 'fetch_shipped_model', side_effect=fetch.NotAllowed(fetch.OFFLINE)):
       self.assertEqual(self.run_.run(), fetch.EXIT_WAITING)
-    self.assertEqual(self.record()['state'], fetch.WAITING_WIFI)
+    self.assertEqual(self.record()['state'], fetch.OFFLINE)
 
   def test_a_stop_leaves_it_for_the_next_run(self):
     with mock.patch.object(self.parts.models, 'fetch_shipped_model', side_effect=fetch.Stopped('stopped')):
@@ -314,8 +307,8 @@ class TestTheRecordInTheSnapshot(OpenpilotTest):
 
   def test_a_waiting_one_stands_on_its_own(self):
     from jetlink.openpilot.status import fetch_record
-    self.op.put(self.op.keys.fetch, {'state': fetch.WAITING_WIFI, 'pid': 2 ** 22 + 7})
-    self.assertEqual(fetch_record(self.parts, 'usb')['state'], fetch.WAITING_WIFI)
+    self.op.put(self.op.keys.fetch, {'state': fetch.OFFLINE, 'pid': 2 ** 22 + 7})
+    self.assertEqual(fetch_record(self.parts, 'usb')['state'], fetch.OFFLINE)
     self.assertIsNone(fetch_record(self.parts, 'ios'), 'a phone fetches its own')
 
 

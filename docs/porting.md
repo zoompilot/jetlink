@@ -46,17 +46,13 @@ that ships a prebuilt params library must rebuild it.
     {"JetlinkSpec", {PERSISTENT, JSON}},
     {"JetlinkChargePhone", {PERSISTENT, BOOL, "0"}},
     {"JetlinkFetch", {CLEAR_ON_MANAGER_START, JSON}},
-    {"JetlinkCellular", {PERSISTENT, BOOL, "0"}},
     {"Offroad_JetlinkUnavailable", {CLEAR_ON_MANAGER_START, JSON}},
 ```
 
 `JetlinkFetch` is the comma's own download of the pick, for the panels:
 `{state, pid, name, got, total, speed, retry_s}`, with `state` one of
-downloading, verifying, retrying, waiting_wifi, offline or failed. A
-downloading record whose `pid` is gone is stale; `Status.fetch` leaves those
-out. `JetlinkCellular` lets the download in progress use a cellular or metered
-network (openpilot's `NetworkMetered`); the panel sets it on the user's say
-and the download clears it when it ends.
+downloading, verifying, retrying, offline or failed. A downloading record
+whose `pid` is gone is stale; `Status.fetch` leaves those out.
 
 `JetlinkLink` is the setting: 0 off, 1 USB (a Jetson, PC, Mac or Android
 phone), 2 iOS (an iPhone or iPad), 3 Wi-Fi (an iPhone's hotspot, for testing:

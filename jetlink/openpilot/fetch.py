@@ -19,13 +19,14 @@ uploads it; onroad, a join that has no big model driving does.
 The download (ParallelDownload) asks for the model in pieces over a few
 connections at once, since one connection to a CDN rarely fills a car's or a
 garage's bandwidth, and keeps which pieces are whole beside the file, so a
-dropped network costs the pieces in flight. It prefers Wi-Fi: on a cellular
-or metered network it waits, unless the cellular key says this download may
-use it, which the UI sets on a tap. A network that fails is tried again
-without end, sooner when the comma's route changes.
+dropped network costs the pieces in flight. It uses whatever network the
+comma routes over, which is Wi-Fi when there is one: each piece opens its own
+connection, so a download begun on cellular moves to Wi-Fi a piece at a time
+once it comes up. With no route out it waits; a network that fails is tried
+again without end, sooner when the comma's route changes.
 
 What it is doing goes in the fetch record (Keys.fetch) for the panels:
-{state, pid, oid, name, got, total, speed, eta_s, retry_s}. A downloading
+{state, pid, oid, name, got, total, speed, retry_s}. A downloading
 record whose pid is gone is no record (status.read). The exit status tells the
 owner what is left: see the EXIT_ names.
 """
@@ -50,16 +51,15 @@ from jetlink.registry.index import NetworkError, Pointer, RegistryError, VerifyE
 DOWNLOADING = 'downloading'
 VERIFYING = 'verifying'
 RETRYING = 'retrying'
-WAITING_WIFI = 'waiting_wifi'
 OFFLINE = 'offline'
 FAILED = 'failed'
-WAITING_STATES = (WAITING_WIFI, OFFLINE, FAILED)
+WAITING_STATES = (OFFLINE, FAILED)
 
 # the run's exit status, which the owner reads
 EXIT_NOTHING = 0       # nothing to fetch: no pick, built on the Jetson, or here whole
 EXIT_UNFINISHED = 1    # stopped, or failed some other way: try again after a backoff
 EXIT_FETCHED = 2       # fetched now: a reason for a provisioning run once parked
-EXIT_WAITING = 3       # the network may not be used: try again when it changes
+EXIT_WAITING = 3       # no network: try again when it changes
 
 # A piece is the unit a dropped connection costs; four connections fill what a
 # comma's Wi-Fi or LTE gets from a CDN, where one rarely does
@@ -82,7 +82,7 @@ class Stopped(RegistryError):
 
 
 class NotAllowed(RegistryError):
-  """The network may not be used now: `reason` is WAITING_WIFI or OFFLINE."""
+  """The network cannot be used now: `reason` is OFFLINE."""
 
   def __init__(self, reason: str):
     super().__init__(reason)
@@ -105,19 +105,10 @@ def forever(delays=RETRY_DELAYS):
 
 # -- the network policy ----------------------------------------------------------
 
-def network_block(settings) -> str | None:
-  """Why the comma's network may not carry a model now, or None when it may:
-  OFFLINE with no route out, WAITING_WIFI on a cellular or metered one the
-  user has not allowed. An interface of no known kind is used: a PC on its
-  own network. `settings` reads the metered and cellular keys."""
-  kind = network.route_kind()
-  if kind == network.NONE:
-    return OFFLINE
-  if settings.cellular_allowed():
-    return None
-  if kind == network.CELL or (kind == network.WIFI and settings.metered()):
-    return WAITING_WIFI
-  return None
+def network_block() -> str | None:
+  """OFFLINE while the comma has no route out, else None. Any route is used:
+  the comma's own routing puts Wi-Fi ahead of cellular when both are up."""
+  return OFFLINE if network.route_kind() == network.NONE else None
 
 
 # -- one download ----------------------------------------------------------------
@@ -392,7 +383,7 @@ class FetchRun:
   def block(self) -> str | None:
     if self.stop:
       return 'stopped'
-    return network_block(self.parts.settings)
+    return network_block()
 
   # -- the record ---------------------------------------------------------------
 
@@ -416,12 +407,11 @@ class FetchRun:
       self.log.exception("jetlink: could not write the fetch record")
 
   def clear(self) -> None:
-    for key in (self.parts.op.keys.fetch, self.parts.op.keys.cellular):
-      if key:
-        try:
-          self.parts.op.remove(key)
-        except Exception:
-          self.log.exception("jetlink: could not clear %s", key)
+    if key := self.parts.op.keys.fetch:
+      try:
+        self.parts.op.remove(key)
+      except Exception:
+        self.log.exception("jetlink: could not clear %s", key)
 
   def retrying(self, error, delay: float) -> None:
     got = self._partial_bytes()
@@ -440,7 +430,7 @@ class FetchRun:
     if model is None:
       self.clear()
       return EXIT_NOTHING
-    if (why := network_block(self.parts.settings)) is not None:
+    if (why := network_block()) is not None:
       self.log.warning("jetlink: %s waits for %s", model.get('name'), why)
       self.note(why, self._partial_bytes(), force=True)
       return EXIT_WAITING

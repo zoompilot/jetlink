@@ -12,10 +12,10 @@ Only the Jetson needs the model. Parked with the Jetson on, it downloads the
 model itself and prepares it, about 3 minutes. Otherwise the comma downloads
 it, parked or driving, and hands it over the next time the Jetson is on while
 parked (or during a drive, while no big model is driving yet). The comma
-downloads over Wi-Fi: on cellular or a metered hotspot it waits for Wi-Fi
-unless you tap the models panel to allow cellular for that download. It
-downloads in pieces over several connections, keeps the pieces it finished
-when the network drops, and starts again as soon as the network changes.
+downloads over Wi-Fi when it has it and over cellular when it does not, and
+moves to Wi-Fi once it comes up. It downloads in pieces over several
+connections, keeps the pieces it finished when the network drops, and starts
+again as soon as the network changes.
 Until a newly picked model is ready,
 the model the device already has loaded drives (on a phone or Mac, the one
 picked in the app), else the last one it prepared; with none, the small model
