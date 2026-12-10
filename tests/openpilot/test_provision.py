@@ -303,8 +303,9 @@ class TestFetching(OpenpilotTest):
     progress = self.patch(self.parts, 'progress', mock.Mock())
     with mock.patch.object(self.parts.models, 'fetch_shipped_model', return_value=Path('/x')) as fetch:
       self.assertEqual(d.fetch_model(), Path('/x'))
-    fetch.call_args.kwargs['progress'](0.5)
-    progress.report.assert_called_once_with('download', 0.5, 'downloading', code='downloading', args=None)
+    fetch.call_args.kwargs['transfer']('downloading', 50 << 20, 100 << 20, 3e6)
+    progress.report.assert_called_once_with('download', 0.5, 'downloading 50 of 100 MB', code='downloading',
+                                            args={'got_mb': 50, 'total_mb': 100, 'speed': 3000000})
     self.assertFalse(fetch.call_args.kwargs['should_stop']())
     d.request_stop()
     self.assertTrue(fetch.call_args.kwargs['should_stop']())
@@ -454,7 +455,7 @@ class TestTheRun(OpenpilotTest):
         assert d.run() is False
         d.fetch_model.assert_not_called()
         d.provision.assert_not_called()
-        self.parts.progress.report.assert_called_with('waiting', 0.0, 'the comma downloads it, builds when the jetson is on',
+        self.parts.progress.report.assert_called_with('waiting', 0.0, 'the comma downloads it, builds when the device is on',
                                                       code='waiting_for_host')
 
   def test_the_link_is_let_go_before_saying_so(self):
@@ -474,7 +475,7 @@ class TestTheRun(OpenpilotTest):
     gadget.wait_for_host.return_value = False
     assert d.run() is False
     d.fetch_model.assert_not_called()
-    self.parts.progress.report.assert_called_with('waiting', 0.0, 'downloaded, builds when the jetson is on',
+    self.parts.progress.report.assert_called_with('waiting', 0.0, 'downloaded, builds when the device is on',
                                                   code='downloaded_waiting_host')
 
   def test_a_jetson_awake_on_the_bus_is_asked_for_its_pick(self):

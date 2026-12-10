@@ -72,7 +72,6 @@ READ_TIMEOUT = 20.0
 WORKER_TRIES = 3
 # between attempts of a whole download: then the last, for as long as it takes
 RETRY_DELAYS = (2.0, 5.0, 10.0, 20.0, 30.0, 60.0)
-FREE_SLACK = 64 << 20
 # the coordinator's tick: progress, the stop and the network are looked at this often
 TICK = 0.5
 SPEED_SMOOTH = 0.3
@@ -92,6 +91,11 @@ class NotAllowed(RegistryError):
 
 class NoRanges(NetworkError):
   """The server sends the whole object to a ranged request."""
+
+
+def stop_error(why: str) -> RegistryError:
+  """block()'s reason as the exception that carries it."""
+  return Stopped(why) if why == 'stopped' else NotAllowed(why)
 
 
 def forever(delays=RETRY_DELAYS):
@@ -127,18 +131,17 @@ class ParallelDownload:
   returns a reason to stop (Stopped's, or a NotAllowed reason) or None."""
 
   def __init__(self, url: str, pointer: Pointer, dest: Path, *, report=None, block=None,
-               connections: int = CONNECTIONS, piece: int = PIECE, opener=None, log=None):
+               connections: int = CONNECTIONS, piece: int = PIECE, opener=None):
     self.url = url
     self.pointer = pointer
     self.dest = Path(dest)
     self.data = self.dest.with_name(self.dest.name + '.fetch')
-    self.state_path = self.dest.with_name(self.dest.name + '.fetch.json')
+    self.state_path = self.state_file(self.dest)
     self.report = report or (lambda *_: None)
     self.block = block or (lambda: None)
     self.connections = max(1, connections)
     self.piece = piece
     self.opener = opener or urllib.request.urlopen
-    self.log = log
     self.lock = threading.Lock()
     self.done: set[int] = set()
     self.got = 0                 # bytes in whole pieces and the pieces in flight
@@ -147,6 +150,19 @@ class ParallelDownload:
     self.speed = 0.0
 
   # -- the pieces on disk -----------------------------------------------------
+
+  @staticmethod
+  def state_file(dest: Path) -> Path:
+    return dest.with_name(dest.name + '.fetch.json')
+
+  @classmethod
+  def saved_bytes(cls, dest: Path, size: int) -> int:
+    """About how much of `dest` earlier attempts left whole, by their record:
+    for a record written while nothing downloads."""
+    from jetlink.comma import gadget
+    state = gadget.read_record(cls.state_file(dest)) or {}
+    done = state.get('done') if isinstance(state.get('done'), list) else []
+    return min(size, len(done) * int(state.get('piece') or PIECE))
 
   @property
   def count(self) -> int:
@@ -181,11 +197,11 @@ class ParallelDownload:
         part.unlink(missing_ok=True)
     with open(self.data, 'ab') as f:
       f.truncate(size)
-    self._save()
+    self._save(self.done)
 
-  def _save(self) -> None:
+  def _save(self, done) -> None:
     from jetlink.comma import gadget
-    gadget.write_record(self.state_path, {'oid': self.pointer.oid, 'piece': self.piece, 'done': sorted(self.done)})
+    gadget.write_record(self.state_path, {'oid': self.pointer.oid, 'piece': self.piece, 'done': sorted(done)})
 
   def done_bytes(self) -> int:
     return sum(self.span(i)[1] - self.span(i)[0] + 1 for i in self.done)
@@ -250,6 +266,7 @@ class ParallelDownload:
 
   def run(self) -> Path:
     import shutil
+    from jetlink.registry.lfs import FREE_SLACK
     self.dest.parent.mkdir(parents=True, exist_ok=True)
     self._load()
     remaining = self.pointer.size - self.done_bytes()
@@ -268,13 +285,14 @@ class ParallelDownload:
     finally:
       os.close(fd)
       with self.lock:
-        if self.done:
-          try:
-            self._save()
-          except OSError:
-            pass
+        done = set(self.done)
+      if done:
+        try:
+          self._save(done)
+        except OSError:
+          pass
     if self.abort is not None and self.abort != 'failed':
-      raise Stopped(self.abort) if self.abort == 'stopped' else NotAllowed(self.abort)
+      raise stop_error(self.abort)
     if len(self.done) < self.count:
       error = self.error
       if isinstance(error, NoRanges):
@@ -288,19 +306,17 @@ class ParallelDownload:
     last = (time.monotonic(), self.got)
     saved = len(self.done)
     while any(w.is_alive() for w in workers):
-      for w in workers:
-        w.join(TICK / len(workers))
+      time.sleep(TICK)
       now = time.monotonic()
       with self.lock:
-        got, whole = self.got, len(self.done)
+        got, done = self.got, set(self.done) if len(self.done) != saved else None
       if now > last[0]:
         rate = max(0.0, (got - last[1]) / (now - last[0]))
         self.speed = rate if self.speed == 0.0 else self.speed + SPEED_SMOOTH * (rate - self.speed)
         last = (now, got)
-      if whole != saved:
-        with self.lock:
-          self._save()
-        saved = whole
+      if done is not None:
+        self._save(done)
+        saved = len(done)
       self.report(DOWNLOADING, got, self.pointer.size, self.speed)
       if self.abort is None and (why := self.block()) is not None:
         self.abort = why
@@ -355,8 +371,7 @@ class FetchRun:
     self.log = parts.log
     self.stop = False
     self.model: dict | None = None
-    self.retry_at: float | None = None
-    self._last_write = 0.0
+    self._written: tuple | None = None   # the state and whole percent last written
 
   def request_stop(self, *_) -> None:
     self.stop = True
@@ -382,20 +397,19 @@ class FetchRun:
   # -- the record ---------------------------------------------------------------
 
   def note(self, state: str, got: int = 0, total: int = 0, speed: float = 0.0, *, force: bool = False, **extra) -> None:
-    """The fetch record, at most every TICK unless forced. Never raises."""
+    """The fetch record, when the state or the whole percent moves, or forced.
+    Never raises."""
     key = self.parts.op.keys.fetch
     if not key:
       return
-    now = time.monotonic()
-    if not force and now - self._last_write < TICK:
-      return
-    self._last_write = now
     model = self.model or {}
+    total = int(total or model.get('size') or 0)
+    written = (state, got * 100 // total if total else 0)
+    if not force and written == self._written:
+      return
+    self._written = written
     record = {'state': state, 'pid': os.getpid(), 'oid': model.get('oid'), 'name': model.get('name'),
-              'got': int(got), 'total': int(total or model.get('size') or 0), 'speed': round(speed)}
-    if speed > 0 and total:
-      record['eta_s'] = round((total - got) / speed)
-    record.update(extra)
+              'got': int(got), 'total': total, 'speed': round(speed), **extra}
     try:
       self.parts.op.put(key, record, block=force)
     except Exception:
@@ -409,24 +423,15 @@ class FetchRun:
         except Exception:
           self.log.exception("jetlink: could not clear %s", key)
 
-  def transfer(self, state: str, got: int, total: int, speed: float) -> None:
-    self.note(state, got, total, speed)
-
   def retrying(self, error, delay: float) -> None:
     got = self._partial_bytes()
     self.note(RETRYING, got, 0, 0.0, force=True, retry_s=round(delay), error=str(error)[:120])
 
   def _partial_bytes(self) -> int:
-    """About how much of the pick earlier attempts left, for a record written
-    while nothing downloads: its whole pieces."""
     model = self.model or {}
     if not model.get('oid'):
       return 0
-    from jetlink.comma import gadget
-    path = self.parts.models.model_path(model)
-    state = gadget.read_record(path.with_name(path.name + '.fetch.json')) or {}
-    done = state.get('done') if isinstance(state.get('done'), list) else []
-    return min(int(model.get('size') or 0), len(done) * int(state.get('piece') or PIECE))
+    return ParallelDownload.saved_bytes(self.parts.models.model_path(model), int(model.get('size') or 0))
 
   # -- one run ------------------------------------------------------------------
 
@@ -442,8 +447,7 @@ class FetchRun:
     self.log.warning("jetlink: the comma downloads %s (%d MB)", model.get('name'), int(model['size']) >> 20)
     self.note(DOWNLOADING, self._partial_bytes(), force=True)
     try:
-      self.parts.models.fetch_shipped_model(should_stop=lambda: self.stop, retrying=self.retrying,
-                                            transfer=self.transfer, block=self.block, delays=forever())
+      self.parts.models.fetch_shipped_model(retrying=self.retrying, transfer=self.note, block=self.block, delays=forever())
     except NotAllowed as e:
       self.note(e.reason, self._partial_bytes(), force=True)
       return EXIT_WAITING

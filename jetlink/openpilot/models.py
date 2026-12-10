@@ -465,7 +465,7 @@ class Models:
     bytes; `block()` says why to stop (fetch.FetchRun.block): 'stopped' raises
     fetch.Stopped, a network the policy refuses fetch.NotAllowed."""
     from jetlink.comma import network
-    from jetlink.openpilot.fetch import NotAllowed, Stopped
+    from jetlink.openpilot.fetch import stop_error
     model = self.selected_model()
     if model is None or not model['oid']:
       return None
@@ -491,14 +491,14 @@ class Models:
         end, route = time.monotonic() + delay, network.route_mark()
         while time.monotonic() < end:
           if (why := why_stop()) is not None:
-            raise (Stopped(why) if why == "stopped" else NotAllowed(why)) from e
+            raise stop_error(why) from e
           if network.route_mark() not in (route, None):
             self.op.log.warning("jetlink: the network changed, trying again now")
             break
           time.sleep(min(1.0, max(0.0, end - time.monotonic())))
 
   def _fetch_once(self, pointer, dest: Path, progress, transfer, why_stop) -> Path:
-    from jetlink.openpilot.fetch import ParallelDownload, NoRanges, Stopped, resolve_url
+    from jetlink.openpilot.fetch import ParallelDownload, NoRanges, resolve_url, stop_error
     from jetlink.registry.lfs import lfs_download, lfs_hrefs
 
     def report(state: str, got: int, total: int, speed: float) -> None:
@@ -511,7 +511,7 @@ class Models:
       self.op.log.warning("jetlink: fetching the large model (%d MB) from %s", pointer.size >> 20, endpoint)
       try:
         url = resolve_url(href)
-        return ParallelDownload(url, pointer, dest, report=report, block=why_stop, log=self.op.log).run()
+        return ParallelDownload(url, pointer, dest, report=report, block=why_stop).run()
       except NoRanges:
         # a server that sends the whole object: one stream, resumed from its .part
         self.op.log.warning("jetlink: %s takes no ranges, downloading in one stream", endpoint)
@@ -519,10 +519,11 @@ class Models:
         def stopping() -> bool:
           return why_stop() is not None
         try:
-          return lfs_download(href, pointer, dest, progress=progress, should_stop=stopping)
+          return lfs_download(href, pointer, dest, should_stop=stopping,
+                              progress=lambda frac: report('downloading', int(frac * pointer.size), pointer.size, 0.0))
         except RegistryError:
           if (why := why_stop()) is not None:
-            raise Stopped(why) from None
+            raise stop_error(why) from None
           raise
     raise NetworkError(f"no LFS server has {pointer.oid[:16]}")
 

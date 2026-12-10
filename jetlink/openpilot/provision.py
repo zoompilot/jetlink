@@ -96,15 +96,16 @@ class ProvisioningRun:
       return None
     parts = self.parts
     model = parts.models.selected_model() or {}
-    size = model.get('size') or 0
     got = 0.0
 
-    def progress(frac: float) -> None:
+    def transfer(state: str, got_bytes: int, total: int, speed: float) -> None:
       nonlocal got
-      got = frac
-      got_mb, total_mb = int(frac * size) >> 20, size >> 20
-      parts.progress.report('download', frac, f"downloading {got_mb} of {total_mb} MB" if size else 'downloading',
-                            code='downloading', args={'got_mb': got_mb, 'total_mb': total_mb} if size else None)
+      if state != 'downloading' or not total:
+        return
+      got = got_bytes / total
+      got_mb, total_mb = got_bytes >> 20, total >> 20
+      parts.progress.report('download', got, f"downloading {got_mb} of {total_mb} MB", code='downloading',
+                            args={'got_mb': got_mb, 'total_mb': total_mb, 'speed': round(speed)})
 
     def retrying(error, delay: float) -> None:
       parts.progress.report('download', got, f"download stalled, retrying in {delay:.0f} s",
@@ -112,7 +113,7 @@ class ProvisioningRun:
 
     from jetlink.openpilot.fetch import NotAllowed, network_block
     try:
-      path = parts.models.fetch_shipped_model(progress=progress, should_stop=lambda: self.stop, retrying=retrying,
+      path = parts.models.fetch_shipped_model(transfer=transfer, should_stop=lambda: self.stop, retrying=retrying,
                                               block=lambda: network_block(parts.settings))
     except NotAllowed as e:
       # parked on cellular: the fetch run waits for Wi-Fi once this run is over
@@ -216,10 +217,10 @@ class ProvisioningRun:
     if not self.has_work():
       return
     if self.needs_download():
-      self.parts.progress.report('waiting', 0.0, 'the comma downloads it, builds when the jetson is on',
+      self.parts.progress.report('waiting', 0.0, 'the comma downloads it, builds when the device is on',
                                  code='waiting_for_host')
       return
-    self.parts.progress.report('waiting', 0.0, 'downloaded, builds when the jetson is on',
+    self.parts.progress.report('waiting', 0.0, 'downloaded, builds when the device is on',
                                code='downloaded_waiting_host')
 
   def has_work(self) -> bool:
@@ -308,12 +309,6 @@ class ProvisioningRun:
     finally:
       self.close_link()
     return finished
-
-
-def server_fetches() -> bool:
-  """Did the server the comma last spoke to say it downloads a model itself
-  (its hello's `fetches`, as the owner keeps it)? No for one too old to say."""
-  return (gadget.read_record(gadget.SERVER) or {}).get('fetches') is True
 
 
 def main(argv: list[str] | None = None) -> None:

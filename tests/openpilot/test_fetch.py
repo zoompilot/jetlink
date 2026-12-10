@@ -248,7 +248,6 @@ class TestFetchRun(OpenpilotTest):
     self.op.put(self.op.keys.cellular, True)
 
     def download(**kw):
-      self.run_._last_write = 0.0   # past the record's TICK since the forced one at the start
       kw['transfer'](fetch.DOWNLOADING, 1024, 4096, 2048.0)
       self.seen = self.record()
       return Path('/m.onnx')
@@ -257,7 +256,7 @@ class TestFetchRun(OpenpilotTest):
       self.assertEqual(self.run_.run(), fetch.EXIT_FETCHED)
     self.assertEqual(self.seen['state'], fetch.DOWNLOADING)
     self.assertEqual((self.seen['got'], self.seen['total'], self.seen['name']), (1024, 4096, 'Light Speed 2'))
-    self.assertEqual(self.seen['eta_s'], 2)
+    self.assertEqual(self.seen['speed'], 2048)
     self.assertEqual(self.seen['pid'], os.getpid())
     # retried without end, until the run is stopped
     self.assertIsNotNone(fetched.call_args.kwargs['delays'])
@@ -285,6 +284,15 @@ class TestFetchRun(OpenpilotTest):
     with mock.patch.object(self.parts.models, 'fetch_shipped_model', side_effect=VerifyError('bad bytes')):
       self.assertEqual(self.run_.run(), fetch.EXIT_UNFINISHED)
     self.assertEqual(self.record()['state'], fetch.FAILED)
+
+  def test_the_record_is_written_as_the_percent_moves(self):
+    # a param write is a file and an fsync: not one a tick for minutes of driving
+    self.run_.model = dict(self.MODEL)
+    with mock.patch.object(self.op, 'put', wraps=self.op.put) as put:
+      for got in (0, 10, 20, 41, 50):
+        self.run_.note(fetch.DOWNLOADING, got, 4096, 1.0)
+      self.run_.note(fetch.VERIFYING, 50, 4096, 0.0)
+    self.assertEqual(put.call_count, 3)
 
   def test_a_retry_says_how_long(self):
     self.run_.model = dict(self.MODEL)

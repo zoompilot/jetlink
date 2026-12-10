@@ -51,7 +51,7 @@ that ships a prebuilt params library must rebuild it.
 ```
 
 `JetlinkFetch` is the comma's own download of the pick, for the panels:
-`{state, pid, name, got, total, speed, eta_s, retry_s}`, with `state` one of
+`{state, pid, name, got, total, speed, retry_s}`, with `state` one of
 downloading, verifying, retrying, waiting_wifi, offline or failed. A
 downloading record whose `pid` is gone is stale; `Status.fetch` leaves those
 out. `JetlinkCellular` lets the download in progress use a cellular or metered

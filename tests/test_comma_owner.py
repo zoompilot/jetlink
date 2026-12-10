@@ -368,7 +368,7 @@ class TestTheFetchRun(OwnerTest):
       spawned.append(why)
       # what spawn_fetch notes before it starts the run
       o.fetch_seen, o.fetch_offroad = o.settings.fetch_marks(), offroad
-      o.fetch_route, o.fetch_after_runs = owner.network.route_mark(), o.runs_left_work
+      o.fetch_route, o.fetch_poke = owner.network.route_mark(), False
       o.fetcher = mock.Mock(**{'poll.return_value': None})
     p = mock.patch.object(o, 'spawn_fetch', side_effect=spawn)
     self.addCleanup(p.stop)
@@ -481,9 +481,9 @@ class TestTheFetchRun(OwnerTest):
     o.step()
     fetcher = o.fetcher
     fetcher.wait.return_value = 0
-    o.fetch_step('ios')
+    o.fetch_step('ios', True)
     fetcher.terminate.assert_called_once()
-    o.fetch_step('ios')
+    o.fetch_step('ios', True)
     self.assertEqual(len(spawned), 1)
 
   def test_the_record_says_whether_one_runs(self):

@@ -116,7 +116,7 @@ class Progress:
       args = {'got_mb': int(frac * size) >> 20, 'total_mb': size >> 20}
     if stage == 'download' and args:
       # the server downloading the model itself: not the comma's own 'downloading'
-      msg = f"jetson downloading {args['got_mb']} of {args['total_mb']} MB"
+      msg = f"device downloading {args['got_mb']} of {args['total_mb']} MB"
     self.report(stage, frac, msg, code=stage or None, args=args)
 
 
