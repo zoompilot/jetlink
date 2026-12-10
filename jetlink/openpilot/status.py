@@ -294,6 +294,9 @@ class Status(NamedTuple):
   active: bool = False          # the big model drives modeld's frames now, by the same record
   running_sha256: str | None = None      # the model it drives with, while active
   running_checkpoint: str | None = None
+  fetch: dict | None = None     # the comma's own download of the pick (fetch.FetchRun's record), while it stands
+  downloaded: bool = False      # the pick is on the comma whole and not built yet
+  standin_ref: str | None = None  # the catalog ref the stand-in is listed under, to go back to it
 
   @property
   def runnable(self) -> bool:
@@ -406,6 +409,25 @@ class Status(NamedTuple):
     return 'failed'
 
 
+def fetch_record(parts, mode: str) -> dict | None:
+  """The fetch run's record while it says something true: a waiting one
+  stands on its own, one that downloads only while its run is alive. None with
+  the link to anything but USB, or no key. Never raises."""
+  key = parts.op.keys.fetch
+  if not key or mode != 'usb':
+    return None
+  try:
+    record = parts.op.get(key)
+  except Exception:
+    return None
+  if not isinstance(record, dict) or not isinstance(record.get('state'), str):
+    return None
+  from jetlink.openpilot.fetch import WAITING_STATES
+  if record['state'] in WAITING_STATES or gadget.pid_alive(record.get('pid')):
+    return record
+  return None
+
+
 def read(parts, mode: str) -> Status:
   """Everything at once, over the link setting the caller read: each file once."""
   record, live = owner_record()
@@ -415,8 +437,9 @@ def read(parts, mode: str) -> Status:
   # the last model the server built; the pick's, or the stand-in that drives
   # until the pick is built (link.open_link)
   built = parts.spec.built_sha() if enabled and reason is None else None
-  selected = parts.models.selected_model() if built is not None else None
+  selected = parts.models.selected_model() if enabled else None
   ready = built is not None and selected is not None and built == selected['oid']
+  standin = built if built is not None and not ready else None
   return Status(
     enabled=enabled,
     mode=mode,
@@ -428,11 +451,14 @@ def read(parts, mode: str) -> Status:
     progress=parts.progress.read(),
     model=parts.models.selected_model_name(),
     default_model=parts.models.default_model_name(),
-    standin=parts.models.name_for(built) if built is not None and not ready else None,
+    standin=parts.models.name_for(standin) if standin is not None else None,
     running=live_model.state,
     active=live_model.active,
     running_sha256=live_model.sha256,
     running_checkpoint=live_model.checkpoint,
+    fetch=fetch_record(parts, mode) if enabled else None,
+    downloaded=selected is not None and not ready and parts.models.has_file(selected),
+    standin_ref=parts.models.ref_for(standin) if standin is not None else None,
   )
 
 

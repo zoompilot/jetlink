@@ -9,6 +9,7 @@ comma keeps a copy of, the model manager's pick as the fork's adapter hands it
 over, the file on disk, and the index as the model manager's list.
 """
 import dataclasses
+import itertools
 import json
 import os
 import time
@@ -585,8 +586,7 @@ class TestShippedModelPath(ModelsTest):
 
   def test_a_download_lands_in_it_never_in_the_root(self):
     from jetlink.registry.lfs import Pointer
-    with mock.patch('jetlink.registry.lfs.lfs_resolve', return_value='https://x/y'), \
-         mock.patch('jetlink.registry.lfs.lfs_download', side_effect=lambda href, pointer, dest, **kw: dest) as download:
+    with mock.patch('jetlink.registry.lfs.lfs_resolve', return_value='https://x/y'), parallel() as download:
       dest = self.models.fetch_shipped_model()
     self.assertEqual(dest.parent, self.op.model_root() / 'jetlink')
     self.assertEqual(download.call_args.args[1], Pointer('a' * 64, 4096))
@@ -610,6 +610,37 @@ class TestShippedModelPath(ModelsTest):
   def test_no_model_chosen_is_no_path(self):
     with mock.patch.object(self.models, 'selected_model', return_value=None):
       assert self.models.shipped_model_path() is None
+
+
+def parallel(*outcomes):
+  """fetch.ParallelDownload, each attempt's run() landing the file or raising
+  the next of `outcomes` (None lands it), with resolve_url passing the href
+  through: the download itself is test_fetch's."""
+  results = iter(outcomes)
+
+  def make(url, pointer, dest, **kw):
+    attempt = mock.Mock()
+
+    def run():
+      outcome = next(results, None)
+      if outcome is not None:
+        raise outcome
+      return dest
+    attempt.run.side_effect = run
+    return attempt
+
+  patches = [mock.patch('jetlink.openpilot.fetch.resolve_url', side_effect=lambda href: href),
+             mock.patch('jetlink.openpilot.fetch.ParallelDownload', side_effect=make)]
+
+  class Both:
+    def __enter__(self):
+      patches[0].__enter__()
+      return patches[1].__enter__()
+
+    def __exit__(self, *exc):
+      patches[1].__exit__(*exc)
+      return patches[0].__exit__(*exc)
+  return Both()
 
 
 class TestFetchShippedModel(ModelsTest):
@@ -651,13 +682,19 @@ class TestFetchShippedModel(ModelsTest):
   def test_falls_through_to_the_next_server(self):
     from jetlink.registry.lfs import LFS_ENDPOINTS, Pointer
     self.lfsconfig('[lfs]\n\turl = https://dead.example/info/lfs\n')
-    stop = object()
     with mock.patch('jetlink.registry.lfs.lfs_resolve', side_effect=[None, 'https://x/y']) as resolve, \
-         mock.patch('jetlink.registry.lfs.lfs_download', side_effect=lambda href, pointer, dest, **kw: dest) as download:
-      dest = self.models.fetch_shipped_model(should_stop=stop)
+         parallel() as download:
+      dest = self.models.fetch_shipped_model(should_stop=lambda: False)
     self.assertEqual([c.args[0] for c in resolve.call_args_list], ['https://dead.example/info/lfs', LFS_ENDPOINTS[0]])
     self.assertEqual(download.call_args.args[:3], ('https://x/y', Pointer('a' * 64, 4096), dest))
-    self.assertIs(download.call_args.kwargs['should_stop'], stop)
+
+  def test_a_server_without_ranges_is_read_in_one_stream(self):
+    from jetlink.openpilot.fetch import NoRanges
+    with mock.patch('jetlink.registry.lfs.lfs_resolve', return_value='https://x/y'), \
+         mock.patch('jetlink.openpilot.fetch.resolve_url', side_effect=NoRanges('no')), \
+         mock.patch('jetlink.registry.lfs.lfs_download', side_effect=lambda href, pointer, dest, **kw: dest) as download:
+      dest = self.models.fetch_shipped_model()
+    self.assertEqual(download.call_args.args[2], dest)
 
   def no_waits(self):
     from jetlink.openpilot import models
@@ -676,15 +713,8 @@ class TestFetchShippedModel(ModelsTest):
     # address, which expires, and carries on from the .part (lfs_download)
     from jetlink.registry.index import NetworkError
     waits = []
-    transfers = iter([NetworkError('read timed out'), None])
-
-    def download(href, pointer, dest, **kw):
-      if (e := next(transfers)) is not None:
-        raise e
-      return dest
-
     with mock.patch('jetlink.registry.lfs.lfs_resolve', return_value='https://x/y') as resolve, \
-         mock.patch('jetlink.registry.lfs.lfs_download', side_effect=download), self.no_waits():
+         parallel(NetworkError('read timed out'), None), self.no_waits():
       dest = self.models.fetch_shipped_model(retrying=lambda e, delay: waits.append((str(e), delay)))
     self.assertEqual(dest.name, self.models.model_file_name(self.MODEL))
     self.assertEqual(resolve.call_count, 2)
@@ -692,10 +722,33 @@ class TestFetchShippedModel(ModelsTest):
 
   def test_a_stopped_run_stops_waiting_to_try_again(self):
     from jetlink.openpilot import models
-    from jetlink.registry.index import NetworkError
+    from jetlink.openpilot.fetch import Stopped
     with mock.patch('jetlink.registry.lfs.lfs_resolve', return_value=None), \
-         mock.patch.object(models, 'DOWNLOAD_RETRY_DELAYS', (60.0,)), self.assertRaises(NetworkError):
+         mock.patch.object(models, 'DOWNLOAD_RETRY_DELAYS', (60.0,)), self.assertRaises(Stopped):
       self.models.fetch_shipped_model(should_stop=lambda: True)
+
+  def test_a_network_it_may_not_use_ends_the_wait(self):
+    from jetlink.openpilot import models
+    from jetlink.openpilot.fetch import NotAllowed
+    with mock.patch('jetlink.registry.lfs.lfs_resolve', return_value=None), \
+         mock.patch.object(models, 'DOWNLOAD_RETRY_DELAYS', (60.0,)), self.assertRaises(NotAllowed) as caught:
+      self.models.fetch_shipped_model(block=lambda: 'waiting_wifi')
+    self.assertEqual(caught.exception.reason, 'waiting_wifi')
+
+  def test_a_network_change_tries_again_at_once(self):
+    from jetlink.openpilot import models
+    marks = iter(['wlan0', 'rmnet_data0'])
+    with mock.patch('jetlink.registry.lfs.lfs_resolve', side_effect=[None] * len(self.models.lfs_endpoints()) + ['https://x/y']), \
+         mock.patch('jetlink.comma.network.route_mark', side_effect=lambda: next(marks, 'rmnet_data0')), \
+         mock.patch.object(models, 'DOWNLOAD_RETRY_DELAYS', (60.0,)), parallel():
+      started = time.monotonic()
+      dest = self.models.fetch_shipped_model()
+    self.assertLess(time.monotonic() - started, 5.0)
+    self.assertEqual(dest.name, self.models.model_file_name(self.MODEL))
+
+  def test_an_endless_retry_takes_any_iterable(self):
+    from jetlink.openpilot.fetch import forever
+    self.assertEqual(list(itertools.islice(forever((1.0, 2.0)), 4)), [1.0, 2.0, 2.0, 2.0])
 
   def test_a_model_with_its_file_here_has_it(self):
     self.assertFalse(self.models.has_file(self.MODEL))

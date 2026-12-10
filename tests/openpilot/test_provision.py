@@ -321,6 +321,17 @@ class TestFetching(OpenpilotTest):
                                             code='download_failed')
 
 
+class TestTheNetwork(OpenpilotTest):
+  def test_parked_on_cellular_it_leaves_the_download_to_the_fetch_run(self):
+    from jetlink.openpilot.fetch import NotAllowed
+    d = provision.ProvisioningRun(self.parts)
+    progress = self.patch(self.parts, 'progress', mock.Mock())
+    with mock.patch.object(self.parts.models, 'fetch_shipped_model', side_effect=NotAllowed('waiting_wifi')) as fetch:
+      self.assertIsNone(d.fetch_model())
+    self.assertIsNotNone(fetch.call_args.kwargs['block'])
+    progress.report.assert_called_once_with('waiting', 0.0, 'waiting for wi-fi', code='waiting_wifi')
+
+
 class TestTheLoan(OpenpilotTest):
   """Only the owner that started this run holds ep0; the run borrows from it."""
 
@@ -426,11 +437,11 @@ class TestTheRun(OpenpilotTest):
     assert d.run() is True
     self.assertEqual(order, ['borrow', 'provision'])
 
-  def test_with_no_jetson_the_comma_downloads_only_for_one_that_cannot(self):
+  def test_with_no_jetson_the_fetch_run_downloads_it(self):
     # a car whose Jetson is switched with the ignition has none while parked:
-    # one that downloads for itself gets the model when it is on, and one
-    # with no internet (or too old to say) gets it from the comma, fetched now
-    for heard, fetched in (({'fetches': True}, False), ({'fetches': False}, True), ({}, True), (None, True)):
+    # the comma's fetch run, which the owner starts once this run is over, gets
+    # the model whatever the server said last, and this run holds no download
+    for heard in ({'fetches': True}, {'fetches': False}, {}, None):
       with self.subTest(heard=heard):
         d = self.worker()
         self.patch(d, 'needs_download', mock.Mock(return_value=True))
@@ -441,26 +452,20 @@ class TestTheRun(OpenpilotTest):
         else:
           gadget.write_record(gadget.SERVER, heard)
         assert d.run() is False
-        self.assertIs(d.fetch_model.called, fetched)
+        d.fetch_model.assert_not_called()
         d.provision.assert_not_called()
-        if fetched:
-          self.parts.progress.report.assert_called_with('waiting', 0.0, 'downloaded, builds when the jetson is on',
-                                                        code='downloaded_waiting_host')
-        else:
-          self.parts.progress.report.assert_called_with('waiting', 0.0, 'the jetson downloads it when it is on',
-                                                        code='waiting_for_host')
+        self.parts.progress.report.assert_called_with('waiting', 0.0, 'the comma downloads it, builds when the jetson is on',
+                                                      code='waiting_for_host')
 
-  def test_the_download_waits_until_the_link_is_let_go(self):
-    # minutes on LTE: the loan goes back to the owner first
+  def test_the_link_is_let_go_before_saying_so(self):
     d = self.worker()
     order = []
     self.patch(d, 'needs_download', mock.Mock(return_value=True))
-    self.patch(d, 'fetch_model', mock.Mock(side_effect=lambda: order.append('fetch') or None))
     self.patch(d, 'close_link', mock.Mock(side_effect=lambda: order.append('close')))
+    self.parts.progress.report.side_effect = lambda *a, **k: order.append('report')
     gadget.wait_for_host.return_value = False
     assert d.run() is False
-    self.assertEqual(order[:2], ['close', 'fetch'])
-    self.parts.progress.report.assert_not_called()
+    self.assertEqual(order[:2], ['close', 'report'])
 
   def test_downloaded_with_no_jetson_says_it_builds_when_one_is_on(self):
     d = self.worker()

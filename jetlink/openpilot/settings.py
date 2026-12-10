@@ -74,6 +74,8 @@ class Settings:
     # the owner stats them twice a second
     watched = (keys.big_model, keys.spec)
     self._watched = {k: str(params.path(k)) for k in watched if k}
+    # and for the comma's download, the network policy's keys too
+    self._fetch_watched = {**self._watched, **{k: str(params.path(k)) for k in (keys.cellular, keys.metered) if k}}
 
   def mode(self) -> str:
     """The Jetlink setting, one of MODES. Unset or unreadable is 'off'; manager
@@ -99,10 +101,29 @@ class Settings:
     key = self.keys.charge_phone
     return bool(key) and self.params.get_bool(key) is True
 
+  def cellular_allowed(self) -> bool:
+    """May the comma's download use a cellular or metered network? Only on
+    the user's say, for the download in progress."""
+    key = self.keys.cellular
+    return bool(key) and self.params.get_bool(key) is True
+
+  def metered(self) -> bool:
+    """Does the comma's network cost money, as hardwared last said?"""
+    key = self.keys.metered
+    return bool(key) and self.params.get_bool(key) is True
+
   def marks(self) -> dict[str, int]:
     """When each watched param last changed, by key; 0 for one that is unset."""
+    return self._marks(self._watched)
+
+  def fetch_marks(self) -> dict[str, int]:
+    """marks(), and the download's network policy keys."""
+    return self._marks(self._fetch_watched)
+
+  @staticmethod
+  def _marks(watched: dict[str, str]) -> dict[str, int]:
     out = {}
-    for key, path in self._watched.items():
+    for key, path in watched.items():
       try:
         out[key] = os.stat(path).st_mtime_ns
       except OSError:

@@ -110,8 +110,17 @@ class ProvisioningRun:
       parts.progress.report('download', got, f"download stalled, retrying in {delay:.0f} s",
                             code='download_stalled', args={'retry_s': round(delay)})
 
+    from jetlink.openpilot.fetch import NotAllowed, network_block
     try:
-      path = parts.models.fetch_shipped_model(progress=progress, should_stop=lambda: self.stop, retrying=retrying)
+      path = parts.models.fetch_shipped_model(progress=progress, should_stop=lambda: self.stop, retrying=retrying,
+                                              block=lambda: network_block(parts.settings))
+    except NotAllowed as e:
+      # parked on cellular: the fetch run waits for Wi-Fi once this run is over
+      self.log.warning("jetlink: not downloading the large model over this network (%s)", e.reason)
+      parts.progress.report('waiting', got, 'waiting for wi-fi' if e.reason == 'waiting_wifi' else 'offline',
+                            code=e.reason)
+      self.fetch_failed = True
+      return None
     except Exception:
       if self.stop:
         self.log.warning("jetlink: download stopped, the next run carries on from where it got to")
@@ -201,18 +210,15 @@ class ProvisioningRun:
 
   def without_jetson(self) -> None:
     """No Jetson came to the bind: a car whose Jetson is switched with the
-    ignition has none while parked. Only the Jetson needs the model, and one
-    that can download it gets it itself when it is on; the comma fetches it
-    now only for a Jetson that cannot (no internet when it was last here, or
-    too old to say), so the build can start the moment it is."""
+    ignition has none while parked. The comma's own download (the fetch run,
+    which the owner starts once this run is over) gets the model meanwhile,
+    so the build can start the moment the Jetson is on."""
     if not self.has_work():
       return
     if self.needs_download():
-      if server_fetches():
-        self.parts.progress.report('waiting', 0.0, 'the jetson downloads it when it is on', code='waiting_for_host')
-        return
-      if self.fetch_model() is None:
-        return
+      self.parts.progress.report('waiting', 0.0, 'the comma downloads it, builds when the jetson is on',
+                                 code='waiting_for_host')
+      return
     self.parts.progress.report('waiting', 0.0, 'downloaded, builds when the jetson is on',
                                code='downloaded_waiting_host')
 

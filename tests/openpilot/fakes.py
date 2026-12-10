@@ -34,7 +34,8 @@ from jetlink.openpilot.testing import FakeDevice, FakeTensor, RecordingLog, fake
 # the fork's names, so a log line or an assertion reads as it would on a comma
 KEYS = Keys(link='JetlinkLink', offroad='IsOffroad', progress='AcceleratorProgress', spec='JetlinkSpec',
             big_model='ModelManager_ActiveBundleChestnut',
-            catalog='ModelManager_ModelsCache_Chestnut', charge_phone='JetlinkChargePhone')
+            catalog='ModelManager_ModelsCache_Chestnut', charge_phone='JetlinkChargePhone',
+            fetch='JetlinkFetch', cellular='JetlinkCellular', metered='NetworkMetered')
 CHESTNUT_IDS = frozenset({(0xADD1, 0x0001), (0x3801, 0x0001), (0x174C, 0x2464), (0x174C, 0x2463)})
 # (cam_w, cam_h, model_w, model_h): a comma 3X, and a comma four
 TICI = (1928, 1208, 512, 256)
@@ -182,7 +183,7 @@ PORT_FILES = {'POWER_ROLE': 'current_pr', 'DATA_ROLE': 'current_dr', 'CONTRACT':
 def redirect(root: Path) -> list:
   """Point every file of the comma layer's that jetlink could read or write
   under `root`. The patchers, started; whoever called stops them."""
-  from jetlink.comma import gadget, lending, port
+  from jetlink.comma import gadget, lending, network, port
   from jetlink.transport import base
   dev = root / 'dev'
   dev.mkdir(parents=True, exist_ok=True)
@@ -191,7 +192,8 @@ def redirect(root: Path) -> list:
                mock.patch.object(gadget, 'FFS_MOUNT', root / 'ffs-jetlink'),
                mock.patch.object(gadget, 'UDC_PATH', root / 'udc'),
                mock.patch.object(base, 'UDC_SYSFS', str(root / 'udc')),
-               mock.patch.object(lending, 'SOCKET', dev / 'jetlink-lend.sock')]
+               mock.patch.object(lending, 'SOCKET', dev / 'jetlink-lend.sock'),
+               mock.patch.object(network, 'ROUTES', root / 'route')]
   patchers += [mock.patch.object(port, name, root / f) for name, f in PORT_FILES.items()]
   for p in patchers:
     p.start()

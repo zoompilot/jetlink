@@ -69,6 +69,15 @@ class Keys:
   select: str | None = None
   # API 3's kept pointers, unread since the model index: until the next minor release
   pointers: str | None = None
+  # JSON: the comma's own download of the pick, for the panels (fetch.FetchRun).
+  # Without the key the download goes on unseen
+  fetch: str | None = None
+  # BOOL: the download in progress may use a cellular or metered network. Set
+  # by the UI on the user's say, cleared when the download ends
+  cellular: str | None = None
+  # BOOL: the comma's network costs money (openpilot's NetworkMetered), which a
+  # Wi-Fi hotspot can too: a download waits on it as on cellular
+  metered: str | None = None
 
 
 @dataclass(frozen=True)

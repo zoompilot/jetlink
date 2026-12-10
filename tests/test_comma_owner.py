@@ -341,6 +341,157 @@ class TestTheRunThatFinishes(OwnerTest):
     o.spawn_worker.assert_called_once()   # ...and a later pick still starts one
 
 
+class TestTheFetchRun(OwnerTest):
+  """The comma's own download (jetlink.openpilot.fetch): started when what it
+  decides on could have changed, left running through a drive, and stopped
+  only by a provisioning run parked, which has the model in hand."""
+
+  def setUp(self):
+    super().setUp()
+    from jetlink.comma import network
+    self.routes = self.tmp / 'route'
+    self.route('wlan0')
+    p = mock.patch.object(network, 'ROUTES', self.routes)
+    self.addCleanup(p.stop)
+    p.start()
+
+  def route(self, iface: str) -> None:
+    self.routes.write_text('Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n'
+                           f'{iface}\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\n')
+
+  def fetching(self):
+    o = self.owner()
+    o.fetch_argv = ['fetch']
+    spawned = []
+
+    def spawn(why, offroad):
+      spawned.append(why)
+      # what spawn_fetch notes before it starts the run
+      o.fetch_seen, o.fetch_offroad = o.settings.fetch_marks(), offroad
+      o.fetch_route, o.fetch_after_runs = owner.network.route_mark(), o.runs_left_work
+      o.fetcher = mock.Mock(**{'poll.return_value': None})
+    p = mock.patch.object(o, 'spawn_fetch', side_effect=spawn)
+    self.addCleanup(p.stop)
+    p.start()
+    return o, spawned
+
+  def exit(self, o, code: int) -> None:
+    o.fetcher.poll.return_value = o.fetcher.returncode = code
+
+  def test_the_first_look_of_the_boot_starts_one(self):
+    o, spawned = self.fetching()
+    o.step()
+    self.assertEqual(spawned, ['nothing has been checked since boot'])
+    o.step()
+    self.assertEqual(len(spawned), 1, 'one at a time')
+
+  def test_it_runs_through_a_drive(self):
+    o, spawned = self.fetching()
+    o.step()
+    self.write('IsOffroad', b'0')
+    o.step()
+    o.fetcher.terminate.assert_not_called()
+
+  def test_parked_a_provisioning_run_has_the_model_in_hand(self):
+    o, spawned = self.fetching()
+    o.worker = mock.Mock(**{'poll.return_value': None})
+    o.step()
+    self.assertEqual(spawned, [])
+
+  def test_a_provisioning_run_stops_it(self):
+    o = self.make(['provision'], fetcher=['fetch'])
+    fetcher = o.fetcher = mock.Mock(**{'wait.return_value': 1})
+    with mock.patch.object(owner.subprocess, 'Popen'):
+      o.spawn_worker('a jetson turned up')
+    fetcher.terminate.assert_called_once()
+    self.assertIsNone(o.fetcher)
+
+  def test_a_fetched_model_is_a_reason_for_a_provisioning_run(self):
+    o, _ = self.fetching()
+    o.step()
+    self.exit(o, 2)
+    o.step()
+    o.spawn_worker.assert_called_once_with('the comma downloaded the model')
+
+  def test_waiting_for_wifi_starts_again_when_the_network_changes(self):
+    o, spawned = self.fetching()
+    o.step()
+    self.exit(o, 3)
+    o.step()
+    o.step()
+    self.assertEqual(len(spawned), 1, 'nothing changed')
+    self.route('wlan1')
+    o.step()
+    self.assertEqual(spawned[-1], 'the network changed')
+
+  def test_a_say_over_cellular_starts_one(self):
+    o, spawned = self.fetching()
+    o.step()
+    self.exit(o, 3)
+    o.step()
+    self.write('JetlinkCellular', b'1')
+    o.step()
+    self.assertEqual(spawned[-1], 'JetlinkCellular changed')
+
+  def test_an_unfinished_one_is_tried_again_on_its_timer(self):
+    o, spawned = self.fetching()
+    o.step()
+    self.exit(o, 1)
+    o.step()
+    self.assertEqual(len(spawned), 1)
+    o.next_fetch = 0.0
+    o.step()
+    self.assertEqual(spawned[-1], 'the last download left something to do')
+
+  def test_nothing_to_do_waits_for_a_change(self):
+    o, spawned = self.fetching()
+    o.step()
+    self.exit(o, 0)
+    o.step()
+    self.write('IsOffroad', b'0')
+    o.step()
+    self.assertEqual(len(spawned), 1, 'a drive starting changes nothing for a model that is here or built')
+    self.write('ModelManager_ActiveBundleChestnut', b'{"ref": "c"}')
+    o.step()
+    self.assertEqual(spawned[-1], 'ModelManager_ActiveBundleChestnut changed')
+
+  def test_a_drive_starting_carries_on_one_that_was_stopped(self):
+    o, spawned = self.fetching()
+    o.step()
+    o.fetch_state = 'unfinished'
+    o.next_fetch = time.monotonic() + 60
+    o.fetcher = None
+    self.write('IsOffroad', b'0')
+    o.step()
+    self.assertEqual(spawned[-1], 'the drive started')
+
+  def test_a_provisioning_run_that_left_the_model_undone_hands_it_back(self):
+    o, spawned = self.fetching()
+    o.step()
+    self.exit(o, 0)
+    o.step()
+    o.worker = mock.Mock(**{'poll.return_value': 1, 'returncode': 1})
+    o.step()   # the run is reaped in the link's half of the step...
+    o.step()   # ...and the fetch run started at the next
+    self.assertEqual(spawned[-1], 'a provisioning run left the model undone')
+
+  def test_not_for_a_phone(self):
+    # a phone downloads its own model
+    o, spawned = self.fetching()
+    o.step()
+    fetcher = o.fetcher
+    fetcher.wait.return_value = 0
+    o.fetch_step('ios')
+    fetcher.terminate.assert_called_once()
+    o.fetch_step('ios')
+    self.assertEqual(len(spawned), 1)
+
+  def test_the_record_says_whether_one_runs(self):
+    o, _ = self.fetching()
+    o.step()
+    self.assertTrue(o.status_record()['fetching'])
+
+
 class TestWhatItIsTold(OwnerTest):
   """What the owner never speaks the protocol to learn: the server's hello, as
   every borrower passes it on after every hello, and whether a run left work,
