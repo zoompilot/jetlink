@@ -1,4 +1,14 @@
 <!-- Each release: a "Jetlink vX.Y.Z" heading underlined with =, newest first. A release that changes the fork contract ends with a **Forks** group (docs/publishing.md). -->
+Jetlink v0.11.0
+===============
+**Models**
+* **Fixed the Behavior Conditioning Model.** comma added a new setting to it that Jetlink was not sending, which changed how it drove.
+* Update the comma and the Jetson or app together. Until both are updated, this model does not run and the small model drives.
+* **New settings are handled automatically.** When comma adds settings to future models, Jetlink picks them up on its own.
+
+**Forks**
+* API stays 4. New and optional: `Keys.fetch` (`JetlinkFetch`); `Status` gains `fetch`, `downloaded`, `standin_ref` and the progress code `model_unsupported`.
+
 Jetlink v0.10.4
 ===============
 **Mac**
