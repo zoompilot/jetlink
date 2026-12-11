@@ -38,7 +38,7 @@ import dataclasses
 import hashlib
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 
@@ -80,6 +80,9 @@ class ModelSpec:
   # The extra inputs the server stages, as its spec says (protocol.md). None
   # from a server older than them, which stages none: unstaged_inputs.
   extra_inputs: tuple[str, ...] | None = None
+  # The comma's own, never on the wire: what it sends each extra input when
+  # modeld gives none (link.extra_input_values)
+  input_values: dict[str, float] = field(default_factory=dict, compare=False)
 
   # --- layout ---
   @property
@@ -152,7 +155,8 @@ class ModelSpec:
     fb = self.input_shapes['features_buffer']
     return math.prod(fb[2:])
 
-  @property
+  # cached: the client reads the sizes on every frame
+  @cached_property
   def packed_shapes(self) -> dict[str, tuple[int, ...]]:
     """The floats a frame sends after the image: compile_modeld's
     packed_npy_inputs less prev_feat, which the server keeps."""
@@ -170,7 +174,7 @@ class ModelSpec:
     """The hidden state a queued graph's server feeds back each frame."""
     return (self.input_shapes['features_buffer'][0], self.feat_dim)
 
-  @property
+  @cached_property
   def packed_layout(self) -> dict[str, tuple[slice, tuple[int, ...]]]:
     """Where each of packed_shapes sits in the flat floats: name -> (slice, shape)."""
     out, offset = {}, 0
@@ -179,7 +183,7 @@ class ModelSpec:
       offset += math.prod(shape)
     return out
 
-  @property
+  @cached_property
   def packed_nelem(self) -> int:
     return sum(math.prod(s) for s in self.packed_shapes.values())
 

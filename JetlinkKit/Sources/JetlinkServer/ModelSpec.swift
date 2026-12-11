@@ -120,14 +120,16 @@ public struct ModelSpec: Sendable, Equatable {
   /// The inputs this layout does not consume itself, in name order: staged
   /// from the floats after the three scalars (behavior_cond), and named to
   /// the comma as `extra_inputs`. spec.py's extra_input_names.
-  public var extraInputs: [String] {
-    let consumed = stateful ? ModelConstants.statefulInputs.union(statePairs.map(\.input)) : ModelConstants.queuedInputs
-    return inputShapes.map(\.name).filter { !consumed.contains($0) }.sorted()
-  }
+  public var extraInputs: [String] { extraShapes.map(\.name) }
 
   /// Extra inputs too big to be conditioning.
   public var oversizedInputs: [String] {
-    extraInputs.filter { (input($0) ?? []).reduce(1, *) > ModelConstants.maxExtraElements }
+    extraShapes.filter { $0.count > ModelConstants.maxExtraElements }.map(\.name)
+  }
+
+  private var extraShapes: [NamedShape] {
+    let consumed = stateful ? ModelConstants.statefulInputs.union(statePairs.map(\.input)) : ModelConstants.queuedInputs
+    return inputShapes.filter { !consumed.contains($0.name) }.sorted { $0.name < $1.name }
   }
 
   // MARK: vision
@@ -174,7 +176,7 @@ public struct ModelSpec: Sendable, Equatable {
     let scalars = [
       NamedShape("traffic_convention", input("traffic_convention") ?? []),
       NamedShape("action_t", input("action_t") ?? []),
-    ] + extraInputs.map { NamedShape($0, [(input($0) ?? []).reduce(1, *)]) }
+    ] + extraShapes.map { NamedShape($0.name, [$0.count]) }
     if stateful {
       // the pulse is the graph's own input
       return [NamedShape("desire", [(input("desire") ?? []).reduce(1, *)])] + scalars

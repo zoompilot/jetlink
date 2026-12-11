@@ -565,12 +565,12 @@ enum Staging {
   /// that is not a few floats would be fed as what it is not, so the model is
   /// refused rather than run on zeros or on a frame read as floats.
   static func checkExtraInputs(_ spec: ModelSpec, engine: any Engine) throws {
-    for name in spec.oversizedInputs {
+    if let name = spec.oversizedInputs.first {
       throw StagingError.unsupportedInput(name, "\(spec.input(name) ?? []) is more than \(ModelConstants.maxExtraElements) values, not conditioning")
     }
+    // a missing one is refused where staging looks it up
     for name in spec.extraInputs {
-      guard let io = engine.inputs[name] else { throw StagingError.missingInput(name) }
-      guard io.type == .float || io.type == .float16 else {
+      if let io = engine.inputs[name], io.type != .float && io.type != .float16 {
         throw StagingError.unsupportedInput(name, "it takes \(io.type.name), and extra inputs come as floats")
       }
     }

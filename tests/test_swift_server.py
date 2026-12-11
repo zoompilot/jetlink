@@ -900,11 +900,6 @@ def conditioned(server):
     yield client
 
 
-def conditioned_frames(n: int, seed: int):
-  rng = np.random.default_rng(seed + 100)
-  return [{**f, tiny_model.CONDITION: rng.uniform(-1, 2, (1, 1)).astype(np.float32)} for f in tiny_model.stateful_frames(n, seed=seed)]
-
-
 def test_the_server_names_the_extra_inputs_it_stages(conditioned, stateful):
   assert conditioned.spec.extra_inputs == (tiny_model.CONDITION,)
   assert conditioned.spec.unstaged_inputs == ()
@@ -915,7 +910,7 @@ def test_the_server_names_the_extra_inputs_it_stages(conditioned, stateful):
 
 def test_an_extra_input_reaches_the_graph(conditioned):
   spec = conditioned.spec
-  frames = conditioned_frames(6, seed=7)
+  frames = tiny_model.conditioned_frames(6, seed=7)
   want = tiny_model.stateful_reference(frames)
   for i, (f, w) in enumerate(zip(frames, want, strict=True)):
     out = conditioned.infer(f['new_img'], tiny_model.packed_for(f), frame_id=i + 1, reset=i == 0)

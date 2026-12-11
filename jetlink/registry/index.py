@@ -19,7 +19,7 @@ request has named, and publishes the answers:
   models  what to list, one entry per ONNX, in display order, with its folder
           and the catalog fields a list in sunnypilot's shape needs
 
-A ref or a listed model may also carry `inputs`: for each graph input beyond
+A ref may also carry `inputs`: for each graph input beyond
 the ones jetlink feeds itself (spec.ModelSpec.extra_input_names), the value
 comma's modeld gives it at that commit, read from its code by the index
 (behavior_cond: 1.0). The comma sends it when modeld has none of its own.
@@ -112,7 +112,7 @@ class ModelIndex:
   sizes: dict[str, int]            # every ONNX the index knows, by oid
   default: str | None = None       # the listed ref that runs with nothing picked
   # ref -> {input name: the value comma's modeld gives it}, for refs whose ONNX
-  # takes inputs beyond jetlink's own; a listed model's are under its ref too
+  # takes inputs beyond jetlink's own
   input_values: dict[str, dict[str, float]] = field(default_factory=dict, compare=False)
   # the listed models by their ONNX: one entry per ONNX, so one each
   by_oid: dict[str, IndexModel] = field(init=False, repr=False, compare=False)
@@ -187,9 +187,6 @@ def parse_index(data) -> ModelIndex:
   for p in refs.values():
     sizes.setdefault(p.oid, p.size)
   values = {ref: v for ref, value in _items(data.get('refs')) if ref in refs and isinstance(value, dict) and (v := _values(value.get('inputs')))}
-  for entry in data.get('models') if isinstance(data.get('models'), list) else []:
-    if isinstance(entry, dict) and entry.get('ref') in models and (v := _values(entry.get('inputs'))):
-      values[entry['ref']] = v
   default = data.get('default')
   return ModelIndex(models=tuple(models.values()), refs=refs, sizes=sizes, default=default if default in models else None,
                     input_values=values)

@@ -54,7 +54,7 @@ bench tools). There is one version: update the comma and Jetlink together.
   and the server names them in the spec it returns (`extra_inputs`). The comma
   fills each from modeld's own inputs when it has a value, else from the value
   comma's modeld gives it at the model's commit, which the model index
-  publishes (`inputs`). The model is refused, and the small model drives, when
+  publishes per commit (`refs` `inputs`). The model is refused, and the small model drives, when
   the server names no `extra_inputs` (it predates them), when no value is
   known, or when an extra input is more than 64 values or not a float. An
   older comma's 12 floats to such a model are answered BAD_SHAPE.

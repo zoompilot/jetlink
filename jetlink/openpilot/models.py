@@ -162,10 +162,7 @@ class Models:
     """A pick's oid and size, from the index; one the comma's copy does not
     know fetches it again, at most once per INDEX_MISS_RETRY. Raises a
     RegistryError for a model the index does not know, or no index at all."""
-    if (found := self._identity(ref, sha256)) is None and time.monotonic() >= self._refresh_after:
-      self._refresh_after = time.monotonic() + INDEX_MISS_RETRY
-      self.refresh_index()
-      found = self._identity(ref, sha256)
+    found = self._looked_up(lambda: self._identity(ref, sha256))
     if found is None:
       raise RegistryError(f"the model index does not know {(ref or sha256 or 'the model')[:16]}")
     return found
@@ -175,15 +172,22 @@ class Models:
     1.0), from the index; empty when it has none. A model the comma's copy
     has no values for fetches it again, at most once per INDEX_MISS_RETRY,
     as resolve does. Never raises: an index that cannot be had is no values."""
-    index = self.index()
-    found = index.values_for(ref, sha256) if index is not None else None
-    if found is None and time.monotonic() >= self._refresh_after:
-      self._refresh_after = time.monotonic() + INDEX_MISS_RETRY
-      try:
-        found = self.refresh_index().values_for(ref, sha256)
-      except RegistryError as e:
-        self.op.log.warning("jetlink: no model index for the model's inputs: %s", e)
+    try:
+      found = self._looked_up(lambda: (index := self.index()) and index.values_for(ref, sha256))
+    except RegistryError as e:
+      self.op.log.warning("jetlink: no model index for the model's inputs: %s", e)
+      found = None
     return dict(found or {})
+
+  def _looked_up(self, lookup):
+    """`lookup()` on the comma's copy of the index, and once more on a fresh
+    one when it finds nothing, at most once per INDEX_MISS_RETRY. A fetch
+    that fails raises its RegistryError."""
+    if (found := lookup()) is None and time.monotonic() >= self._refresh_after:
+      self._refresh_after = time.monotonic() + INDEX_MISS_RETRY
+      self.refresh_index()
+      found = lookup()
+    return found
 
   def _identity(self, ref: str | None, sha256: str | None) -> tuple[str, int] | None:
     row = self._row('', ref, sha256)

@@ -93,13 +93,13 @@ def test_spec_from_onnx_stages_every_extra_input_as_a_server_does(tmp_path):
 
 # --- the index's values ---------------------------------------------------------
 
-def index(**kw):
-  model = {'ref': REF, 'oid': OID, 'size': 9, 'name': 'Behavior'}
-  return parse_index({'schema': 1, 'models': [{**model, **kw.get('model', {})}], 'refs': kw.get('refs', {})})
+def index(inputs=None, refs=None):
+  listed = {REF: {'oid': OID, 'size': 9, **({'inputs': inputs} if inputs is not None else {})}}
+  return parse_index({'schema': 1, 'models': [{'ref': REF, 'oid': OID, 'size': 9, 'name': 'Behavior'}], 'refs': {**listed, **(refs or {})}})
 
 
 def test_the_index_gives_a_listed_models_values_by_its_ref_or_its_onnx():
-  i = index(model={'inputs': {'behavior_cond': 1.0}})
+  i = index({'behavior_cond': 1.0})
   assert i.values_for(REF, OID) == {'behavior_cond': 1.0}
   # a pick by hash alone (a stand-in, StarPilot) finds them through the listed model
   assert i.values_for(None, OID) == {'behavior_cond': 1.0}
@@ -108,8 +108,7 @@ def test_the_index_gives_a_listed_models_values_by_its_ref_or_its_onnx():
 
 def test_a_ref_carries_its_own_values():
   # a recompile of the listed ONNX whose commit set another value
-  i = index(model={'inputs': {'behavior_cond': 1.0}},
-            refs={OTHER_REF: {'oid': OID, 'size': 9, 'inputs': {'behavior_cond': 0.5}}})
+  i = index({'behavior_cond': 1.0}, refs={OTHER_REF: {'oid': OID, 'size': 9, 'inputs': {'behavior_cond': 0.5}}})
   assert i.values_for(OTHER_REF, OID) == {'behavior_cond': 0.5}
   # a ref naming another ONNX than the one asked for does not speak for it
   assert i.values_for(OTHER_REF, 'd' * 64) is None
@@ -118,7 +117,7 @@ def test_a_ref_carries_its_own_values():
 @pytest.mark.parametrize('bad', [None, [], {}, {'behavior_cond': 'one'}, {'behavior_cond': True}, {'behavior_cond': float('nan')},
                                  {'': 1.0}, 'behavior_cond'])
 def test_values_it_cannot_use_are_none(bad):
-  assert index(model={'inputs': bad}).values_for(REF, OID) is None
+  assert index(bad).values_for(REF, OID) is None
 
 
 # --- the comma's join -----------------------------------------------------------
@@ -162,8 +161,8 @@ def test_an_input_too_big_to_be_conditioning_is_refused():
 def model_state(values):
   face = SimpleNamespace(constants=None, lat_smooth_seconds=0.0, long_smooth_seconds=0.3, get_action_from_model=None,
                          desire_len=8, parser=lambda: None)
-  client = SimpleNamespace(input_values=values)
-  return JetlinkModelState(client, spec(staged=('behavior_cond',)), warp=None, face=face, log=mock.Mock(), event=mock.Mock())
+  s = dataclasses.replace(spec(staged=('behavior_cond',)), input_values=values)
+  return JetlinkModelState(SimpleNamespace(), s, warp=None, face=face, log=mock.Mock(), event=mock.Mock())
 
 
 def inputs(**kw):
@@ -188,11 +187,6 @@ def test_the_comma_sends_the_value_until_modeld_gives_its_own():
     assert state.packed[-1] == 0.25
 
 
-def test_the_comma_will_not_run_an_extra_input_it_has_no_value_for():
-  with pytest.raises(RuntimeError, match='no value for the model'):
-    model_state({})
-
-
 def test_the_conditioned_graph_is_what_the_reference_computes():
   ort = pytest.importorskip('onnxruntime')
   from pathlib import Path
@@ -200,8 +194,7 @@ def test_the_conditioned_graph_is_what_the_reference_computes():
   from tests import tiny_model
   path = Path(__file__).resolve().parents[1] / 'JetlinkKit/Tests/JetlinkServerTests/Fixtures/tiny_conditioned.onnx'
   sess = ort.InferenceSession(str(path), providers=['CPUExecutionProvider'])
-  rng = np.random.default_rng(3)
-  frames = [{**f, tiny_model.CONDITION: rng.uniform(-1, 2, (1, 1)).astype(np.float32)} for f in tiny_model.stateful_frames(5, seed=3)]
+  frames = tiny_model.conditioned_frames(5, seed=3)
   state = tiny_model.empty_state()
   for f, want in zip(frames, tiny_model.stateful_reference(frames), strict=True):
     out = dict(zip([o.name for o in sess.get_outputs()], sess.run(None, {**f, **state}), strict=True))

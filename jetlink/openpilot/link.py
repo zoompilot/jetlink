@@ -17,6 +17,7 @@ ended up with.
 """
 from __future__ import annotations
 
+import dataclasses
 import functools
 import threading
 import time
@@ -433,7 +434,8 @@ def open_link(parts, link: Link, should_stop=None):
     spec = ensure(parts, client, sha256, nbytes, path, progress=parts.progress.report_with_eta,
                   should_stop=should_stop, ref=selected.get('ref'), fetch=standin is None)
     # read by JetlinkModelState for what modeld does not give
-    client.input_values = extra_input_values(parts, spec, selected.get('ref') if standin is None else None)
+    if values := extra_input_values(parts, spec, selected.get('ref') if standin is None else None):
+      spec = dataclasses.replace(spec, input_values=values)
     client.deadline = INFERENCE_TIMEOUT
     return client, spec
   except ModelUnsupported:

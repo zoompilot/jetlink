@@ -245,6 +245,12 @@ def stateful_frames(n: int, seed: int = 0) -> list[dict[str, np.ndarray]]:
   return frames
 
 
+def conditioned_frames(n: int, seed: int = 0) -> list[dict[str, np.ndarray]]:
+  """stateful_frames with a behavior_cond each, for the conditioned graph."""
+  rng = np.random.default_rng(seed + 100)
+  return [{**f, CONDITION: rng.uniform(-1, 2, (1, 1)).astype(np.float32)} for f in stateful_frames(n, seed=seed)]
+
+
 def _with_shapes(path: Path, shapes: bool) -> Path:
   """With `shapes`, the model again with the shapes onnx infers recorded, as
   the fixture generators want: the Swift preparation has no shape inferrer."""

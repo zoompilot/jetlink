@@ -181,14 +181,12 @@ class JetlinkModelState:
     self.packed = np.zeros(spec.packed_nelem, dtype=np.float32)
     self.npy = {k: self.packed[at].reshape(shape) for k, (at, shape) in spec.packed_layout.items()}
     # Inputs beyond the three (spec.ModelSpec.extra_input_names, behavior_cond):
-    # what comma's modeld gives them at the model's commit (link.extra_input_values),
-    # kept until modeld's own inputs bring a value, as its ModelState keeps one
+    # what comma's modeld gives them at the model's commit (spec.input_values,
+    # link.extra_input_values), kept until modeld's own inputs bring a value,
+    # as its ModelState keeps one
     self.extra_inputs = tuple(spec.extra_inputs or ())
-    values = getattr(client, 'input_values', None) or {}
-    if missing := [n for n in self.extra_inputs if n not in values]:
-      raise RuntimeError(f"no value for the model's input(s) {', '.join(missing)}")
     for name in self.extra_inputs:
-      self.npy[name][:] = values[name]
+      self.npy[name][:] = spec.input_values[name]
 
     self.prev_desire = np.zeros(face.desire_len, dtype=np.float32)
     self.parser = face.parser()
