@@ -173,10 +173,11 @@ public struct ModelSpec: Sendable, Equatable {
   /// The floats a frame sends after the image: compile_modeld's
   /// packed_npy_inputs less prev_feat, which the server keeps.
   public var packedShapes: [NamedShape] {
-    let scalars = [
-      NamedShape("traffic_convention", input("traffic_convention") ?? []),
-      NamedShape("action_t", input("action_t") ?? []),
-    ] + extraShapes.map { NamedShape($0.name, [$0.count]) }
+    let scalars =
+      [
+        NamedShape("traffic_convention", input("traffic_convention") ?? []),
+        NamedShape("action_t", input("action_t") ?? []),
+      ] + extraShapes.map { NamedShape($0.name, [$0.count]) }
     if stateful {
       // the pulse is the graph's own input
       return [NamedShape("desire", [(input("desire") ?? []).reduce(1, *)])] + scalars
