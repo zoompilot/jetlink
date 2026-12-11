@@ -343,6 +343,29 @@ struct ServerLifecycleTests {
     #expect(try client.recv().type == Wire.Msg.pong.rawValue)
   }
 
+  @Test("Listening again while still listening keeps the session being served and accepts the next")
+  func reopenWhileListening() throws {
+    // The app reopens on every return from the background: iOS can leave the
+    // old socket defunct with nothing for poll to see, so isListening says yes
+    let cache = try TemporaryDirectory()
+    let server = try makeServer(cache)
+    try server.start()
+    defer { server.shutdown() }
+    let served = try TestClient(port: server.port!)
+    defer { served.close() }
+    _ = try served.hello()
+    #expect(server.isListening)
+    try server.reopenListener()
+    #expect(server.isListening)
+    try served.send(.ping)
+    #expect(try served.recv().type == Wire.Msg.pong.rawValue)
+    let next = try TestClient(port: server.port!)
+    defer { next.close() }
+    _ = try next.hello()
+    try next.send(.ping)
+    #expect(try next.recv().type == Wire.Msg.pong.rawValue)
+  }
+
   @Test("A dialed connection is served like an accepted one, and dialed again after it ends")
   func dials() throws {
     let cache = try TemporaryDirectory()
