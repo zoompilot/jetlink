@@ -21,6 +21,15 @@ struct StatusScreen: View {
         .navigationSubtitle(state.subtitle)
         .toolbarTitleDisplayMode(landscape ? .inline : .large)
         .toolbar {
+          if state.link.state == .connected {
+            ToolbarItem(placement: .topBarTrailing) {
+              Button {
+                app.drivingMode = true
+              } label: {
+                Label("Driving Mode", systemImage: "moon.fill")
+              }
+            }
+          }
           ToolbarItem(placement: .topBarTrailing) {
             NavigationLink {
               LogsScreen()
@@ -54,7 +63,8 @@ struct StatusScreen: View {
       openModels: { tab = .models },
       retry: retry,
       openSettings: openSettings,
-      refreshCatalog: { app.models.refreshCatalog() })
+      refreshCatalog: { app.models.refreshCatalog() },
+      enterDrivingMode: { app.drivingMode = true })
   }
 
   private func useDefault() {

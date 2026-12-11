@@ -1,6 +1,7 @@
 import Foundation
 import JetlinkKit
 import Observation
+import UIKit
 
 /// The composition root. One of these exists for the life of the app.
 @MainActor
@@ -16,6 +17,26 @@ final class AppModel {
   /// Whether the scene is in front. A suspended app serves nothing, so the
   /// Status tab says so as soon as the scene is not active.
   var sceneActive = true
+  /// Whether the scene has moved into the background. Transient `.inactive` states
+  /// (notification banners, Control Center, modals) keep the idle timer disabled.
+  var sceneInBackground = false
+  /// Pure-black OLED overlay while driving to minimize display power and heat.
+  var drivingMode = false {
+    didSet { syncDimmingState(forceIdleRefresh: drivingMode) }
+  }
+  /// Pure-black OLED overlay while a benchmark is running.
+  var benchmarkDimmed = false {
+    didSet { syncDimmingState(forceIdleRefresh: benchmarkDimmed) }
+  }
+  var isScreenDimmed: Bool { drivingMode || benchmarkDimmed }
+  var shouldKeepScreenAwake: Bool {
+    let benchmarkRunning = server.state.benchmark.map { !$0.isFinished } ?? false
+    return drivingMode
+      || benchmarkDimmed
+      || benchmarkRunning
+      || comparison.running
+      || (settings.keepScreenOn && server.runState == .serving)
+  }
   @ObservationIgnored private var launched = false
 
   init() {
@@ -38,8 +59,28 @@ final class AppModel {
     guard !launched else { return }
     launched = true
     server.start()
+    updateIdleTimer(forceRefresh: true)
     localNetwork.check()
     models.refreshCatalog()
+  }
+
+  private func syncDimmingState(forceIdleRefresh: Bool) {
+    device.pauseMemoryPolling = isScreenDimmed
+    updateIdleTimer(forceRefresh: forceIdleRefresh)
+  }
+
+  /// Keeps the screen awake while Driving Mode, Benchmark dimming, an active
+  /// benchmark/comparison, or serving with Keep Screen On is active in the foreground.
+  func updateIdleTimer(forceRefresh: Bool = false) {
+    let shouldDisable = shouldKeepScreenAwake && !sceneInBackground
+    if shouldDisable {
+      if forceRefresh && UIApplication.shared.isIdleTimerDisabled {
+        UIApplication.shared.isIdleTimerDisabled = false
+      }
+      UIApplication.shared.isIdleTimerDisabled = true
+    } else {
+      UIApplication.shared.isIdleTimerDisabled = false
+    }
   }
 
   /// Everything the Status tab draws, from the stores.
@@ -64,6 +105,7 @@ final class AppModel {
     state.hasPreparedModel = !(models.inventory?.artifacts.filter(\.current).isEmpty ?? true)
     state.catalogUnavailable = models.catalog?.error != nil && (models.catalog?.models.isEmpty ?? true)
     state.localNetworkDenied = localNetwork.state == .denied
+    state.placement = server.placement
     return state
   }
 

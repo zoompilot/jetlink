@@ -51,6 +51,13 @@ struct StatusContent: View {
       if let warning = state.slowWarning {
         banner("Big Model Running Slowly", warning, symbol: "exclamationmark.triangle.fill")
       }
+      if let placement = state.placement, placement.hasSignificantCPUFallback, state.slowWarning == nil {
+        let refusedNote = placement.refusedSummary.map { " Unsupported on ANE: \($0)." } ?? ""
+        banner(
+          "Core ML CPU Fallback",
+          "\(placement.cpu) of \(placement.operations) ops are running on the CPU (\(placement.cpuPercent)%), which adds heat.\(refusedNote)",
+          symbol: "cpu")
+      }
       if let warning = state.storageWarning {
         banner("Low Storage", warning, symbol: "externaldrive.badge.exclamationmark")
       }
@@ -85,6 +92,7 @@ struct StatusContent: View {
         }
         SectionHeader(state.deviceName)
         device
+        if hasDisplayCard { display }
       }
     case .sideways:
       HStack(alignment: .top, spacing: StatusContent.spacing) {
@@ -97,6 +105,7 @@ struct StatusContent: View {
           } else {
             device
           }
+          if hasDisplayCard { display }
         }
       }
     case .columns:
@@ -119,6 +128,7 @@ struct StatusContent: View {
           }
           SectionHeader(state.deviceName)
           device
+          if hasDisplayCard { display }
         }
       }
     }
@@ -199,6 +209,45 @@ struct StatusContent: View {
   private var linkNote: String {
     guard let medium = state.linkMedium else { return state.cableAddress == nil ? "Waiting" : "Connecting" }
     return medium.isSlow ? "Slow, use USB 3" : "Connected"
+  }
+
+  private var hasDisplayCard: Bool {
+    state.placement != nil || state.link.state == .connected
+  }
+
+  private var display: some View {
+    SummaryCard(title: "Display & Accelerator", systemImage: "display", tint: .indigo) {
+      VStack(alignment: .leading, spacing: 12) {
+        if let placement = state.placement {
+          LabeledContent("Core ML Placement") {
+            Text(placement.summaryText)
+              .font(.footnote.monospacedDigit())
+              .foregroundStyle(placement.hasSignificantCPUFallback ? .orange : .secondary)
+          }
+          .font(.subheadline)
+        }
+        if state.placement != nil && state.link.state == .connected {
+          Divider()
+        }
+        if state.link.state == .connected {
+          Button(action: actions.enterDrivingMode) {
+            HStack {
+              Label("Driving Mode", systemImage: "moon.fill")
+                .font(.subheadline.weight(.semibold))
+              Spacer()
+              Text("Dimmed OLED")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+              Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+        }
+      }
+    }
   }
 }
 

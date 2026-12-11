@@ -36,6 +36,8 @@ struct StatusState: Equatable {
   var storageWarning: String?
   /// Frames far over the budget: the Neural Engine is not running the model.
   var slowWarning: String?
+  /// Operation placement counts from the loaded model's Core ML sidecar.
+  var placement: CoreMLPlacementSummary?
 
   /// The comma's frames, while the main card shows them.
   var servedStats: StatsEvent? {
@@ -131,5 +133,44 @@ extension LinkMedium {
   /// phone over Wi-Fi.
   var phoneTitle: String {
     self == .tcp ? "Wi-Fi" : title
+  }
+}
+
+/// Core ML `MLComputePlan` operation counts for the loaded engine.
+struct CoreMLPlacementSummary: Equatable, Sendable {
+  let operations: Int
+  let neuralEngine: Int
+  let gpu: Int
+  let cpu: Int
+  let refused: [String: Int]
+
+  var neuralEnginePercent: Int {
+    guard operations > 0 else { return 0 }
+    return Int((Double(neuralEngine) * 100 / Double(operations)).rounded())
+  }
+
+  var cpuPercent: Int {
+    guard operations > 0 else { return 0 }
+    return Int((Double(cpu) * 100 / Double(operations)).rounded())
+  }
+
+  var hasSignificantCPUFallback: Bool {
+    operations > 0 && cpu > 0 && cpuPercent >= 10
+  }
+
+  var summaryText: String {
+    var parts = ["\(neuralEnginePercent)% ANE (\(neuralEngine)/\(operations) ops)"]
+    if cpu > 0 {
+      parts.append("\(cpu) CPU")
+    }
+    return parts.joined(separator: " · ")
+  }
+
+  var refusedSummary: String? {
+    guard !refused.isEmpty else { return nil }
+    let ops = refused.sorted { ($1.value, $0.key) < ($0.value, $1.key) }
+      .prefix(3)
+      .map { "\($0.value) \($0.key)" }
+    return ops.joined(separator: ", ")
   }
 }
