@@ -703,6 +703,7 @@ class TestCodes(unittest.TestCase):
           given.append(node.args[0])
         reported |= {g.value for g in given if isinstance(g, ast.Constant) and g.value}
     reported.add(link.ModelMissing.code)
+    reported.add(link.ModelUnsupported.code)
     if not SWIFT_SOURCES.is_dir():
       self.assertLessEqual(reported, set(status.PROGRESS_CODES))
       self.skipTest('no JetlinkKit checkout: its stages are not checked')

@@ -45,6 +45,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / 'JetlinkKit'
 FIXTURES = PACKAGE / 'Tests' / 'JetlinkServerTests' / 'Fixtures'
 QUEUED, STATEFUL = FIXTURES / 'tiny_queued.onnx', FIXTURES / 'tiny_stateful.onnx'
+# the stateful graph with behavior_cond: tiny_model.write_stateful(conditioned=True)
+CONDITIONED = FIXTURES / 'tiny_conditioned.onnx'
 HELLO_KEYS = {'protocol', 'backend', 'runtime_version', 'device', 'engine_state', 'loaded', 'frames_served', 'cached_models',
               'telemetry', 'sleep_after', 'pick', 'fetches'}
 
@@ -888,3 +890,45 @@ def test_a_frame_that_lost_a_piece_never_ran_and_the_history_goes_on_without_it(
   kept = [f for i, f in enumerate(frames) if i != 3]
   for got, want in zip(outs, queued_reference(kept), strict=True):
     close_enough(outside(got, spec), outside(want, spec), atol=0.02)
+
+
+# -- a conditioned graph: an input beyond the three scalars --------------------------
+
+@pytest.fixture
+def conditioned(server):
+  with ready(server, CONDITIONED) as client:
+    yield client
+
+
+def conditioned_frames(n: int, seed: int):
+  rng = np.random.default_rng(seed + 100)
+  return [{**f, tiny_model.CONDITION: rng.uniform(-1, 2, (1, 1)).astype(np.float32)} for f in tiny_model.stateful_frames(n, seed=seed)]
+
+
+def test_the_server_names_the_extra_inputs_it_stages(conditioned, stateful):
+  assert conditioned.spec.extra_inputs == (tiny_model.CONDITION,)
+  assert conditioned.spec.unstaged_inputs == ()
+  assert conditioned.spec.packed_nelem == 8 + 2 + 2 + 1
+  # and names none for a graph without them, so a comma tells it from an older server
+  assert stateful.spec.extra_inputs == ()
+
+
+def test_an_extra_input_reaches_the_graph(conditioned):
+  spec = conditioned.spec
+  frames = conditioned_frames(6, seed=7)
+  want = tiny_model.stateful_reference(frames)
+  for i, (f, w) in enumerate(zip(frames, want, strict=True)):
+    out = conditioned.infer(f['new_img'], tiny_model.packed_for(f), frame_id=i + 1, reset=i == 0)
+    close_enough(outside(out, spec), outside(w, spec), atol=1e-4)
+  # the value matters: the same frames on zeros come out otherwise
+  zeroed = tiny_model.stateful_reference([{**f, tiny_model.CONDITION: np.zeros((1, 1), np.float32)} for f in frames])
+  assert not np.allclose(outside(zeroed[-1], spec), outside(want[-1], spec), atol=1e-3)
+
+
+def test_a_comma_that_sends_only_the_three_scalars_is_refused(conditioned):
+  # an older comma's request: the frame and twelve floats, where the graph takes thirteen
+  spec = conditioned.spec
+  seq = conditioned._next_seq()
+  conditioned.t.send(P.Msg.INFER_REQ, seq, (P.pack_infer_req(1, 0), b'\x00' * spec.warped_nbytes, b'\x00' * 12 * 4))
+  _, status, _, _, _ = P.unpack_infer_resp(conditioned._expect(P.Msg.INFER_RESP, seq, 5.0).payload)
+  assert status == P.Status.BAD_SHAPE

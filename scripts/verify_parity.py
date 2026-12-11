@@ -130,6 +130,9 @@ def make_inputs(spec: ModelSpec, n: int, seed: int = 0) -> list[tuple[np.ndarray
         # "none" and modeld zeroes it
         if i % 8 == 0:
           packed[at.start + 1 + (i // 8) % (size - 1)] = 1.0
+      else:
+        # an extra input (behavior_cond): comma's modeld gives the ones seen so far 1.0
+        packed[at] = 1.0
     frames.append((warped, packed))
   return frames
 

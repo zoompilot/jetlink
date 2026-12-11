@@ -51,7 +51,9 @@ enum ProbeFrames {
         if i % 8 == 0, range.count > 1 {
           out[range.lowerBound + 1 + (i / 8) % (range.count - 1)] = 1
         }
-      default: break
+      default:
+        // an extra input (behavior_cond): comma's modeld gives the ones seen so far 1.0
+        for k in range { out[k] = 1 }
       }
     }
     return out

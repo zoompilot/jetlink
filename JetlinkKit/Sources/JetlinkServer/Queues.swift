@@ -292,6 +292,7 @@ enum StagingError: Error, CustomStringConvertible {
   case noHiddenState(Int)
   case partOutOfRange(Int, Int)
   case partRepeats(Int, Int)
+  case unsupportedInput(String, String)
 
   var description: String {
     switch self {
@@ -301,6 +302,7 @@ enum StagingError: Error, CustomStringConvertible {
     case .missingInput(let name): return "the engine has no input \(name) to stage"
     case .noStatePairs: return "the graph takes new_img but returns no next_state_ outputs"
     case .noHiddenState(let count): return "a queued graph needs a hidden_state output of \(count) floats to feed back"
+    case .unsupportedInput(let name, let why): return "the graph's input \(name) cannot be fed: \(why)"
     }
   }
 }
@@ -362,7 +364,7 @@ final class PolicyQueues: FrameStaging {
     let packed = Dictionary(uniqueKeysWithValues: spec.packedLayout.map { ($0.name, $0.range) })
     gathers = try [(imgQueue, "img"), (bigImgQueue, "big_img"), (featQueue, "features_buffer")].map { ($0, try StagingTarget(engine, $1)) }
     desire = try StagingTarget(engine, "desire_pulse")
-    scalars = try ["traffic_convention", "action_t"].map { name in
+    scalars = try (["traffic_convention", "action_t"] + spec.extraInputs).map { name in
       let target = try StagingTarget(engine, name)
       return (packed[name]!.lowerBound * 4, engine.inputs[name]!.count, target)
     }
@@ -555,6 +557,22 @@ final class StateLoop: FrameStaging {
 enum Staging {
   /// Queues for a queued graph, the loop for a stateful one.
   static func forModel(_ spec: ModelSpec, engine: any Engine) throws -> any FrameStaging {
-    spec.stateful ? try StateLoop(spec: spec, engine: engine) : try PolicyQueues(spec: spec, engine: engine)
+    try checkExtraInputs(spec, engine: engine)
+    return spec.stateful ? try StateLoop(spec: spec, engine: engine) : try PolicyQueues(spec: spec, engine: engine)
+  }
+
+  /// An extra input (behavior_cond) is staged from the request's floats: one
+  /// that is not a few floats would be fed as what it is not, so the model is
+  /// refused rather than run on zeros or on a frame read as floats.
+  static func checkExtraInputs(_ spec: ModelSpec, engine: any Engine) throws {
+    for name in spec.oversizedInputs {
+      throw StagingError.unsupportedInput(name, "\(spec.input(name) ?? []) is more than \(ModelConstants.maxExtraElements) values, not conditioning")
+    }
+    for name in spec.extraInputs {
+      guard let io = engine.inputs[name] else { throw StagingError.missingInput(name) }
+      guard io.type == .float || io.type == .float16 else {
+        throw StagingError.unsupportedInput(name, "it takes \(io.type.name), and extra inputs come as floats")
+      }
+    }
   }
 }

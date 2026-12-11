@@ -48,6 +48,16 @@ bench tools). There is one version: update the comma and Jetlink together.
 - **INFER_REQ.** The comma's warped camera images (uint8) and 12 floats
   (`desire`, `traffic_convention`, `action_t`): 393,304 bytes with the header,
   409,600 over USB with the comma's padding.
+- **Extra inputs.** A graph may take inputs beyond those, such as comma's
+  behavior-conditioned models' `behavior_cond` (1, 1). Any input the layout
+  does not consume itself is one. Their floats follow the 12, in name order,
+  and the server names them in the spec it returns (`extra_inputs`). The comma
+  fills each from modeld's own inputs when it has a value, else from the value
+  comma's modeld gives it at the model's commit, which the model index
+  publishes (`inputs`). The model is refused, and the small model drives, when
+  the server names no `extra_inputs` (it predates them), when no value is
+  known, or when an extra input is more than 64 values or not a float. An
+  older comma's 12 floats to such a model are answered BAD_SHAPE.
 - **Frames ahead of their request.** A server whose hello reply says
   `frame_parts` takes a frame's image before its INFER_REQ, in FRAME_PART
   messages: the frame id, how many bytes the frame's parts carry in all, and

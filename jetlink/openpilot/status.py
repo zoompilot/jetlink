@@ -39,8 +39,8 @@ PROGRESS_MIN_INTERVAL = 0.25
 # server's stages are its own:
 # a server can add one, so a fork falls back to `msg` for a code it does not
 # know. A server message with no stage has no code
-PROGRESS_CODES = ('waiting_for_host', 'finding_model', 'model_missing', 'ready_waiting_window', 'reconnecting',
-                  'connecting', 'downloading', 'download_stalled', 'download_failed', 'downloaded_waiting_host',
+PROGRESS_CODES = ('waiting_for_host', 'finding_model', 'model_missing', 'model_unsupported', 'ready_waiting_window',
+                  'reconnecting', 'connecting', 'downloading', 'download_stalled', 'download_failed', 'downloaded_waiting_host',
                   'engine_ready', 'failed', 'download', 'upload', 'patch', 'parse', 'convert', 'compile', 'build',
                   'load', 'warm')
 

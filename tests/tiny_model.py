@@ -120,21 +120,28 @@ STATEFUL_FEATURES = 24 + 6 * 8 + 2 + 2 + 4 * 16
 _BIG = 2 ** 62
 
 
-def stateful_weights(seed: int = 11) -> tuple[np.ndarray, np.ndarray]:
+# A conditioned graph (behavior_cond, comma's behavior-conditioned models)
+# takes one input more, which joins the policy's features after action_t
+CONDITION = 'behavior_cond'
+
+
+def stateful_weights(seed: int = 11, conditioned: bool = False) -> tuple[np.ndarray, np.ndarray]:
   rng = np.random.default_rng(seed)
-  w = (rng.standard_normal((STATEFUL_FEATURES, N_OUT)) * 0.05).astype(np.float32)
+  w = (rng.standard_normal((STATEFUL_FEATURES + conditioned, N_OUT)) * 0.05).astype(np.float32)
   b = (rng.standard_normal(N_OUT) * 0.1).astype(np.float32)
   return w, b
 
 
-def write_stateful(path: Path, shapes: bool = False) -> Path:
+def write_stateful(path: Path, shapes: bool = False, conditioned: bool = False) -> Path:
   from onnx import TensorProto, helper, numpy_helper
 
   def elem(name):
     return TensorProto.UINT8 if name in STATEFUL_IMAGES else TensorProto.FLOAT
 
-  w, b = stateful_weights()
+  w, b = stateful_weights(conditioned=conditioned)
   inputs = [helper.make_tensor_value_info(n, elem(n), s) for n, s in STATEFUL_SHAPES.items()]
+  if conditioned:
+    inputs.insert(4, helper.make_tensor_value_info(CONDITION, TensorProto.FLOAT, (1, 1)))
   const = {
     'i0': np.array(0, np.int64), 'i1': np.array(1, np.int64),
     'ax0': np.array([0], np.int64), 'ax1': np.array([1], np.int64),
@@ -167,8 +174,8 @@ def write_stateful(path: Path, shapes: bool = False) -> Path:
     helper.make_node('Reshape', ['next_state_desire_q', 'desire_flat'], ['desire_in']),
     # the policy, reading last frame's features
     helper.make_node('Reshape', ['state_feat_q', 'feat_flat'], ['feat_in']),
-    helper.make_node('Concat', ['img_mean', 'desire_in', 'traffic_convention', 'action_t', 'feat_in'],
-                     ['features'], axis=1),
+    helper.make_node('Concat', ['img_mean', 'desire_in', 'traffic_convention', 'action_t', *([CONDITION] if conditioned else []),
+                               'feat_in'], ['features'], axis=1),
     helper.make_node('MatMul', ['features', 'W'], ['mm']),
     helper.make_node('Add', ['mm', 'B'], ['outputs']),
     # the hidden state goes onto the feature queue
@@ -190,15 +197,18 @@ def empty_state() -> dict[str, np.ndarray]:
 
 
 def stateful_step(state: dict[str, np.ndarray], new_img: np.ndarray, desire: np.ndarray,
-                  traffic_convention: np.ndarray, action_t: np.ndarray) -> tuple[np.ndarray, dict[str, np.ndarray]]:
-  """One frame of the graph in float32: the output and the next state."""
-  w, b = stateful_weights()
+                  traffic_convention: np.ndarray, action_t: np.ndarray,
+                  behavior_cond: np.ndarray | None = None) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+  """One frame of the graph in float32: the output and the next state. With
+  behavior_cond, the conditioned graph's."""
+  w, b = stateful_weights(conditioned=behavior_cond is not None)
+  condition = [] if behavior_cond is None else [behavior_cond.reshape(1, -1).astype(np.float32)]
   img_q = np.concatenate([state['state_img_q'][:, 1:], new_img[:, None]], axis=1)
   desire_q = np.concatenate([state['state_desire_q'][1:], desire.reshape(1, 1, 8).astype(np.float32)], axis=0)
   imgs = np.concatenate([img_q[c, ::4].reshape(1, 12, 8, 16) for c in (0, 1)], axis=1).astype(np.float32)
   feats = np.concatenate([imgs.mean(axis=(2, 3)) / 255, desire_q.reshape(1, -1),
                           traffic_convention.reshape(1, -1).astype(np.float32),
-                          action_t.reshape(1, -1).astype(np.float32),
+                          action_t.reshape(1, -1).astype(np.float32), *condition,
                           state['state_feat_q'].reshape(1, -1)], axis=1)
   out = feats @ w + b
   feat_q = np.concatenate([state['state_feat_q'][1:], out[:, 32:48].reshape(1, 1, 16)], axis=0)
@@ -217,7 +227,7 @@ def stateful_reference(frames: list[dict[str, np.ndarray]]) -> list[np.ndarray]:
 def packed_for(frame: dict[str, np.ndarray]) -> np.ndarray:
   """The frame's scalars as the comma packs them."""
   return np.concatenate([frame['desire'].ravel(), frame['traffic_convention'].ravel(),
-                         frame['action_t'].ravel()]).astype(np.float32)
+                         frame['action_t'].ravel(), *([frame[CONDITION].ravel()] if CONDITION in frame else [])]).astype(np.float32)
 
 
 def stateful_frames(n: int, seed: int = 0) -> list[dict[str, np.ndarray]]:

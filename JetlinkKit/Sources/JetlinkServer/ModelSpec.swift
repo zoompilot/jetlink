@@ -15,6 +15,12 @@ public enum ModelConstants {
   /// The input only a stateful graph (openpilot #38916) has.
   public static let statefulFrame = "new_img"
   public static let stateOutputPrefix = "next_"
+  /// What each layout consumes itself; every other input is an extra input.
+  public static let statefulInputs = Set(Pinned.statefulInputs)
+  public static let queuedInputs = Set(Pinned.queuedInputs)
+  /// An extra input is conditioning, a few floats a frame; a bigger one needs
+  /// code that knows what it is, and the model is refused.
+  public static let maxExtraElements = Pinned.maxExtraElements
 }
 
 public struct NamedShape: Sendable, Equatable {
@@ -111,6 +117,19 @@ public struct ModelSpec: Sendable, Equatable {
     }
   }
 
+  /// The inputs this layout does not consume itself, in name order: staged
+  /// from the floats after the three scalars (behavior_cond), and named to
+  /// the comma as `extra_inputs`. spec.py's extra_input_names.
+  public var extraInputs: [String] {
+    let consumed = stateful ? ModelConstants.statefulInputs.union(statePairs.map(\.input)) : ModelConstants.queuedInputs
+    return inputShapes.map(\.name).filter { !consumed.contains($0) }.sorted()
+  }
+
+  /// Extra inputs too big to be conditioning.
+  public var oversizedInputs: [String] {
+    extraInputs.filter { (input($0) ?? []).reduce(1, *) > ModelConstants.maxExtraElements }
+  }
+
   // MARK: vision
 
   /// (1, 12, H, W); queued graphs only.
@@ -155,7 +174,7 @@ public struct ModelSpec: Sendable, Equatable {
     let scalars = [
       NamedShape("traffic_convention", input("traffic_convention") ?? []),
       NamedShape("action_t", input("action_t") ?? []),
-    ]
+    ] + extraInputs.map { NamedShape($0, [(input($0) ?? []).reduce(1, *)]) }
     if stateful {
       // the pulse is the graph's own input
       return [NamedShape("desire", [(input("desire") ?? []).reduce(1, *)])] + scalars
@@ -228,6 +247,9 @@ public struct ModelSpec: Sendable, Equatable {
       "input_shapes": Dictionary(uniqueKeysWithValues: inputShapes.map { ($0.name, $0.shape) }),
       "output_shapes": Dictionary(uniqueKeysWithValues: outputShapes.map { ($0.name, $0.shape) }),
       "output_slices": Dictionary(uniqueKeysWithValues: outputSlices.map { ($0.name, [$0.start ?? NSNull(), $0.stop ?? NSNull()] as [Any]) }),
+      // which inputs this server stages from the floats after the three: a
+      // comma refuses a model whose extra inputs a server does not name
+      "extra_inputs": extraInputs,
     ]
   }
 

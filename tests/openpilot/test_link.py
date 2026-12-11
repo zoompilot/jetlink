@@ -335,7 +335,7 @@ class BuildingOnroad(OpenpilotTest):
     super().setUp()
     self.client = mock.Mock()
     self.client.hello.return_value = {'device': 'orin', 'trt_version': '10.3', 'engine_state': 'ready', 'loaded': 'a' * 64}
-    self.spec = mock.Mock(sha256=self.ENTRY['oid'])
+    self.spec = mock.Mock(sha256=self.ENTRY['oid'], extra_input_names=())
     self.link = link.Link(self.op.log)
     self.patch(link, 'connect_patiently', return_value=self.client)
     for target, name, value in ((self.parts.models, 'selected_model', dict(self.ENTRY)),

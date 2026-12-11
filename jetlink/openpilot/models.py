@@ -170,6 +170,21 @@ class Models:
       raise RegistryError(f"the model index does not know {(ref or sha256 or 'the model')[:16]}")
     return found
 
+  def input_values(self, ref: str | None, sha256: str) -> dict[str, float]:
+    """What comma's modeld gives the model's extra inputs (behavior_cond:
+    1.0), from the index; empty when it has none. A model the comma's copy
+    has no values for fetches it again, at most once per INDEX_MISS_RETRY,
+    as resolve does. Never raises: an index that cannot be had is no values."""
+    index = self.index()
+    found = index.values_for(ref, sha256) if index is not None else None
+    if found is None and time.monotonic() >= self._refresh_after:
+      self._refresh_after = time.monotonic() + INDEX_MISS_RETRY
+      try:
+        found = self.refresh_index().values_for(ref, sha256)
+      except RegistryError as e:
+        self.op.log.warning("jetlink: no model index for the model's inputs: %s", e)
+    return dict(found or {})
+
   def _identity(self, ref: str | None, sha256: str | None) -> tuple[str, int] | None:
     row = self._row('', ref, sha256)
     return (row['oid'], int(row['size'])) if row['oid'] and row['size'] else None
