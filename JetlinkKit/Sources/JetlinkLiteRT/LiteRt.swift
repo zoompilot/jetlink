@@ -11,7 +11,7 @@ public enum LiteRtRuntime {
   /// The release jetlink builds against and ships: CLiteRt's headers, the
   /// Mac's ai-edge-litert wheel and Android's AAR. LiteRT's C API reports no
   /// version of its own.
-  public static let version = "2.2.0"
+  public static let version = "2.4.2"
 
   /// Where the tests and the command line find LiteRT's libraries when the
   /// host names none: the ai-edge-litert wheel's package directory, which

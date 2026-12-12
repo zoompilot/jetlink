@@ -205,7 +205,7 @@ struct LiteRtProfileTests {
     let backend = LiteRtBackend(profile: .gpu, preparer: ONNXPreparer(), chip: "Tensor G5")
     #expect(backend.name == "litert" && backend.suffix == ".litertcache")
     #expect(backend.deviceTag() == "gpu-Tensor_G5")
-    #expect(backend.tag() == "litert2.2.0.gpu-Tensor_G5")
+    #expect(backend.tag() == "litert2.4.2.gpu-Tensor_G5")
     #expect(LiteRtBackend(profile: .cpu, preparer: ONNXPreparer()).deviceTag() == sanitize("cpu-\(HostChip.name())"))
     #expect(LiteRtBackend(profile: .gpu, preparer: ONNXPreparer(), chip: "").deviceTag() == "gpu-unknown")
     #expect(LiteRtBackend(profile: .npu, preparer: ONNXPreparer(), chip: "Tensor G5").deviceTag() == "npu-Tensor_G5")
@@ -285,9 +285,9 @@ struct LiteRtProfileTests {
   @Test("A compile for the NPU that never returned is remembered beside the artifact")
   func npuAttempt() throws {
     let temp = try TemporaryDirectory()
-    let artifact = temp.url.appending(path: "abc.litert2.2.0.npu-Tensor_G5-1a2b3c4d.litertcache")
+    let artifact = temp.url.appending(path: "abc.litert2.4.2.npu-Tensor_G5-1a2b3c4d.litertcache")
     let attempt = NPUAttempt(artifact: artifact, stage: .compile)
-    #expect(attempt.url.lastPathComponent == "abc.litert2.2.0.npu-Tensor_G5-1a2b3c4d.npu-compiling")
+    #expect(attempt.url.lastPathComponent == "abc.litert2.4.2.npu-Tensor_G5-1a2b3c4d.npu-compiling")
     #expect(!attempt.diedBefore)
     // a compile that returns leaves no mark, even one that throws
     #expect(try attempt.during { attempt.diedBefore })

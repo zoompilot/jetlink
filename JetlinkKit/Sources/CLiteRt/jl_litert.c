@@ -177,7 +177,7 @@ char *jl_litert_open(const char *directory) {
   JL_LITERT_FUNCTIONS(JL_LOAD)
 #undef JL_LOAD
   if (missing != NULL) {
-    char *error = format("%s has no %s: not the LiteRT 2.2.0 jetlink was built against", path, missing);
+    char *error = format("%s has no %s: not the LiteRT 2.4.2 jetlink was built against", path, missing);
     free(path);
     dlclose(library);
     memset(&lrt, 0, sizeof(lrt));
