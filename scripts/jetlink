@@ -105,7 +105,10 @@ version_line() {
 server_line() {
   local version trt="${JETLINK_TENSORRT##*/}"
   version="$("$SERVER" --version 2>/dev/null | head -n 1 || true)"
-  [ -n "$trt" ] || trt="$(dpkg-query -W -f '${Version}\n' libnvinfer10 2>/dev/null | head -n 1 || true)"
+  # JetPack 7.2.2 keeps libnvinfer10 beside 11: ask for the one this server opens
+  local lib=libnvinfer10
+  if [ -z "$trt" ] && grep -aq 'libnvinfer\.so\.11' "$SERVER" 2>/dev/null; then lib=libnvinfer11; fi
+  [ -n "$trt" ] || trt="$(dpkg-query -W -f '${Version}\n' "$lib" 2>/dev/null | head -n 1 || true)"
   echo "${version:-missing from $SERVER}${trt:+ ${D}(TensorRT ${trt%%-*})${N}}"
 }
 
