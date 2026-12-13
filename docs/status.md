@@ -10,7 +10,7 @@ over, especially during the first few seconds. See [daily use](using-jetlink.md)
 ## Platform support
 
 Jetson with JetPack 7.2.1, Mac, iPhone, and Ubuntu PCs have been tested.
-JetPack 6.2, WSL2, and other supported Linux distributions have not been tested
+JetPack 7.2.2 (TensorRT 11), JetPack 6.2, WSL2, and other supported Linux distributions have not been tested
 on hardware with this release. Android performance is not established.
 
 Use the requirements in your [setup guide](README.md#set-up).

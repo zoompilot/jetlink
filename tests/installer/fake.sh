@@ -38,6 +38,7 @@ fake_image_id() {
 }
 # what JetPack's repository offers
 TRT10="${FAKE_TRT10:-10.16.2.10-1+cuda13.2}"
+TRT11="${FAKE_TRT11:-11.4.1.31-1+cuda13.4}"
 
 case "$name" in
   uname)
@@ -86,6 +87,7 @@ case "$name" in
         nvidia-container-toolkit) ln -sf "$0" "$FAKE_BIN/nvidia-ctk" ;;
         efibootmgr) ln -sf "$0" "$FAKE_BIN/efibootmgr" ;;
         libnvinfer10|libnvonnxparsers10|libnvinfer-plugin10) echo "$TRT10" >"$state/pkg-$arg" ;;
+        libnvinfer11|libnvonnxparsers11|libnvinfer-plugin11) echo "$TRT11" >"$state/pkg-$arg" ;;
         libnvinfer*=*|libnvonnxparsers*=*) echo "${arg#*=}" >"$state/pkg-${arg%%=*}" ;;
         libcurl4) libcurl_in ;;
       esac
@@ -93,7 +95,7 @@ case "$name" in
 
   apt-cache)
     case "${1:-}" in
-      policy) printf '%s:\n  Installed: %s\n  Candidate: %s\n' "$2" "$(pkg "$2" || echo '(none)')" "$TRT10" ;;
+      policy) printf '%s:\n  Installed: %s\n  Candidate: %s\n' "$2" "$(pkg "$2" || echo '(none)')" "$([[ $2 == *11 ]] && echo "$TRT11" || echo "$TRT10")" ;;
     esac ;;
 
   dpkg)
@@ -225,7 +227,12 @@ case "$name" in
           echo "ort: not usable: libonnxruntime.so: cannot open shared object file: No such file or directory"
           exit 1
         fi
-        echo "trt: usable: TensorRT 10.16.2.10 on Orin-sm87"
+        # the TensorRT the packages hold: 11 where the host has it
+        if v="$(pkg libnvinfer11)"; then
+          echo "trt: usable: TensorRT ${v%%-*} on Orin-sm87"
+        else
+          echo "trt: usable: TensorRT 10.16.2.10 on Orin-sm87"
+        fi
         echo "ort: not usable: libonnxruntime.so: cannot open shared object file: No such file or directory" ;;
       web-password)
         # --file FILE [--generate]: the password from stdin's first line, or

@@ -81,7 +81,7 @@ For development on Linux. Build the server tarball (in a Docker or podman
 container, or natively on a Jetson or PC), then install it:
 
 ```bash
-scripts/build-linux.sh linux-x86_64       # linux-aarch64 for a Jetson
+scripts/build-linux.sh linux-x86_64       # linux-aarch64 for a Jetson (linux-aarch64-trt11 on JetPack 7.2.2)
 sudo ./install.sh --binary dist/jetlink-server-<version>-linux-x86_64.tar.gz
 ```
 

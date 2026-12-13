@@ -4,7 +4,7 @@
 # ubuntu-22.04 and ubuntu-22.04-arm runners), local Docker or podman, and a
 # device.
 #
-#   scripts/build-linux.sh [--container] <linux-aarch64|linux-x86_64> [step...]
+#   scripts/build-linux.sh [--container] <linux-aarch64|linux-aarch64-trt11|linux-x86_64> [step...]
 #
 # Steps, run in the order given (default: server):
 #   headers    fetch and unpack the flavor's pinned TensorRT + CUDA headers
@@ -15,7 +15,10 @@
 #   server     dist/jetlink-server-<version>-<flavor>.tar.gz and .sha256
 #
 # linux-aarch64 is TensorRT 10 for the Jetson, compiled against 10.3 (JetPack
-# 6.2's, the oldest it runs on); linux-x86_64 is TensorRT 11.3 for PCs.
+# 6.2's, the oldest it runs on); linux-aarch64-trt11 is TensorRT 11 for a
+# Jetson on JetPack 7.2.2 or later, compiled against 11.4.1; linux-x86_64 is
+# TensorRT 11.3 for PCs. A build is for one TensorRT major: the shim's code and
+# the library it opens are fixed when it is compiled.
 #
 # The version is jetlink/__init__.py's __version__ when HEAD is tagged
 # v<__version__>, else <__version__>-dev.<short sha>; $JETLINK_VERSION wins.
@@ -44,7 +47,7 @@ die() {
 }
 
 usage() {
-  sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -69,13 +72,26 @@ pins() {
   case $FLAVOR in
   aarch64)
     ORT="$ORT_RELEASES/onnxruntime-linux-aarch64-$ORT_VERSION.tgz 648e7019bf746e86105c2cf934673c4bb5e2f6d4dc2ecc8367159bd447fed232"
-    BUNDLE=trt10.3.0.30-cuda12.6-aarch64
-    DEBS=(
-      "$JETSON/t/tensorrt/libnvinfer-headers-dev_10.3.0.30-1+cuda12.5_arm64.deb 40a4fa566218f71176144a0eafa5aef8cf0af7ee9211b20487f1970d5344bbb8"
-      "$JETSON/t/tensorrt/libnvonnxparsers-dev_10.3.0.30-1+cuda12.5_arm64.deb 8a6675f3d444dead0e0430fb4e7e6b546af9d9a72414ee8964b18edf1fb28756"
-      "$JETSON/c/cuda-cudart/cuda-cudart-dev-12-6_12.6.68-1_arm64.deb 2ddcaeec93f2c508533f52bea7ad3f339d223d8724537e4695cf14a034b65193"
-      "$JETSON/c/cuda-nvcc/cuda-crt-12-6_12.6.68-1_arm64.deb b95d26f0e63f113e6e2f5b8578841644de549293679d65c70e112164d2080311"
-    )
+    if [[ $VARIANT == -trt11 ]]; then
+      # JetPack 7.2.2's TensorRT. The Jetson repository has no CUDA 13.4 runtime
+      # headers (JetPack 7.2.2 ships CUDA 13.2.2), and the shim only needs
+      # cuda.h and cuda_runtime_api.h, so 13.2's go with it.
+      BUNDLE=trt11.4.1.31-cuda13.2-aarch64
+      DEBS=(
+        "$JETSON/t/tensorrt/libnvinfer-headers-dev_11.4.1.31-1+cuda13.4_arm64.deb 5c203314e4bb4cc1ef19025dede71de251437ca77f8852fa77d2663fd45f7f3b"
+        "$JETSON/t/tensorrt/libnvonnxparsers-dev_11.4.1.31-1+cuda13.4_arm64.deb f91f9b87dd3f45b7b3d12a86373835a08e69cebe01f416a6aacc53ecbf84ea37"
+        "$JETSON/c/cuda-cudart/cuda-cudart-dev-13-2_13.2.86-1_arm64.deb a9d556536583e12d1662afc930883dd3b3f2a56389081a7d101a44dac1576e45"
+        "$JETSON/c/cuda-crt/cuda-crt-13-2_13.2.86-1_arm64.deb ef5928592f8bc74eddf141f9a9dfb75c7de865985c525e12ad81a32c3832c18f"
+      )
+    else
+      BUNDLE=trt10.3.0.30-cuda12.6-aarch64
+      DEBS=(
+        "$JETSON/t/tensorrt/libnvinfer-headers-dev_10.3.0.30-1+cuda12.5_arm64.deb 40a4fa566218f71176144a0eafa5aef8cf0af7ee9211b20487f1970d5344bbb8"
+        "$JETSON/t/tensorrt/libnvonnxparsers-dev_10.3.0.30-1+cuda12.5_arm64.deb 8a6675f3d444dead0e0430fb4e7e6b546af9d9a72414ee8964b18edf1fb28756"
+        "$JETSON/c/cuda-cudart/cuda-cudart-dev-12-6_12.6.68-1_arm64.deb 2ddcaeec93f2c508533f52bea7ad3f339d223d8724537e4695cf14a034b65193"
+        "$JETSON/c/cuda-nvcc/cuda-crt-12-6_12.6.68-1_arm64.deb b95d26f0e63f113e6e2f5b8578841644de549293679d65c70e112164d2080311"
+      )
+    fi
     ;;
   x86_64)
     ORT="$ORT_RELEASES/onnxruntime-linux-x64-$ORT_VERSION.tgz 8378a201a9081f5f203242589f8897aa4bcfc0f5f1da05253b682f80ac4cb884"
@@ -167,7 +183,7 @@ step_headers() {
   cp -R "$dir.tmp"/usr/local/cuda-*/targets/*/include/. "$dir/include/"
   rm -rf "$dir.tmp"
   [[ -f $dir/include/NvInfer.h && -f $dir/include/NvOnnxParser.h && -f $dir/include/cuda.h &&
-    -f $dir/include/cuda_runtime_api.h ]] || die "the $FLAVOR bundle is missing a header"
+    -f $dir/include/cuda_runtime_api.h ]] || die "the $FLAVOR$VARIANT bundle is missing a header"
   echo "$stamp" >"$dir/.complete"
   echo "headers: $dir/include"
 }
@@ -175,7 +191,7 @@ step_headers() {
 # --- the shim -----------------------------------------------------------------------
 
 step_shim() {
-  local out=$ROOT/build/linux-$FLAVOR inc=$CACHE/$BUNDLE/include cxx=${CXX:-g++}
+  local out=$ROOT/build/linux-$FLAVOR$VARIANT inc=$CACHE/$BUNDLE/include cxx=${CXX:-g++}
   [[ -f $CACHE/$BUNDLE/.complete ]] || step_headers
   mkdir -p "$out"
   echo "shim: $cxx $($cxx -dumpversion) against $BUNDLE"
@@ -211,11 +227,11 @@ version() {
 
 step_server() {
   [[ -f $CACHE/$BUNDLE/.complete ]] || step_headers
-  local version name stage bin scratch=$ROOT/build/swift-linux-$FLAVOR ort
+  local version name stage bin scratch=$ROOT/build/swift-linux-$FLAVOR$VARIANT ort
   ort=$(ort_dir)
   ort_headers
   version=$(version)
-  name=jetlink-server-$version-linux-$FLAVOR
+  name=jetlink-server-$version-linux-$FLAVOR$VARIANT
   # its own scratch path, so a Mac's JetlinkKit/.build is never touched
   JETLINK_TENSORRT=$CACHE/$BUNDLE/include swift build --package-path "$ROOT/JetlinkKit" --scratch-path "$scratch" \
     -c release --static-swift-stdlib --product jetlink-server -Xcc -I"$ort/include"
@@ -285,7 +301,7 @@ container() {
   # ${a[@]+...}: bash 3.2, the Mac's, calls an empty array unbound
   "$engine" run --rm --platform "$platform" ${swift[@]+"${swift[@]}"} -v "$ROOT:/src" -v "$CACHE:/cache" \
     -e JETLINK_BUILD_CACHE=/cache -e JETLINK_IN_CONTAINER=1 -w /src "$image" \
-    scripts/build-linux.sh "linux-$FLAVOR" "$@"
+    scripts/build-linux.sh "linux-$FLAVOR$VARIANT" "$@"
 }
 
 FORCE_CONTAINER=0
@@ -293,8 +309,10 @@ if [[ ${1:-} == --container ]]; then
   FORCE_CONTAINER=1
   shift
 fi
+VARIANT=
 case ${1:-} in
 linux-aarch64 | aarch64) FLAVOR=aarch64 ;;
+linux-aarch64-trt11 | aarch64-trt11) FLAVOR=aarch64 VARIANT=-trt11 ;;
 linux-x86_64 | x86_64) FLAVOR=x86_64 ;;
 *) usage ;;
 esac

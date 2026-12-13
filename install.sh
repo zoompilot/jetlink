@@ -78,8 +78,13 @@ BUILD_MB=5800 SYSTEM_MB=2048 SWAP_MARGIN_MB=512
 # its engine and the patched copy a build makes
 KEEP_FREE_GB=6
 # JetPack 7.2 runs the newest TensorRT the Jetson repository has, and nothing
-# older than this.
+# older than this. JetPack 7.2.0 and 7.2.1 have TensorRT 10; JetPack 7.2.2
+# (Jetson Linux 39.2.2) moved to TensorRT 11, which the server is a build of
+# its own for: the shim is compiled against one TensorRT major.
 JP7_MIN_TRT=10.16.2.10
+JP7_MIN_TRT11=11.4.1.31
+# the first Jetson Linux 39.2 revision with TensorRT 11
+JP7_TRT11_REV=2.2
 # PCs get no TensorRT package: NVIDIA's x86_64 runtime wheel of the build the
 # server is compiled against (what pip's tensorrt-cu13==11.3.0.99 fetches from
 # NVIDIA's index) is unpacked into a directory of its own, which every server
@@ -524,7 +529,7 @@ JETSON=0 L4T='' L4T_MAJOR=0 L4T_MINOR=0 JETPACK='' JP_MAJOR=0 MODEL='' WSL=0
 GPU_NAME='' DRIVER='' DRIVER_MAJOR=0 GPU_CC=0 GPU_PRESENT=0
 # FLAVOR names the server build: linux-aarch64 (Jetson) or linux-x86_64 (PC)
 FLAVOR='' PLATFORM_NAME=''
-TRT_GB=0 TRT_PRESENT=0 TRT_VERSION=''
+TRT_GB=0 TRT_PRESENT=0 TRT_VERSION='' TRT_MAJOR=10 TRT_MIN=$JP7_MIN_TRT
 # the flags that point the server at a PC's TensorRT; none on a Jetson
 TRT_ARGS=()
 DISK_GB=0
@@ -552,8 +557,8 @@ detect() {
   if [ -f /etc/nv_tegra_release ] || grep -qa tegra /proc/device-tree/compatible 2>/dev/null; then
     JETSON=1
     detect_jetson
-    if has_lib libnvinfer.so.10 && has_lib libnvonnxparser.so.10; then
-      TRT_PRESENT=1 TRT_VERSION="$(pkg_version libnvinfer10)"
+    if has_lib "libnvinfer.so.$TRT_MAJOR" && has_lib "libnvonnxparser.so.$TRT_MAJOR"; then
+      TRT_PRESENT=1 TRT_VERSION="$(pkg_version "libnvinfer$TRT_MAJOR")"
     fi
   else
     detect_pc
@@ -608,7 +613,9 @@ detect_jetson() {
     39)
       [ "$L4T_MINOR" -ge 2 ] || die "This Jetson runs Jetson Linux $L4T; Jetlink needs JetPack 7.2 (Jetson Linux 39.2) or newer." \
         "Flash JetPack 7.2.1: https://developer.nvidia.com/embedded/jetpack"
-      JP_MAJOR=7 JETPACK="JetPack 7" TRT_GB=$TRT_GB_JP7 ;;
+      JP_MAJOR=7 JETPACK="JetPack 7" TRT_GB=$TRT_GB_JP7
+      # 39.2.2 and later: TensorRT 11, and the server built for it
+      if version_ge "$rev" "$JP7_TRT11_REV"; then TRT_MAJOR=11 TRT_MIN=$JP7_MIN_TRT11; fi ;;
     36)
       [ "$L4T_MINOR" -ge 4 ] || die "This Jetson runs JetPack 6 with Jetson Linux $L4T, which is too old." \
         "Update to JetPack 7.2.1 (recommended) or 6.2: https://developer.nvidia.com/embedded/jetpack"
@@ -621,8 +628,10 @@ detect_jetson() {
         "Flash JetPack 7.2.1 (recommended) or 6.2: https://developer.nvidia.com/embedded/jetpack" ;;
   esac
   [ "$ARCH" = aarch64 ] || die "Unexpected: a Jetson that is not aarch64 ($ARCH)."
-  # TensorRT 10 from JetPack's own package source, on both JetPacks
+  # TensorRT from JetPack's own package source: 10 on JetPack 6 and 7.2.0/7.2.1,
+  # 11 from 7.2.2, each with the server build compiled against that major
   FLAVOR=linux-aarch64
+  if [ "$TRT_MAJOR" = 11 ]; then FLAVOR=linux-aarch64-trt11; fi
   PLATFORM_NAME="$MODEL, $JETPACK (Jetson Linux $L4T)"
 
   if grep -qw deep "$MEM_SLEEP" 2>/dev/null; then DEEP_SLEEP=1; fi
@@ -1349,7 +1358,7 @@ check_binary() {
   [ -f "$OPT_BINARY" ] || die "No such file: $OPT_BINARY"
   OPT_BINARY="$(cd "$(dirname "$OPT_BINARY")" && pwd)/$(basename "$OPT_BINARY")"
   case "$(basename "$OPT_BINARY")" in
-    *-linux-aarch64.tar.gz|*-linux-x86_64.tar.gz)
+    *-linux-aarch64.tar.gz|*-linux-aarch64-trt11.tar.gz|*-linux-x86_64.tar.gz)
       [[ "$(basename "$OPT_BINARY")" == *"-$FLAVOR.tar.gz" ]] \
         || die "$(basename "$OPT_BINARY") is for another kind of computer; this one needs a $FLAVOR build." ;;
   esac
@@ -1710,17 +1719,17 @@ ensure_runtime() {
   fi
   # what apt downloaded is as big again as what it installed
   if [ "$APT_UPDATED" = 1 ]; then apt_get clean >>"$LOG" 2>&1 || true; fi
-  if ! { has_lib libnvinfer.so.10 && has_lib libnvonnxparser.so.10; }; then
-    die "TensorRT 10 is not where the server can load it." \
-      "Check that libnvinfer.so.10 appears in: ldconfig -p"
+  if ! { has_lib "libnvinfer.so.$TRT_MAJOR" && has_lib "libnvonnxparser.so.$TRT_MAJOR"; }; then
+    die "TensorRT $TRT_MAJOR is not where the server can load it." \
+      "Check that libnvinfer.so.$TRT_MAJOR appears in: ldconfig -p"
   fi
-  TRT_VERSION="$(pkg_version libnvinfer10)"
+  TRT_VERSION="$(pkg_version "libnvinfer$TRT_MAJOR")"
   printf '\n==> TensorRT %s\n' "${TRT_VERSION:-from outside the package manager}" >>"$LOG"
-  if [ "$JP_MAJOR" = 7 ] && [ -n "$TRT_VERSION" ] && ! version_ge "${TRT_VERSION%%-*}" "$JP7_MIN_TRT"; then
-    die "This Jetson has TensorRT ${TRT_VERSION%%-*}, and Jetlink needs $JP7_MIN_TRT or newer." \
+  if [ "$JP_MAJOR" = 7 ] && [ -n "$TRT_VERSION" ] && ! version_ge "${TRT_VERSION%%-*}" "$TRT_MIN"; then
+    die "This Jetson has TensorRT ${TRT_VERSION%%-*}, and Jetlink needs $TRT_MIN or newer." \
       "Update JetPack (sudo apt update && sudo apt upgrade) and run the installer again."
   fi
-  if [ -n "$TRT_VERSION" ]; then good "TensorRT ${TRT_VERSION%%-*}"; else good "TensorRT 10"; fi
+  if [ -n "$TRT_VERSION" ]; then good "TensorRT ${TRT_VERSION%%-*}"; else good "TensorRT $TRT_MAJOR"; fi
 }
 
 jetson_trt() {
@@ -1731,16 +1740,16 @@ jetson_trt() {
   make_room_for_trt
   apt_update
   # shellcheck disable=SC2046
-  step "Installing TensorRT" apt_get install --no-install-recommends $(trt_packages 10)
+  step "Installing TensorRT" apt_get install --no-install-recommends $(trt_packages "$TRT_MAJOR")
 }
 
-# JetPack 7.2 follows the newest TensorRT 10 in NVIDIA's Jetson repository; a
+# JetPack 7.2 follows the newest TensorRT of its major in NVIDIA's Jetson repository; a
 # plan built by the one before fails to load and is built again, once.
 newest_jetson_trt() {
   local have want
   apt_update
-  have="$(pkg_version libnvinfer10)"
-  want="$(apt-cache policy libnvinfer10 2>/dev/null | sed -n 's/^ *Candidate: *//p' | head -n 1 || true)"
+  have="$(pkg_version "libnvinfer$TRT_MAJOR")"
+  want="$(apt-cache policy "libnvinfer$TRT_MAJOR" 2>/dev/null | sed -n 's/^ *Candidate: *//p' | head -n 1 || true)"
   if [ -z "$have" ] || [ -z "$want" ] || [ "$want" = '(none)' ] || version_ge "$have" "$want"; then
     return 0
   fi
@@ -1749,7 +1758,7 @@ newest_jetson_trt() {
     return 0
   fi
   # shellcheck disable=SC2046
-  if ! run_step "Updating TensorRT to ${want%%-*}" apt_get install --only-upgrade --no-install-recommends $(trt_packages 10); then
+  if ! run_step "Updating TensorRT to ${want%%-*}" apt_get install --only-upgrade --no-install-recommends $(trt_packages "$TRT_MAJOR"); then
     note "Could not update TensorRT; staying on ${have%%-*}."
   fi
 }
@@ -1787,13 +1796,13 @@ pc_trt() {
 # plugin, so doing without is not an error.
 trt_plugins() {
   local have
-  has_lib libnvinfer_plugin.so.10 && return 0
-  have="$(pkg_version libnvinfer10)"
+  has_lib "libnvinfer_plugin.so.$TRT_MAJOR" && return 0
+  have="$(pkg_version "libnvinfer$TRT_MAJOR")"
   # a TensorRT from outside the package manager brings its own, or none
   [ -n "$have" ] || return 0
   apt_update
   if ! run_step "Installing TensorRT's plugins" \
-      apt_get install --no-install-recommends "libnvinfer-plugin10=$have"; then
+      apt_get install --no-install-recommends "libnvinfer-plugin$TRT_MAJOR=$have"; then
     note "Could not install TensorRT's plugins; Jetlink's models do not need them."
   fi
 }
