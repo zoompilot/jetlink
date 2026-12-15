@@ -1,28 +1,12 @@
 #include "jl_vulkan.h"
+#include "jl_strings.h"
 
-#include <stdarg.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #if defined(__linux__) && !defined(__ANDROID__)
 #include <dlfcn.h>
 #endif
-
-// printf into a string the caller frees, as jl_litert.c's format.
-static char *message(const char *fmt, ...) {
-  va_list args;
-  va_start(args, fmt);
-  int n = vsnprintf(NULL, 0, fmt, args);
-  va_end(args);
-  char *out = n >= 0 ? malloc((size_t)n + 1) : NULL;
-  if (out != NULL) {
-    va_start(args, fmt);
-    vsnprintf(out, (size_t)n + 1, fmt, args);
-    va_end(args);
-  }
-  return out;
-}
 
 #if defined(__linux__) && !defined(__ANDROID__)
 
@@ -91,15 +75,15 @@ char *jl_vulkan_gpus(jl_vulkan_gpu *out, size_t cap, size_t *count) {
   void *library = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
   if (library == NULL) {
     const char *why = dlerror();
-    return message("cannot open libvulkan.so.1, the system's Vulkan loader: %s", why != NULL ? why : "not found");
+    return jl_format("cannot open libvulkan.so.1, the system's Vulkan loader: %s", why != NULL ? why : "not found");
   }
   jl_PFN_vkGetInstanceProcAddr get = (jl_PFN_vkGetInstanceProcAddr)dlsym(library, "vkGetInstanceProcAddr");
   if (get == NULL) {
-    return message("libvulkan.so.1 has no vkGetInstanceProcAddr");
+    return jl_format("libvulkan.so.1 has no vkGetInstanceProcAddr");
   }
   jl_PFN_vkCreateInstance create = (jl_PFN_vkCreateInstance)get(NULL, "vkCreateInstance");
   if (create == NULL) {
-    return message("libvulkan.so.1 gives no vkCreateInstance");
+    return jl_format("libvulkan.so.1 gives no vkCreateInstance");
   }
 
   jl_VkApplicationInfo app = {0, NULL, "jetlink-server", 1, "jetlink", 1, JL_VK_API_VERSION_1_1};
@@ -107,10 +91,10 @@ char *jl_vulkan_gpus(jl_vulkan_gpu *out, size_t cap, size_t *count) {
   jl_VkInstance instance = NULL;
   jl_VkResult result = create(&info, NULL, &instance);
   if (result == JL_VK_ERROR_INCOMPATIBLE_DRIVER) {
-    return message("the Vulkan loader found no driver for any GPU (VK_ERROR_INCOMPATIBLE_DRIVER)");
+    return jl_format("the Vulkan loader found no driver for any GPU (VK_ERROR_INCOMPATIBLE_DRIVER)");
   }
   if (result != 0 || instance == NULL) {
-    return message("vkCreateInstance failed with VkResult %d", (int)result);
+    return jl_format("vkCreateInstance failed with VkResult %d", (int)result);
   }
 
   char *error = NULL;
@@ -122,16 +106,16 @@ char *jl_vulkan_gpus(jl_vulkan_gpu *out, size_t cap, size_t *count) {
   uint32_t n = 0;
   jl_VkPhysicalDevice *devices = NULL;
   if (destroy == NULL || enumerate == NULL || properties == NULL) {
-    error = message("libvulkan.so.1 lacks a Vulkan 1.0 instance function");
+    error = jl_format("libvulkan.so.1 lacks a Vulkan 1.0 instance function");
   } else if ((result = enumerate(instance, &n, NULL)) != 0) {
-    error = message("vkEnumeratePhysicalDevices failed with VkResult %d", (int)result);
+    error = jl_format("vkEnumeratePhysicalDevices failed with VkResult %d", (int)result);
   } else if (n > 0) {
     devices = calloc(n, sizeof(*devices));
     if (devices == NULL) {
-      error = message("out of memory");
+      error = jl_format("out of memory");
     } else if ((result = enumerate(instance, &n, devices)) < 0) {
       // VK_INCOMPLETE (5) only says fewer were written than asked for
-      error = message("vkEnumeratePhysicalDevices failed with VkResult %d", (int)result);
+      error = jl_format("vkEnumeratePhysicalDevices failed with VkResult %d", (int)result);
     } else {
       for (uint32_t i = 0; i < n; i++) {
         jl_VkPhysicalDeviceProperties p;
@@ -139,7 +123,6 @@ char *jl_vulkan_gpus(jl_vulkan_gpu *out, size_t cap, size_t *count) {
         properties(devices[i], &p);
         if (i < cap) {
           jl_vulkan_gpu *gpu = &out[i];
-          gpu->api_version = p.head.apiVersion;
           gpu->driver_version = p.head.driverVersion;
           gpu->vendor_id = p.head.vendorID;
           gpu->device_id = p.head.deviceID;
@@ -165,7 +148,7 @@ char *jl_vulkan_gpus(jl_vulkan_gpu *out, size_t cap, size_t *count) {
   (void)out;
   (void)cap;
   *count = 0;
-  return message("Vulkan is looked at on Linux only");
+  return jl_format("Vulkan is looked at on Linux only");
 }
 
 #endif

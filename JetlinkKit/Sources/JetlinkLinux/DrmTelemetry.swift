@@ -13,8 +13,6 @@
   /// counter, the power limit and the actual clock; no load, no fan. What a
   /// driver does not give reads 0, as a refused NVML query does.
   public final class DrmTelemetry: @unchecked Sendable {
-    /// The card's directory, /sys/class/drm/card1/device.
-    let device: String
     /// "amdgpu", "xe" or "i915": where the clock is, and how to read it.
     let driver: String
     let temp: String?
@@ -25,7 +23,8 @@
     let powerLimit: String?
     let clockFile: String?
     let pwm: String?
-    public let name: String
+    /// amdgpu's busy percentage; xe and i915 have none.
+    let load: String?
     private let lock = NSLock()
     private var lastEnergy: (microjoules: Int, at: TimeInterval)?
     private var lastWatts = 0.0
@@ -33,11 +32,11 @@
 
     /// The card with these PCI IDs, or nil when sysfs has none: a GPU the
     /// kernel does not drive through DRM, or a test's llvmpipe.
-    public convenience init?(vendorID: UInt32, deviceID: UInt32, name: String, root: HostRoot = .system) {
-      self.init(vendorID: vendorID, deviceID: deviceID, name: name, root: root, clock: { ProcessInfo.processInfo.systemUptime })
+    public convenience init?(vendorID: UInt32, deviceID: UInt32, root: HostRoot = .system) {
+      self.init(vendorID: vendorID, deviceID: deviceID, root: root, clock: { ProcessInfo.processInfo.systemUptime })
     }
 
-    init?(vendorID: UInt32, deviceID: UInt32, name: String, root: HostRoot, clock: @escaping @Sendable () -> TimeInterval) {
+    init?(vendorID: UInt32, deviceID: UInt32, root: HostRoot, clock: @escaping @Sendable () -> TimeInterval) {
       let ids = (String(format: "0x%04x", vendorID), String(format: "0x%04x", deviceID))
       let cards = root.list("/sys/class/drm").filter { $0.hasPrefix("card") && Int($0.dropFirst(4)) != nil }
       guard
@@ -46,33 +45,35 @@
           return Sysfs.read("\(device)/vendor") == ids.0 && Sysfs.read("\(device)/device") == ids.1
         })
       else { return nil }
-      let device = root.path("/sys/class/drm/\(card)/device")
-      self.device = device
-      self.name = name
+      let sysDevice = "/sys/class/drm/\(card)/device"
+      let device = root.path(sysDevice)
       clockSource = clock
       driver =
         (try? FileManager.default.destinationOfSymbolicLink(atPath: "\(device)/driver")).map { URL(fileURLWithPath: $0).lastPathComponent }
         ?? ""
-      let hwmon = (try? FileManager.default.contentsOfDirectory(atPath: "\(device)/hwmon"))?.sorted().first.map { "\(device)/hwmon/\($0)" }
+      let hwmonName = root.list("\(sysDevice)/hwmon").first
 
       // temperatures by their labels: amdgpu's edge, junction and mem; xe's
       // pkg and vram. The edge (or package) is what NVML's GPU temperature is
       // nearest to, and what the thermal states are set against.
       var labeled: [String: String] = [:]
-      if let hwmon {
-        for file in ((try? FileManager.default.contentsOfDirectory(atPath: hwmon)) ?? []).sorted() where file.hasSuffix("_label") {
-          if let label = Sysfs.read("\(hwmon)/\(file)") {
-            labeled[label] = "\(hwmon)/\(file.dropLast("_label".count))_input"
+      if let hwmonName {
+        let directory = "\(device)/hwmon/\(hwmonName)"
+        for file in root.list("\(sysDevice)/hwmon/\(hwmonName)") where file.hasSuffix("_label") {
+          if let label = Sysfs.read("\(directory)/\(file)") {
+            labeled[label] = "\(directory)/\(file.dropLast("_label".count))_input"
           }
         }
       }
       func present(_ path: String?) -> String? { path.flatMap { Sysfs.read($0) != nil ? $0 : nil } }
-      temp = present(labeled["edge"]) ?? present(labeled["pkg"]) ?? present(hwmon.map { "\($0)/temp1_input" })
+      func hwmon(_ file: String) -> String? { present(hwmonName.map { "\(device)/hwmon/\($0)/\(file)" }) }
+      temp = present(labeled["edge"]) ?? present(labeled["pkg"]) ?? hwmon("temp1_input")
       memoryTemp = present(labeled["mem"]) ?? present(labeled["vram"])
-      power = present(hwmon.map { "\($0)/power1_average" }) ?? present(hwmon.map { "\($0)/power1_input" })
-      energy = power == nil ? present(hwmon.map { "\($0)/energy1_input" }) : nil
-      powerLimit = present(hwmon.map { "\($0)/power1_cap" }) ?? present(hwmon.map { "\($0)/power1_max" })
-      pwm = present(hwmon.map { "\($0)/pwm1" })
+      power = hwmon("power1_average") ?? hwmon("power1_input")
+      energy = power == nil ? hwmon("energy1_input") : nil
+      powerLimit = hwmon("power1_cap") ?? hwmon("power1_max")
+      pwm = hwmon("pwm1")
+      load = driver == "amdgpu" ? present("\(device)/gpu_busy_percent") : nil
       switch driver {
       case "amdgpu": clockFile = present("\(device)/pp_dpm_sclk")
       case "xe": clockFile = present("\(device)/tile0/gt0/freq0/act_freq")
@@ -86,9 +87,10 @@
         "memory_temp_c": pythonRound(Double(memoryTemp.flatMap(Sysfs.readInt) ?? 0) / 1000, 1),
         "power_w": pythonRound(watts(), 2),
         "power_limit_w": pythonRound(Double(powerLimit.flatMap(Sysfs.readInt) ?? 0) / 1e6, 1),
-        "gpu_load_pct": driver == "amdgpu" ? min(100, Sysfs.readInt("\(device)/gpu_busy_percent") ?? 0) : 0,
+        "gpu_load_pct": min(100, load.flatMap(Sysfs.readInt) ?? 0),
         "gpu_clock_mhz": clockMHz(),
-        "fan_pct": pwm.flatMap(Sysfs.readInt).map { min(100, $0 * 100 / 255) } ?? 0,
+        // rounded as the web page rounds it (PageHardware)
+        "fan_pct": pwm.flatMap(Sysfs.readInt).map { min(100, Int((Double($0) * 100 / 255).rounded())) } ?? 0,
       ]
     }
 

@@ -19,6 +19,17 @@ public struct VulkanGPU: Sendable, Equatable {
       case .cpu: "CPU renderer"
       }
     }
+
+    /// `pick`'s order: a discrete GPU first, a CPU renderer last.
+    var rank: Int {
+      switch self {
+      case .discrete: 0
+      case .integrated: 1
+      case .virtual: 2
+      case .other: 3
+      case .cpu: 4
+      }
+    }
   }
 
   public let name: String
@@ -66,9 +77,8 @@ public struct VulkanGPU: Sendable, Equatable {
     var count = 0
     try LiteRtError.check(jl_vulkan_gpus(&gpus, gpus.count, &count))
     return gpus.prefix(min(count, gpus.count)).map { gpu in
-      var copy = gpu
-      let name = withUnsafeBytes(of: &copy.name) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-      let uuid = withUnsafeBytes(of: &copy.pipeline_cache_uuid) { Array($0) }
+      let name = withUnsafeBytes(of: gpu.name) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+      let uuid = withUnsafeBytes(of: gpu.pipeline_cache_uuid) { Array($0) }
       return VulkanGPU(
         name: name, vendorID: gpu.vendor_id, deviceID: gpu.device_id, kind: Kind(rawValue: gpu.type) ?? .other,
         driverVersion: gpu.driver_version, pipelineCacheUUID: uuid)
@@ -80,12 +90,10 @@ public struct VulkanGPU: Sendable, Equatable {
   /// (llvmpipe) only when `software` allows it, for the tests: it reports
   /// itself as a GPU and runs at a fraction of the CPU backend's speed.
   public static func pick(_ gpus: [VulkanGPU], software: Bool = false) -> VulkanGPU? {
-    let rank: [Kind: Int] = [.discrete: 0, .integrated: 1, .virtual: 2, .other: 3, .cpu: 4]
-    return
-      gpus
+    gpus
       .filter { software || $0.kind != .cpu }
       .enumerated()
-      .min { (rank[$0.element.kind]!, $0.offset) < (rank[$1.element.kind]!, $1.offset) }?
+      .min { ($0.element.kind.rank, $0.offset) < ($1.element.kind.rank, $1.offset) }?
       .element
   }
 

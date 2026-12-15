@@ -16,22 +16,13 @@
 extern "C" {
 #endif
 
-// VkPhysicalDeviceType's values.
-enum {
-  JL_VULKAN_OTHER = 0,
-  JL_VULKAN_INTEGRATED = 1,
-  JL_VULKAN_DISCRETE = 2,
-  JL_VULKAN_VIRTUAL = 3,
-  JL_VULKAN_CPU = 4,
-};
-
 // One physical device's VkPhysicalDeviceProperties, the fields the server reads.
 typedef struct {
-  uint32_t api_version;
   // the driver's own encoding: Mesa's is VK_MAKE_API_VERSION of its release
   uint32_t driver_version;
   uint32_t vendor_id;
   uint32_t device_id;
+  // VkPhysicalDeviceType: 0 other, 1 integrated, 2 discrete, 3 virtual, 4 CPU
   int32_t type;
   char name[256];
   // what a driver changes whenever its compiled programs stop being valid

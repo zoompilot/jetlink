@@ -58,7 +58,7 @@
     @Test("amdgpu: the card with the Vulkan GPU's IDs, in NVML's keys")
     func amd() throws {
       let tree = Self.amdgpu()
-      let telemetry = try #require(DrmTelemetry(vendorID: 0x1002, deviceID: 0x747e, name: "RX 7800 XT", root: tree.root))
+      let telemetry = try #require(DrmTelemetry(vendorID: 0x1002, deviceID: 0x747e, root: tree.root))
       #expect(telemetry.driver == "amdgpu")
       let sample = telemetry.read()
       #expect(sample["temp_c"] as? Double == 61.0, "the edge, not the junction")
@@ -68,7 +68,7 @@
       #expect(sample["gpu_load_pct"] as? Int == 87)
       #expect(sample["gpu_clock_mhz"] as? Int == 2430)
       #expect(sample["fan_pct"] as? Int == 40)
-      #expect(DrmTelemetry(vendorID: 0x1002, deviceID: 0x9999, name: "none", root: tree.root) == nil)
+      #expect(DrmTelemetry(vendorID: 0x1002, deviceID: 0x9999, root: tree.root) == nil)
     }
 
     @Test("xe: power from the energy counter's rate, the actual clock, no load or fan")
@@ -76,7 +76,7 @@
       let tree = Self.xe()
       let now = Locked(100.0)
       let clock: @Sendable () -> TimeInterval = { now.value }
-      let telemetry = try #require(DrmTelemetry(vendorID: 0x8086, deviceID: 0xe20b, name: "Arc B580", root: tree.root, clock: clock))
+      let telemetry = try #require(DrmTelemetry(vendorID: 0x8086, deviceID: 0xe20b, root: tree.root, clock: clock))
       var sample = telemetry.read()
       #expect(sample["temp_c"] as? Double == 55.0)
       #expect(sample["memory_temp_c"] as? Double == 60.0)

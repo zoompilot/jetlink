@@ -45,8 +45,7 @@
       BackendOptions(
         device: device == "auto" ? nil : device, keepAlive: keepAlive, keepCPUWarm: keepCPUWarm, gpuTiming: gpuTiming,
         tensorrtLibs: tensorrtLibs ?? bundledTensorRT(),
-        litertLibs: litertLibs ?? ProcessInfo.processInfo.environment[LiteRtRuntime.directoryVariable].flatMap { $0.isEmpty ? nil : $0 }
-          ?? bundled("lib/litert"))
+        litertLibs: litertLibs ?? LiteRtRuntime.environmentDirectory ?? bundled("lib/litert"))
     }
 
     /// The backend asked for; with none, logs why and exits 1. `auto` logs
@@ -186,9 +185,12 @@
   }
 
   #if os(Linux)
-    /// The Vulkan GPU LiteRT runs on, for its sensors; nil for any other backend.
-    func drmGPU(_ backend: any EngineBackend) -> LinuxHost.DrmGPU? {
-      (backend as? LiteRtBackend)?.vulkan.map { LinuxHost.DrmGPU(vendorID: $0.vendorID, deviceID: $0.deviceID, name: $0.name) }
+    /// The sensors of the GPU `backend` runs on: TensorRT's CUDA device, or
+    /// the Vulkan GPU LiteRT runs on.
+    func telemetry(for backend: any EngineBackend) -> GPUTelemetry? {
+      LinuxHost.telemetry(
+        gpu: (backend as? TrtBackend)?.trt.device ?? 0,
+        drm: (backend as? LiteRtBackend)?.vulkan.map { LinuxHost.DrmGPU(vendorID: $0.vendorID, deviceID: $0.deviceID, name: $0.name) })
     }
   #endif
 

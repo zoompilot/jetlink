@@ -539,11 +539,15 @@ free_gb() {
 ARCH='' OS_ID='' OS_LIKE='' OS_VERSION_ID='' OS_NAME='' OS_FAMILY=''
 JETSON=0 L4T='' L4T_MAJOR=0 L4T_MINOR=0 JETPACK='' JP_MAJOR=0 MODEL='' WSL=0
 GPU_NAME='' DRIVER='' DRIVER_MAJOR=0 GPU_CC=0 GPU_PRESENT=0
-# a PC's GPU: nvidia (TensorRT) or vulkan (an AMD or Intel GPU, LiteRT); for
-# the second, its vendor (amd, intel), PCI address and kernel driver
-GPU_KIND='' GPU_VENDOR='' GPU_SLOT='' GPU_KDRIVER=''
-# what runs the model: the unit's --backend
+# what runs the model: the unit's --backend, trt or, on a PC with an AMD or
+# Intel GPU, litert
 BACKEND=trt
+# an AMD or Intel GPU's Mesa driver (radeon, intel), PCI address and kernel
+# driver
+GPU_MESA='' GPU_SLOT='' GPU_KDRIVER=''
+# the installer's own downloads stage here; a failure removes it
+STAGE=''
+
 # an AMD or Intel GPU's runtime: LiteRT's libraries, and the Vulkan loader and
 # the vendor's Mesa driver
 LITERT_PRESENT=0 VULKAN_PRESENT=0
@@ -584,7 +588,7 @@ detect() {
     fi
   else
     detect_pc
-    if [ "$GPU_KIND" = vulkan ]; then
+    if [ "$BACKEND" = litert ]; then
       if [ -f "$LITERT_DIR/libLiteRt.so" ] && [ -f "$LITERT_DIR/libLiteRtWebGpuAccelerator.so" ]; then LITERT_PRESENT=1; fi
       if vulkan_present; then VULKAN_PRESENT=1; fi
     elif [ -f "$PC_TRT_DIR/libnvinfer.so.11" ] && [ -f "$PC_TRT_DIR/libnvonnxparser.so.11" ]; then
@@ -716,7 +720,7 @@ detect_pc() {
   fi
   if [ "$GPU_PRESENT" = 0 ]; then
     if [ "$WSL" = 0 ] && detect_amd_intel; then
-      GPU_KIND=vulkan BACKEND=litert LITERT_ARGS=(--litert-libs "$LITERT_DIR")
+      BACKEND=litert LITERT_ARGS=(--litert-libs "$LITERT_DIR")
       PLATFORM_NAME="$GPU_NAME, $OS_NAME"
       return 0
     fi
@@ -724,7 +728,7 @@ detect_pc() {
     die "No NVIDIA, AMD or Intel GPU found." \
       "Jetlink needs an NVIDIA GPU (GeForce RTX 20 series or newer), an AMD or Intel GPU, or a Jetson."
   fi
-  GPU_KIND=nvidia TRT_GB=$TRT_GB_PC TRT_ARGS=(--tensorrt-libs "$PC_TRT_DIR")
+  TRT_GB=$TRT_GB_PC TRT_ARGS=(--tensorrt-libs "$PC_TRT_DIR")
   [[ "$DRIVER_MAJOR" =~ ^[0-9]+$ ]] || DRIVER_MAJOR=0
   [[ "$GPU_CC" =~ ^[0-9]+$ ]] || GPU_CC=0
   if [ "$GPU_CC" -gt 0 ] && [ "$GPU_CC" -lt "$MIN_CC" ]; then
@@ -741,7 +745,7 @@ detect_pc() {
 # its own memory. The server picks again from what Vulkan lists, and this one
 # is only what the installer names and checks the kernel driver of.
 detect_amd_intel() {
-  local dev vendor slot best='' best_score=-1 score vram
+  local dev vendor slot best='' best_vendor='' best_score=-1 score vram
   for dev in "$PCI_DEVICES"/*; do
     grep -q '^0x03' "$dev/class" 2>/dev/null || continue
     vendor="$(cat "$dev/vendor" 2>/dev/null || true)"
@@ -755,22 +759,21 @@ detect_amd_intel() {
         [ "$vram" -lt 2147483648 ] || score=1 ;;
       *) continue ;;
     esac
-    if [ "$score" -gt "$best_score" ]; then best=$dev best_score=$score; fi
+    if [ "$score" -gt "$best_score" ]; then best=$dev best_vendor=$vendor best_score=$score; fi
   done
   [ -n "$best" ] || return 1
   GPU_SLOT="$(basename "$best")"
-  case "$(cat "$best/vendor")" in 0x1002) GPU_VENDOR=amd ;; *) GPU_VENDOR=intel ;; esac
-  GPU_KDRIVER=''
+  case "$best_vendor" in 0x1002) GPU_MESA=radeon ;; *) GPU_MESA=intel ;; esac
   if [ -L "$best/driver" ]; then GPU_KDRIVER="$(basename "$(readlink "$best/driver")")"; fi
   local ids
-  ids="$(sed 's/^0x//' "$best/vendor"):$(sed 's/^0x//' "$best/device" 2>/dev/null)"
+  ids="${best_vendor#0x}:$(sed 's/^0x//' "$best/device" 2>/dev/null)"
   # lspci's name when it is installed: "Intel Corporation Battlemage G21 [Arc B580]"
   GPU_NAME=''
   if command -v lspci >/dev/null 2>&1; then
     GPU_NAME="$(lspci -s "$GPU_SLOT" 2>/dev/null | sed -n '1s/^[^:]*: [^:]*: //p' | sed 's/ (rev [0-9a-f]*)$//')"
   fi
   if [ -z "$GPU_NAME" ]; then
-    case "$GPU_VENDOR" in amd) GPU_NAME="AMD GPU ($ids)" ;; *) GPU_NAME="Intel GPU ($ids)" ;; esac
+    case "$GPU_MESA" in radeon) GPU_NAME="AMD GPU ($ids)" ;; *) GPU_NAME="Intel GPU ($ids)" ;; esac
   fi
   return 0
 }
@@ -778,9 +781,7 @@ detect_amd_intel() {
 # The Vulkan loader, and the vendor's Mesa driver beside it: radeon_icd for
 # AMD (RADV), intel_icd for Intel (ANV)
 vulkan_present() {
-  local icd=intel_icd
-  [ "$GPU_VENDOR" = amd ] && icd=radeon_icd
-  has_lib libvulkan.so.1 && compgen -G "$VULKAN_ICDS/$icd.*.json" >/dev/null
+  has_lib libvulkan.so.1 && compgen -G "$VULKAN_ICDS/${GPU_MESA}_icd.*.json" >/dev/null
 }
 
 # those, as this package manager names them
@@ -788,8 +789,8 @@ vulkan_packages() {
   case "$PKG" in
     apt) echo libvulkan1 mesa-vulkan-drivers ;;
     dnf) echo vulkan-loader mesa-vulkan-drivers ;;
-    pacman) if [ "$GPU_VENDOR" = amd ]; then echo vulkan-icd-loader vulkan-radeon; else echo vulkan-icd-loader vulkan-intel; fi ;;
-    zypper) if [ "$GPU_VENDOR" = amd ]; then echo libvulkan1 libvulkan_radeon; else echo libvulkan1 libvulkan_intel; fi ;;
+    pacman) echo vulkan-icd-loader "vulkan-$GPU_MESA" ;;
+    zypper) echo libvulkan1 "libvulkan_$GPU_MESA" ;;
   esac
 }
 
@@ -1165,7 +1166,7 @@ show_found() {
   if [ "$JETSON" = 1 ]; then
     good "$MODEL"
     good "$JETPACK (Jetson Linux $L4T)"
-  elif [ "$GPU_KIND" = vulkan ]; then
+  elif [ "$BACKEND" = litert ]; then
     good "$GPU_NAME"
     if [ -n "$GPU_KDRIVER" ]; then
       good "Kernel driver $GPU_KDRIVER"
@@ -1226,10 +1227,10 @@ preflight() {
       && ! curl -fsS --max-time 15 -o /dev/null https://github.com 2>/dev/null; then
     die "No internet connection." "The installer downloads TensorRT and the Jetlink server; connect and try again."
   fi
-  if [ "$GPU_KIND" = nvidia ] && [ "$DRIVER_MAJOR" -lt "$MIN_DRIVER" ]; then
+  if [ "$JETSON" = 0 ] && [ "$BACKEND" = trt ] && [ "$DRIVER_MAJOR" -lt "$MIN_DRIVER" ]; then
     offer_driver
   fi
-  if [ "$GPU_KIND" = vulkan ]; then
+  if [ "$BACKEND" = litert ]; then
     case "$GPU_KDRIVER" in
       amdgpu|xe|i915) ;;
       '') offer_kernel ;;
@@ -1256,20 +1257,11 @@ offer_kernel() {
     "Install a newer kernel ($pkg), restart, and run the installer again."
   [ "$OPT_DRY_RUN" = 1 ] && { step "Install $pkg" true; return 0; }
   get_root
-  step "Getting the package list" apt_get update
+  apt_update
   if ! run_step "Installing $pkg" apt_get install --install-recommends "$pkg"; then
     die "Installing the newer kernel failed." "Install $pkg yourself, restart, and run the installer again."
   fi
-  heading "The newer kernel is installed."
-  say "  Restart the computer, then run the installer again:"
-  if [ "$REF" = latest ]; then
-    say "    curl -fsSL $RAW_URL/main/install.sh | bash"
-  else
-    say "    curl -fsSL $RAW_URL/$REF/install.sh | bash -s -- --ref $REF"
-  fi
-  say ""
-  save_log
-  exit 0
+  restart_and_rerun "The newer kernel is installed."
 }
 
 offer_driver() {
@@ -1302,7 +1294,12 @@ offer_driver() {
   [ "$OPT_DRY_RUN" = 1 ] && { step "Install NVIDIA driver $MIN_DRIVER" true; return 0; }
   get_root
   "$how"
-  heading "The NVIDIA driver is installed."
+  restart_and_rerun "The NVIDIA driver is installed."
+}
+
+# After a driver or kernel install: how to carry on once restarted.
+restart_and_rerun() {
+  heading "$1"
   say "  Restart the computer, then run the installer again:"
   if [ "$REF" = latest ]; then
     say "    curl -fsSL $RAW_URL/main/install.sh | bash"
@@ -1403,7 +1400,7 @@ show_plan() {
   if [ "$DOCKER_ERA" = 1 ]; then
     say "  • Move Jetlink out of Docker ${D}(your settings, models and engines stay)${N}"
   fi
-  if [ "$GPU_KIND" = vulkan ]; then
+  if [ "$BACKEND" = litert ]; then
     if [ "$VULKAN_PRESENT" = 0 ]; then
       say "  • Install the Vulkan driver ${D}($(vulkan_packages))${N}"
     fi
@@ -1763,8 +1760,7 @@ stop_running_server() {
 # After a failed update: the previous files and settings, and the previous
 # server running if it was.
 restore_previous_server() {
-  if [ -n "$TRT_STAGE" ]; then as_root rm -rf "$TRT_STAGE" >>"$LOG" 2>&1 || true; fi
-  if [ -n "$LITERT_STAGE" ]; then as_root rm -rf "$LITERT_STAGE" >>"$LOG" 2>&1 || true; fi
+  if [ -n "$STAGE" ]; then as_root rm -rf "$STAGE" >>"$LOG" 2>&1 || true; fi
   [ "$CHANGED" = 1 ] || [ "$SERVER_STOPPED" = 1 ] || [ "$SLEEP_HELD" = 1 ] || return 0
   local changed=$CHANGED was_running=$SERVER_STOPPED held=$SLEEP_HELD
   CHANGED=0 SERVER_STOPPED=0 SLEEP_HELD=0
@@ -1853,7 +1849,7 @@ apt_trt_packages() {
 }
 
 ensure_runtime() {
-  if [ "$GPU_KIND" = vulkan ]; then
+  if [ "$BACKEND" = litert ]; then
     vulkan_runtime
     return 0
   fi
@@ -1919,26 +1915,33 @@ newest_jetson_trt() {
 # plans) into $PC_TRT_DIR, which later versions reuse. It downloads beside
 # that directory, whose filesystem the space check was for, and appears whole
 # or not at all. A TensorRT an earlier installer put in with apt stays, unused.
-TRT_STAGE=''
 pc_trt() {
   local old wheel
   old="$(apt_trt_packages 11)"
   [ -z "$old" ] || note "TensorRT from apt is no longer used here; to remove it: sudo apt remove$old"
   [ "$TRT_PRESENT" = 1 ] && return 0
   make_room_for_trt
-  # owned by the user, who downloads into it; a failure removes it
-  TRT_STAGE="$TRT_ROOT/.new" wheel="$TRT_ROOT/.new/${PC_TRT_WHEEL##*/}"
-  as_root rm -rf "$TRT_STAGE"
-  as_root install -d -m 755 -o "$(id -u)" -g "$(id -g)" "$TRT_STAGE"
-  step "Downloading TensorRT $PC_TRT (3.8 GB)" download "$PC_TRT_WHEEL" "$wheel"
-  printf '%s  %s\n' "$PC_TRT_SHA256" "$wheel" | sha256sum -c --status \
-    || die "The TensorRT download is damaged: its checksum does not match." "Run the installer again."
-  step "Unpacking TensorRT" as_root unzip -q -j -o "$wheel" 'tensorrt_libs/lib*.so*' '*/LICENSE.txt' \
-    -x '*_win_*' -d "$TRT_STAGE/lib"
-  as_root rm -rf "$PC_TRT_DIR"
-  as_root mv -T "$TRT_STAGE/lib" "$PC_TRT_DIR"
-  as_root rm -rf "$TRT_STAGE"
-  TRT_STAGE=''
+  unpack_wheel "TensorRT $PC_TRT" "3.8 GB" "$PC_TRT_WHEEL" "$PC_TRT_SHA256" "$TRT_ROOT" "$PC_TRT_DIR" \
+    'tensorrt_libs/lib*.so*' '*/LICENSE.txt' -x '*_win_*'
+}
+
+# A wheel's files, those unzip's `patterns` match, into `dir`: downloaded
+# into a stage under `root` (whose filesystem the space check was for),
+# owned by the user, checked against its sha256, and moved into place whole.
+unpack_wheel() {
+  local what=$1 size=$2 url=$3 sha=$4 root=$5 dir=$6 wheel
+  shift 6
+  STAGE="$root/.new" wheel="$root/.new/${url##*/}"
+  as_root rm -rf "$STAGE"
+  as_root install -d -m 755 -o "$(id -u)" -g "$(id -g)" "$STAGE"
+  step "Downloading $what ($size)" download "$url" "$wheel"
+  printf '%s  %s\n' "$sha" "$wheel" | sha256sum -c --status \
+    || die "The ${what% *} download is damaged: its checksum does not match." "Run the installer again."
+  step "Unpacking ${what% *}" as_root unzip -q -j -o "$wheel" "$@" -d "$STAGE/lib"
+  as_root rm -rf "$dir"
+  as_root mv -T "$STAGE/lib" "$dir"
+  as_root rm -rf "$STAGE"
+  STAGE=''
 }
 
 # An AMD or Intel GPU's: the Vulkan loader and Mesa's driver from the
@@ -1961,22 +1964,10 @@ vulkan_runtime() {
 
 # LiteRT's two libraries from the wheel into $LITERT_DIR, which later
 # versions reuse; it appears whole or not at all, as TensorRT's does.
-LITERT_STAGE=''
 pc_litert() {
-  local wheel
   [ "$LITERT_PRESENT" = 1 ] && return 0
-  LITERT_STAGE="$LITERT_ROOT/.new" wheel="$LITERT_ROOT/.new/${LITERT_WHEEL##*/}"
-  as_root rm -rf "$LITERT_STAGE"
-  as_root install -d -m 755 -o "$(id -u)" -g "$(id -g)" "$LITERT_STAGE"
-  step "Downloading LiteRT $LITERT (21 MB)" download "$LITERT_WHEEL" "$wheel"
-  printf '%s  %s\n' "$LITERT_SHA256" "$wheel" | sha256sum -c --status \
-    || die "The LiteRT download is damaged: its checksum does not match." "Run the installer again."
-  step "Unpacking LiteRT" as_root unzip -q -j -o "$wheel" 'ai_edge_litert/libLiteRt.so' \
-    'ai_edge_litert/libLiteRtWebGpuAccelerator.so' -d "$LITERT_STAGE/lib"
-  as_root rm -rf "$LITERT_DIR"
-  as_root mv -T "$LITERT_STAGE/lib" "$LITERT_DIR"
-  as_root rm -rf "$LITERT_STAGE"
-  LITERT_STAGE=''
+  unpack_wheel "LiteRT $LITERT" "21 MB" "$LITERT_WHEEL" "$LITERT_SHA256" "$LITERT_ROOT" "$LITERT_DIR" \
+    'ai_edge_litert/libLiteRt.so' 'ai_edge_litert/libLiteRtWebGpuAccelerator.so'
 }
 
 # TensorRT's plugin library, where TensorRT came without it: the servers in
@@ -2156,9 +2147,8 @@ unpack_server() {
 # Intel GPU LiteRT, has to load and see the GPU. It runs before the old
 # server stops, so a server that cannot work never replaces one that does.
 check_gpu() {
-  local out rc=0 line args=("${TRT_ARGS[@]}")
-  if [ "$GPU_KIND" = vulkan ]; then
-    args=("${LITERT_ARGS[@]}")
+  local out rc=0 line args=("${TRT_ARGS[@]}" "${LITERT_ARGS[@]}")
+  if [ "$BACKEND" = litert ]; then
     # a server from before LiteRT ran on Linux GPUs has no --litert-libs
     grep -qs 'JETLINK_LITERT' "$NEW_DIR/$SHARE/systemd/$UNIT.service" \
       || die "The Jetlink server $SERVER_VERSION runs on NVIDIA GPUs only." \
@@ -2181,7 +2171,7 @@ check_gpu() {
     bad "The Jetlink server did not start."
     printf '%s\n' "$out" | tail -n 5 | sed 's/^/    /'
   fi
-  if [ "$GPU_KIND" = vulkan ]; then
+  if [ "$BACKEND" = litert ]; then
     die "LiteRT cannot run on the $GPU_NAME." \
       "Check that Vulkan lists it: vulkaninfo --summary (in the vulkan-tools package)." \
       "A GPU newer than the system's Mesa (Intel's Arc B series, AMD's RX 9000 series on Ubuntu 24.04) needs a newer Mesa," \
@@ -2454,7 +2444,7 @@ install_files() {
   if [ "$JETSON" = 1 ]; then
     gpu_dropin | root_write "$GPU_DROPIN"
   fi
-  if [ "$GPU_KIND" = vulkan ]; then
+  if [ "$BACKEND" = litert ]; then
     drm_dropin | root_write "$DRM_DROPIN"
   else
     as_root rm -f "$DRM_DROPIN"

@@ -66,8 +66,10 @@ ORT_VERSION=$(sed -n 's/^onnxruntime==//p' "$ROOT/JetlinkKit/Scripts/fixture-pin
 ORT_RELEASES=https://github.com/zoompilot/jetlink/releases/download/onnxruntime-$ORT_VERSION
 
 # Google's ai-edge-litert wheels of the release CLiteRt's headers are, from
-# PyPI: install.sh pins the same x86_64 one
+# PyPI. The x86_64 one is install.sh's own pin, read from there so CI tests
+# the wheel users get.
 LITERT_PYPI=https://files.pythonhosted.org/packages
+LITERT_X86="$(sed -n 's/^LITERT_WHEEL=//p' "$ROOT/install.sh") $(sed -n 's/^LITERT_SHA256=.*:-\([0-9a-f]*\)}"$/\1/p' "$ROOT/install.sh")"
 
 # Sets BUNDLE (its cache directory's name) and DEBS ("url sha256" each), and
 # ORT: onnxruntime's tarball ("url sha256"), whose C headers COrt
@@ -88,7 +90,7 @@ pins() {
     ;;
   x86_64)
     ORT="$ORT_RELEASES/onnxruntime-linux-x64-$ORT_VERSION.tgz 8378a201a9081f5f203242589f8897aa4bcfc0f5f1da05253b682f80ac4cb884"
-    LITERT="$LITERT_PYPI/fa/bc/c4788c401cbe1bb082cb09220b1e35ae8a8f89451b494f4e151a8c93bf4f/ai_edge_litert-2.2.0-cp312-cp312-manylinux_2_27_x86_64.whl 4e151f07229b2f714f9b34ea42a9cacffc98953b1f6e832adee4479f6b81f50a"
+    LITERT=$LITERT_X86
     # 11.x keeps NvOnnxParser.h in libnvonnxparsers-dev, not the headers package
     BUNDLE=trt11.3.0.99-cuda13.4-x86_64
     DEBS=(

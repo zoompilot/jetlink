@@ -89,7 +89,7 @@
         log.info("telemetry from Tegra sysfs")
         return GPUTelemetry(read: { telemetry.read() }, name: nil, tegra: true)
       }
-      if let drm, let telemetry = DrmTelemetry(vendorID: drm.vendorID, deviceID: drm.deviceID, name: drm.name, root: root) {
+      if let drm, let telemetry = DrmTelemetry(vendorID: drm.vendorID, deviceID: drm.deviceID, root: root) {
         log.info("telemetry from \(telemetry.driver) sysfs for \(drm.name)")
         return GPUTelemetry(read: { telemetry.read() }, name: drm.name, tegra: false)
       }
