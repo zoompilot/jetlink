@@ -23,7 +23,7 @@
     let power: String?
     let energy: String?
     let powerLimit: String?
-    let clock: String?
+    let clockFile: String?
     let pwm: String?
     public let name: String
     private let lock = NSLock()
@@ -74,9 +74,9 @@
       powerLimit = present(hwmon.map { "\($0)/power1_cap" }) ?? present(hwmon.map { "\($0)/power1_max" })
       pwm = present(hwmon.map { "\($0)/pwm1" })
       switch driver {
-      case "amdgpu": clock = present("\(device)/pp_dpm_sclk")
-      case "xe": clock = present("\(device)/tile0/gt0/freq0/act_freq")
-      default: clock = present(root.path("/sys/class/drm/\(card)/gt_act_freq_mhz"))
+      case "amdgpu": clockFile = present("\(device)/pp_dpm_sclk")
+      case "xe": clockFile = present("\(device)/tile0/gt0/freq0/act_freq")
+      default: clockFile = present(root.path("/sys/class/drm/\(card)/gt_act_freq_mhz"))
       }
     }
 
@@ -110,7 +110,7 @@
     /// amdgpu lists its shader clock's levels with the one now marked
     /// ("1: 2482Mhz *"); xe and i915 give the actual clock in MHz.
     private func clockMHz() -> Int {
-      guard let clock else { return 0 }
+      guard let clock = clockFile else { return 0 }
       guard driver == "amdgpu" else { return Sysfs.readInt(clock) ?? 0 }
       guard let levels = Sysfs.read(clock), let now = levels.split(separator: "\n").first(where: { $0.hasSuffix("*") }) else { return 0 }
       let words = now.split(separator: " ")
