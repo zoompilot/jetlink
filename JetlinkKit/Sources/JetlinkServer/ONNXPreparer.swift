@@ -34,8 +34,19 @@ public protocol ModelPreparer: Sendable {
   /// bytes when one is given.
   func prepare(
     model: URL, into directory: URL, layout: CoreMLPreparation.Layout, policyOnNeuralEngine: Bool,
-    visionWeightLimit: Int64?, cacheKey: @escaping (String) -> String
+    prescaleLayerNorm: Bool, visionWeightLimit: Int64?, cacheKey: @escaping (String) -> String
   ) throws -> PreparedModel
+}
+
+extension ModelPreparer {
+  public func prepare(
+    model: URL, into directory: URL, layout: CoreMLPreparation.Layout, policyOnNeuralEngine: Bool,
+    visionWeightLimit: Int64?, cacheKey: @escaping (String) -> String
+  ) throws -> PreparedModel {
+    try prepare(
+      model: model, into: directory, layout: layout, policyOnNeuralEngine: policyOnNeuralEngine,
+      prescaleLayerNorm: false, visionWeightLimit: visionWeightLimit, cacheKey: cacheKey)
+  }
 }
 
 /// The server's reading and preparing of an ONNX, through JetlinkONNX: the
@@ -58,16 +69,18 @@ public struct ONNXPreparer: ModelPreparer {
 
   public func prepare(
     model: URL, into directory: URL, layout: CoreMLPreparation.Layout, policyOnNeuralEngine: Bool,
-    visionWeightLimit: Int64?, cacheKey: @escaping (String) -> String
+    prescaleLayerNorm: Bool = false, visionWeightLimit: Int64?, cacheKey: @escaping (String) -> String
   ) throws -> PreparedModel {
     let report = try CoreMLPreparation.prepare(
       source: model, into: directory, layout: layout, policyOnNeuralEngine: policyOnNeuralEngine,
-      visionWeightLimit: visionWeightLimit, cacheKey: cacheKey)
+      prescaleLayerNorm: prescaleLayerNorm, visionWeightLimit: visionWeightLimit, cacheKey: cacheKey)
     var summary =
       "stripped \(report.stripped) tinygrad op(s), \(report.retypedImages ? "images retyped to fp16" : "inputs left as declared"), "
       + "\(report.gathers) negative Gather index(es) normalized, \(report.gemms) MatMul+Add rewritten as Gemm(transB=1), \(report.tiles) Expand(s) as Tile"
     if layout == .aneWhole {
       summary += "; for the whole Neural Engine: \(report.norms) policy LayerNormalization(s) prescaled, \(report.heads) vision head node(s) in fp32"
+    } else if prescaleLayerNorm {
+      summary += "; \(report.norms) policy LayerNormalization(s) prescaled"
     }
     if policyOnNeuralEngine {
       summary +=

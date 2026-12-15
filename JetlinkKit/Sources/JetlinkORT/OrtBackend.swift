@@ -94,6 +94,12 @@ public enum OrtProfile: String, CaseIterable, Sendable {
     self == .aneBoth || self == .aneWhole
   }
 
+  /// Whether policy LayerNormalizations are prescaled for fp16 execution
+  /// (CoreML's whole Neural Engine or QNN's fp16 HTP).
+  var prescaleLayerNorm: Bool {
+    self == .aneWhole || self == .htp || self == .htpWhole
+  }
+
   /// The most weight bytes one piece of the vision trunk may hold, where the
   /// trunk runs on the Neural Engine of an iPhone or iPad: Apple documents
   /// that the Neural Engine there needs models of under 1 GB of weights
@@ -116,10 +122,16 @@ public enum OrtProfile: String, CaseIterable, Sendable {
   /// What a build writes: 5 is every graph split on `ane` and Expand as Tile
   /// on both, 6 the plain graph, 7 the policy rewritten for the Neural
   /// Engine, 8 its constant gathers as slices too, 9 the hidden state read
-  /// from where it is made. An artifact prepared under another rebuilds.
+  /// from where it is made, 10 QNN profiles without CoreML's Gemm rewrite
+  /// (and with LayerNorm prescaled for HTP). An artifact prepared under
+  /// another rebuilds.
   public var prepareVersion: Int {
-    if layout == .plain { return 6 }
-    return policyOnNeuralEngine ? 9 : 5
+    switch self {
+    case .htp, .htpWhole, .gpu: return 10
+    default:
+      if layout == .plain { return 6 }
+      return policyOnNeuralEngine ? 9 : 5
+    }
   }
 
   var usesCoreML: Bool {
@@ -182,17 +194,24 @@ public final class OrtBackend: EngineBackend {
   public let keepCPUWarm: Bool
   private let preparer: any ModelPreparer
   private let chip: String
+  let firmware: String?
   private let log = ServerLog(category: "ort")
 
   /// `chip` names what the artifacts are valid for: on Android the SoC's
   /// model, "SM8650" (Build.SOC_MODEL), which a QNN context is compiled for.
   /// Nil is the Apple chip on Apple platforms and "cpu" elsewhere.
-  public init(profile: OrtProfile, preparer: any ModelPreparer, keepAlive: Bool = true, keepCPUWarm: Bool = true, chip: String? = nil) {
+  /// `firmware` is Android's Build.FINGERPRINT: QNN HTP context caches are
+  /// invalidated across system/DSP updates.
+  public init(
+    profile: OrtProfile, preparer: any ModelPreparer, keepAlive: Bool = true, keepCPUWarm: Bool = true, chip: String? = nil,
+    firmware: String? = nil
+  ) {
     self.profile = profile
     self.preparer = preparer
     self.keepAlive = keepAlive
     self.keepCPUWarm = keepCPUWarm
     self.chip = HostChip.resolve(chip)
+    self.firmware = firmware
   }
 
   public var runtimeVersion: String { OrtRuntime.version }
@@ -212,6 +231,11 @@ public final class OrtBackend: EngineBackend {
       let built = OrtProfile.allCases.first(where: { sanitize("\($0.rawValue)-\(chip)") == device })
     else { return false }
     if let runtime = meta["onnxruntime"] as? String, runtime != runtimeVersion { return true }
+    if (built == .htp || built == .htpWhole), let currentFirmware = firmware, !currentFirmware.isEmpty,
+      let recorded = meta["firmware"] as? String, recorded != currentFirmware
+    {
+      return true
+    }
     guard let prepare = (meta["prepare"] as? NSNumber)?.intValue else { return false }
     return prepare != built.prepareVersion
   }
@@ -224,11 +248,13 @@ public final class OrtBackend: EngineBackend {
     try preparer.readSpec(model: model, sha256: sha256, nbytes: nbytes, frameSkip: frameSkip)
   }
 
-  /// QNN's options for a unit, as onnxruntime 1.29 names them.
+  private static let htp8MbVtcmChips: Set<String> = ["SM8550", "SM8650", "SM8750", "SM8850"]
+
+  /// QNN's options for a unit, as onnxruntime names them.
   func providerOptions(_ unit: OrtUnit) -> [String: String] {
     switch unit {
     case .htp:
-      [
+      var options = [
         "backend_type": "htp",
         // burst holds the clocks up between frames, the counterpart of the
         // Mac's GPU keep-alive; sustained trades speed for less heat.
@@ -236,10 +262,16 @@ public final class OrtBackend: EngineBackend {
         // the slowest finalization and the fastest graph: it runs once, at build
         "htp_graph_finalization_optimization_mode": "3",
         "enable_htp_fp16_precision": "1",
+        "rpc_control_latency": "10",
+        "extended_udma": "1",
         "qnn_context_priority": "high",
       ]
-    case .qnnGPU: ["backend_type": "gpu"]
-    case .coreML, .cpu: [:]
+      if OrtBackend.htp8MbVtcmChips.contains(chip) {
+        options["vtcm_mb"] = "8"
+      }
+      return options
+    case .qnnGPU: return ["backend_type": "gpu", "qnn_context_priority": "high"]
+    case .coreML, .cpu: return [:]
     }
   }
 
@@ -272,7 +304,7 @@ public final class OrtBackend: EngineBackend {
       report("patch", 0, profile.usesCoreML ? "preparing the model for CoreML" : "preparing the model")
       let prepared = try preparer.prepare(
         model: model, into: staged, layout: profile.layout, policyOnNeuralEngine: profile.policyOnNeuralEngine,
-        visionWeightLimit: profile.visionWeightLimit
+        prescaleLayerNorm: profile.prescaleLayerNorm, visionWeightLimit: profile.visionWeightLimit
       ) {
         CoreMLPreparation.cacheKey(stem: artifact.deletingPathExtension().lastPathComponent, part: $0)
       }
@@ -449,6 +481,11 @@ public final class OrtBackend: EngineBackend {
     {
       throw ArtifactInvalid(
         "\(artifact.lastPathComponent): its vision trunk is one piece of over \(limit / 1_000_000) MB, which the Neural Engine does not take here")
+    }
+    if (profile == .htp || profile == .htpWhole), let currentFirmware = firmware, !currentFirmware.isEmpty,
+      let recorded = meta["firmware"] as? String, recorded != currentFirmware
+    {
+      throw ArtifactInvalid("\(artifact.lastPathComponent): built for another system firmware")
     }
     let what = profile.usesCoreML ? "the CoreML model" : "the model"
     let (engine, seconds) = try Artifact.load(artifact, meta: meta, what: what, report: report) {

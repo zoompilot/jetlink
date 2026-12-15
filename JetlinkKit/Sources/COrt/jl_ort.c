@@ -8,6 +8,7 @@
 #ifdef JL_ORT_DLOPEN
 #include <dlfcn.h>
 #endif
+#include <pthread.h>
 
 struct jl_env {
   OrtEnv *env;
@@ -24,35 +25,6 @@ struct jl_binding {
   size_t n_values;
 };
 
-#ifdef JL_ORT_DLOPEN
-// NULL when the library or its entry point is missing; jl_env_create says why.
-static const OrtApiBase *base(void) {
-  static const OrtApiBase *cached;
-  if (cached == NULL) {
-    void *library = dlopen("libonnxruntime.so", RTLD_NOW | RTLD_LOCAL);
-    if (library != NULL) {
-      const OrtApiBase *(*get)(void) = (const OrtApiBase *(*)(void))dlsym(library, "OrtGetApiBase");
-      if (get != NULL) {
-        cached = get();
-      }
-    }
-  }
-  return cached;
-}
-#else
-static const OrtApiBase *base(void) {
-  return OrtGetApiBase();
-}
-#endif
-
-static const OrtApi *api(void) {
-  static const OrtApi *cached;
-  if (cached == NULL && base() != NULL) {
-    cached = base()->GetApi(ORT_API_VERSION);
-  }
-  return cached;
-}
-
 static char *copy(const char *s) {
   size_t n = strlen(s) + 1;
   char *out = malloc(n);
@@ -60,6 +32,57 @@ static char *copy(const char *s) {
     memcpy(out, s, n);
   }
   return out;
+}
+
+#ifdef JL_ORT_DLOPEN
+static const OrtApiBase *cached_base = NULL;
+static char *cached_dlerror = NULL;
+static pthread_once_t base_once = PTHREAD_ONCE_INIT;
+
+// NULL when the library or its entry point is missing; jl_env_create says why.
+static void init_base(void) {
+  void *library = dlopen("libonnxruntime.so", RTLD_NOW | RTLD_LOCAL);
+  if (library == NULL) {
+    const char *why = dlerror();
+    if (why != NULL) {
+      cached_dlerror = copy(why);
+    }
+    return;
+  }
+  const OrtApiBase *(*get)(void) = (const OrtApiBase *(*)(void))dlsym(library, "OrtGetApiBase");
+  if (get != NULL) {
+    cached_base = get();
+  } else {
+    const char *why = dlerror();
+    if (why != NULL) {
+      cached_dlerror = copy(why);
+    }
+  }
+}
+
+static const OrtApiBase *base(void) {
+  pthread_once(&base_once, init_base);
+  return cached_base;
+}
+#else
+static const OrtApiBase *base(void) {
+  return OrtGetApiBase();
+}
+#endif
+
+static const OrtApi *cached_api = NULL;
+static pthread_once_t api_once = PTHREAD_ONCE_INIT;
+
+static void init_api(void) {
+  const OrtApiBase *b = base();
+  if (b != NULL) {
+    cached_api = b->GetApi(ORT_API_VERSION);
+  }
+}
+
+static const OrtApi *api(void) {
+  pthread_once(&api_once, init_api);
+  return cached_api;
 }
 
 // NULL for no status, else the message, and the status released.
@@ -92,8 +115,7 @@ char *jl_env_create(int log_severity, jl_env **out) {
   *out = NULL;
 #ifdef JL_ORT_DLOPEN
   if (base() == NULL) {
-    const char *why = dlerror();
-    return copy(why != NULL ? why : "cannot open libonnxruntime.so");
+    return copy(cached_dlerror != NULL ? cached_dlerror : "cannot open libonnxruntime.so");
   }
 #endif
   if (api() == NULL) {
@@ -132,6 +154,7 @@ char *jl_session_create(jl_env *env, const char *model_path, const char *provide
                         const jl_option *config, size_t n_config, int threads,
                         jl_session **out) {
   *out = NULL;
+  int is_qnn = (provider != NULL && strcmp(provider, "QNN") == 0);
   OrtSessionOptions *so = NULL;
   TRY(api()->CreateSessionOptions(&so));
   char *error = take(api()->SetSessionGraphOptimizationLevel(so, ORT_ENABLE_ALL));
@@ -153,6 +176,9 @@ char *jl_session_create(jl_env *env, const char *model_path, const char *provide
   }
   if (error == NULL) {
     error = take(api()->AddSessionConfigEntry(so, "session.inter_op.allow_spinning", "0"));
+  }
+  if (error == NULL && is_qnn) {
+    error = take(api()->AddSessionConfigEntry(so, "session.set_denormal_as_zero", "1"));
   }
   for (size_t i = 0; error == NULL && i < n_config; i++) {
     error = take(api()->AddSessionConfigEntry(so, config[i].key, config[i].value));

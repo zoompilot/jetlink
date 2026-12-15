@@ -69,6 +69,16 @@ class CommaUsb(private val context: Context) {
         attach(device)
     }
 
+    /** Handles the OS USB permission prompt result without re-prompting on denial. */
+    @Synchronized
+    fun permissionResult(granted: Boolean) {
+        if (granted) {
+            connect()
+        } else {
+            state.value = UsbState.Failed("USB permission denied")
+        }
+    }
+
     private fun attach(device: UsbDevice) {
         disconnect()
         val iface = linkInterface(device) ?: return fail("the comma's gadget has no vendor interface")

@@ -81,6 +81,12 @@ android {
             useLegacyPackaging = true
             // onnxruntime's Java binding; the server calls the C API.
             excludes += "**/libonnxruntime4j_jni.so"
+            // Pre-v69 QNN DSP/HTP libraries (Chip.kt marks < v69 TooOld).
+            excludes += "**/libQnnDsp.so"
+            excludes += "**/libQnnDspV66Skel.so"
+            excludes += "**/libQnnDspV66Stub.so"
+            excludes += "**/libQnnHtpV68Skel.so"
+            excludes += "**/libQnnHtpV68Stub.so"
         }
     }
 

@@ -6,6 +6,7 @@ import android.os.Build
 import android.util.Log
 import io.zoompilot.jetlink.settings.Chip
 import io.zoompilot.jetlink.settings.SettingsValues
+import io.zoompilot.jetlink.usb.CommaUsb
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -82,6 +83,15 @@ class ServerController(private val context: Context, private val scope: Coroutin
         run.value = RunState.Stopped
     }
 
+    /** Disconnects USB and stops the server under the lifecycle mutex. */
+    suspend fun stopWithUsb(usb: CommaUsb) = lifecycle.withLock {
+        withContext(Dispatchers.IO) {
+            usb.disconnect()
+            Native.stop()
+        }
+        run.value = RunState.Stopped
+    }
+
     private fun config(settings: SettingsValues): JsonObject = buildJsonObject {
         val processor = settings.processor.resolved()
         put("cache", cacheDirectory.absolutePath)
@@ -111,14 +121,16 @@ class ServerController(private val context: Context, private val scope: Coroutin
                     .onSuccess { state.value = it }
                     .onFailure { Log.w(TAG, "an unreadable snapshot: ${it.message}") }
             }
-            val logs = runCatching { Snapshot.json.parseToJsonElement(Native.logs(logsAfter)).jsonObject }.getOrNull()
-            if (logs != null) {
-                val lines = (logs["lines"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
-                logsAfter = logs["next"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: logsAfter
-                if (lines.isNotEmpty()) {
-                    // trimmed in chunks, not a copy of the whole log each second
-                    val kept = logLines.value + lines
-                    logLines.value = if (kept.size > LOG_LINES + LOG_LINES / 4) kept.takeLast(LOG_LINES) else kept
+            if (logLines.subscriptionCount.value > 0) {
+                val logs = runCatching { Snapshot.json.parseToJsonElement(Native.logs(logsAfter)).jsonObject }.getOrNull()
+                if (logs != null) {
+                    val lines = (logs["lines"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+                    logsAfter = logs["next"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: logsAfter
+                    if (lines.isNotEmpty()) {
+                        // trimmed in chunks, not a copy of the whole log each second
+                        val kept = logLines.value + lines
+                        logLines.value = if (kept.size > LOG_LINES + LOG_LINES / 4) kept.takeLast(LOG_LINES) else kept
+                    }
                 }
             }
             if (run.value != RunState.Serving) delay(250)

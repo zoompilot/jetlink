@@ -38,8 +38,10 @@ struct OrtBackendTests {
     #expect(OrtProfile(rawValue: "ane-both") == .aneBoth)
     // The policy's Neural Engine rewrites, and the rebuild they force, are for the profiles that run it there.
     #expect(OrtProfile.allCases.filter(\.policyOnNeuralEngine) == [.aneBoth, .aneWhole])
+    #expect(OrtProfile.allCases.filter(\.prescaleLayerNorm) == [.aneWhole, .htp, .htpWhole])
     #expect(OrtProfile.aneBoth.prepareVersion == 9 && OrtProfile.aneWhole.prepareVersion == 9)
     #expect(OrtProfile.ane.prepareVersion == 5 && OrtProfile.coreml.prepareVersion == 5)
+    #expect(OrtProfile.htp.prepareVersion == 10 && OrtProfile.htpWhole.prepareVersion == 10 && OrtProfile.gpu.prepareVersion == 10)
     // The trunk is cut for the Neural Engine on iPhone and iPad only, and only where it runs there.
     #if os(iOS)
       #expect(OrtProfile.allCases.filter { $0.visionWeightLimit != nil } == [.ane, .aneBoth])
@@ -81,6 +83,16 @@ struct OrtBackendTests {
     #expect(!backend.isStale(artifactMeta: meta(.ane, prepare: 1, chip: "Some_Other_Chip")))
     #expect(!backend.isStale(artifactMeta: ["backend": "trt", "device": "orin", "prepare": 1]))
     #expect(!backend.isStale(artifactMeta: ["backend": "ort", "onnxruntime": OrtRuntime.version, "device": sanitize("ane-\(chip)")]))
+
+    // An HTP artifact built on a different Android firmware fingerprint is stale.
+    let htp = OrtBackend(profile: .htp, preparer: ONNXPreparer(), chip: "SM8650", firmware: "fw-2")
+    var htpMeta: [String: Any] = [
+      "backend": "ort", "onnxruntime": OrtRuntime.version, "device": "htp-SM8650",
+      "prepare": OrtProfile.htp.prepareVersion, "firmware": "fw-1",
+    ]
+    #expect(htp.isStale(artifactMeta: htpMeta))
+    htpMeta["firmware"] = "fw-2"
+    #expect(!htp.isStale(artifactMeta: htpMeta))
   }
 
   @Test("Pruning removes the stale artifacts and keeps the rest and the protected one")
@@ -150,7 +162,14 @@ struct OrtBackendTests {
     let backend = OrtBackend(profile: .htp, preparer: ONNXPreparer())
     #expect(backend.providerOptions(.htp)["backend_type"] == "htp")
     #expect(backend.providerOptions(.htp)["htp_performance_mode"] == "burst")
+    #expect(backend.providerOptions(.htp)["rpc_control_latency"] == "10")
+    #expect(backend.providerOptions(.htp)["extended_udma"] == "1")
+    #expect(backend.providerOptions(.htp)["vtcm_mb"] == nil)
+    #expect(backend.providerOptions(.htp)["qnn_context_priority"] == "high")
     #expect(backend.providerOptions(.qnnGPU)["backend_type"] == "gpu")
+    #expect(backend.providerOptions(.qnnGPU)["qnn_context_priority"] == "high")
+    let gen3 = OrtBackend(profile: .htp, preparer: ONNXPreparer(), chip: "SM8650")
+    #expect(gen3.providerOptions(.htp)["vtcm_mb"] == "8")
     let sustained = OrtBackend(profile: .htp, preparer: ONNXPreparer(), keepAlive: false)
     #expect(sustained.providerOptions(.htp)["htp_performance_mode"] == "sustained_high_performance")
 

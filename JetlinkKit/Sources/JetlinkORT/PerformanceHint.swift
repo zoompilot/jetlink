@@ -9,13 +9,12 @@ import Foundation
   /// fall between frames. What CPUKeepWarm does on a Mac, without a busy
   /// core.
   ///
-  /// The target is under any model's run, so the hint only ever asks for
-  /// speed, never for the slowest clock that meets a deadline. The API is
+  /// The target sits inside the 50 ms (20 Hz) frame budget without pegging big
+  /// cores at max clock and causing thermal throttling. The API is
   /// Android 13's (API 33), found at run time; `make()` is nil below that or
-  /// where the device's power HAL has no hint sessions. Not yet measured on
-  /// a phone.
+  /// where the device's power HAL has no hint sessions.
   final class PerformanceHint: @unchecked Sendable {
-    static let targetNanoseconds: Int64 = 10_000_000
+    static let targetNanoseconds: Int64 = 15_000_000
 
     private typealias GetManager = @convention(c) () -> OpaquePointer?
     private typealias PreferredRate = @convention(c) (OpaquePointer?) -> Int64
