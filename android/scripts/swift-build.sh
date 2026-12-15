@@ -41,4 +41,12 @@ BIN=$("$SWIFT" build "${args[@]}" --show-bin-path)
 mkdir -p "$OUT/$ABI"
 cp "$BIN/libjetlink.so" "$OUT/$ABI/libjetlink.so"
 cp "$LIBCXX" "$OUT/$ABI/"
+
+# Build the QNN HTP wrapper that disables advanced activation fusion for FP16 parity.
+NDK_CLANG="$(echo "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/aarch64-linux-android"$API"-clang)"
+"$NDK_CLANG" -shared -fPIC -O2 -Wl,-z,max-page-size=16384 \
+  "$ANDROID_DIR/qnn/htp_no_activation_fusion.c" \
+  -o "$OUT/$ABI/libJetlinkQnnHtpNoFusion.so" \
+  -ldl
+
 echo "swift-build.sh: $OUT/$ABI/libjetlink.so ($CONFIG)"

@@ -249,13 +249,17 @@ public final class OrtBackend: EngineBackend {
   }
 
   private static let htp8MbVtcmChips: Set<String> = ["SM8550", "SM8650", "SM8750", "SM8850"]
+  /// Extended UDMA is only supported on Hexagon DSP v81+ (QnnDsp rejects it with 6000 on older chips).
+  private static let htpExtendedUdmaChips: Set<String> = ["SM8850"]
 
   /// QNN's options for a unit, as onnxruntime names them.
   func providerOptions(_ unit: OrtUnit) -> [String: String] {
     switch unit {
     case .htp:
       var options = [
-        "backend_type": "htp",
+        // Thin wrapper around libQnnHtp.so that disables advanced activation fusion
+        // (option 15 = false) so FP16 HTP outputs pass numerical parity.
+        "backend_path": "libJetlinkQnnHtpNoFusion.so",
         // burst holds the clocks up between frames, the counterpart of the
         // Mac's GPU keep-alive; sustained trades speed for less heat.
         "htp_performance_mode": keepAlive ? "burst" : "sustained_high_performance",
@@ -263,11 +267,13 @@ public final class OrtBackend: EngineBackend {
         "htp_graph_finalization_optimization_mode": "3",
         "enable_htp_fp16_precision": "1",
         "rpc_control_latency": "10",
-        "extended_udma": "1",
         "qnn_context_priority": "high",
       ]
       if OrtBackend.htp8MbVtcmChips.contains(chip) {
         options["vtcm_mb"] = "8"
+      }
+      if OrtBackend.htpExtendedUdmaChips.contains(chip) {
+        options["extended_udma"] = "1"
       }
       return options
     case .qnnGPU: return ["backend_type": "gpu", "qnn_context_priority": "high"]

@@ -183,7 +183,7 @@ abstract class SwiftBuild @Inject constructor(private val exec: ExecOperations) 
 
 val swiftBuild = tasks.register<SwiftBuild>("swiftBuild") {
     val kit = rootDir.resolve("../JetlinkKit")
-    sources.from(kit.resolve("Package.swift"), fileTree(kit.resolve("Sources")))
+    sources.from(kit.resolve("Package.swift"), fileTree(kit.resolve("Sources")), rootDir.resolve("qnn/htp_no_activation_fusion.c"))
     onnxruntime.from(onnxruntimeAar)
     script.set(rootDir.resolve("scripts/swift-build.sh"))
     prebuilt.set(providers.gradleProperty("jetlink.prebuiltSwift"))
