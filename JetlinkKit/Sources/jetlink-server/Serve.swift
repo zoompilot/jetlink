@@ -96,9 +96,10 @@
         gadget = USBGadget()
       #elseif os(Linux)
         // The gadget through sysfs, and telemetry, the sleeper and poweroff
-        // as hooks; NVML reads the GPU TensorRT runs on.
+        // as hooks; NVML reads the GPU TensorRT runs on, DRM sysfs the one
+        // LiteRT runs on.
         gadget = SysfsGadget()
-        let telemetry = LinuxHost.telemetry(gpu: (backend as? TrtBackend)?.trt.device ?? 0)
+        let telemetry = LinuxHost.telemetry(gpu: (backend as? TrtBackend)?.trt.device ?? 0, drm: drmGPU(backend))
         hooks = LinuxHost.hooks(sleepAfter: sleepAfter, poweroff: poweroff, telemetry: telemetry)
         let jetsonClocks = powerMode.flatMap { JetsonClocks(modeName: $0) }
       #endif

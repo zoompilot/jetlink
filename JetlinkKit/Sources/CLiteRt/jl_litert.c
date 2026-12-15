@@ -29,9 +29,6 @@
 // called through a pointer of the vendored header's type, so a prototype that
 // differs from the header does not compile.
 #define JL_LITERT_FUNCTIONS(X)                                \
-  X(LiteRtGetStatusString)                                    \
-  X(LiteRtGetDefaultLogger)                                   \
-  X(LiteRtSetMinLoggerSeverity)                               \
   X(LiteRtCreateEnvironment)                                  \
   X(LiteRtDestroyEnvironment)                                 \
   X(LiteRtGetNumAccelerators)                                 \
@@ -71,9 +68,20 @@
   X(LiteRtDestroyTensorBuffer)                                \
   X(LiteRtRunCompiledModel)
 
+// The ones a library may lack, and the shim does without: LiteRT's Linux
+// build keeps these to itself (export_litert_runtime_only_linux.lds lists
+// them as local), where the Mac's and Android's export them. Without them a
+// failure is named by its status code, and LiteRT's log stays at its default
+// level.
+#define JL_LITERT_OPTIONAL(X)   \
+  X(LiteRtGetStatusString)      \
+  X(LiteRtGetDefaultLogger)     \
+  X(LiteRtSetMinLoggerSeverity)
+
 static struct {
 #define JL_FIELD(name) __typeof__(&name) name;
   JL_LITERT_FUNCTIONS(JL_FIELD)
+  JL_LITERT_OPTIONAL(JL_FIELD)
 #undef JL_FIELD
 } lrt;
 
@@ -133,8 +141,16 @@ static char *take(LiteRtStatus status, const char *call) {
   if (status == kLiteRtStatusOk) {
     return NULL;
   }
-  char *message = format("%s failed: %s", call, lrt.LiteRtGetStatusString(status));
+  char *message = lrt.LiteRtGetStatusString != NULL ? format("%s failed: %s", call, lrt.LiteRtGetStatusString(status))
+                                                    : format("%s failed: LiteRT status %d", call, (int)status);
   return message != NULL ? message : copy("LiteRT failed");
+}
+
+// LiteRT's log at `severity` and above, where the library lets it be set.
+static void log_from(LiteRtLogSeverity severity) {
+  if (lrt.LiteRtGetDefaultLogger != NULL && lrt.LiteRtSetMinLoggerSeverity != NULL) {
+    lrt.LiteRtSetMinLoggerSeverity(lrt.LiteRtGetDefaultLogger(), severity);
+  }
 }
 
 // Calls LiteRT's `name` and returns what went wrong, if anything.
@@ -176,6 +192,9 @@ char *jl_litert_open(const char *directory) {
   }
   JL_LITERT_FUNCTIONS(JL_LOAD)
 #undef JL_LOAD
+#define JL_LOAD_OPTIONAL(name) lrt.name = (__typeof__(&name))dlsym(library, #name);
+  JL_LITERT_OPTIONAL(JL_LOAD_OPTIONAL)
+#undef JL_LOAD_OPTIONAL
   if (missing != NULL) {
     char *error = format("%s has no %s: not the LiteRT 2.2.0 jetlink was built against", path, missing);
     free(path);
@@ -187,7 +206,7 @@ char *jl_litert_open(const char *directory) {
   free(path);
 
   // LiteRT's info lines are a few per model load; warnings and errors stay.
-  lrt.LiteRtSetMinLoggerSeverity(lrt.LiteRtGetDefaultLogger(), kLiteRtLogSeverityWarning);
+  log_from(kLiteRtLogSeverityWarning);
 
   // The GPU accelerator is a library of its own, which LiteRT opens from the
   // runtime library directory. The CPU and the GPU only: a model for an NPU
@@ -467,11 +486,11 @@ static char *compile(jl_litert_model *m, const char *path, const jl_litert_optio
   // so a compile for one says what it does there, partitions and all.
   bool npu = o->npu_cache_dir != NULL;
   if (npu) {
-    lrt.LiteRtSetMinLoggerSeverity(lrt.LiteRtGetDefaultLogger(), kLiteRtLogSeverityInfo);
+    log_from(kLiteRtLogSeverityInfo);
   }
   LiteRtStatus status = lrt.LiteRtCreateCompiledModel(environment_of(m), m->model, m->options, &m->compiled);
   if (npu) {
-    lrt.LiteRtSetMinLoggerSeverity(lrt.LiteRtGetDefaultLogger(), kLiteRtLogSeverityWarning);
+    log_from(kLiteRtLogSeverityWarning);
   }
   return take(status, "LiteRtCreateCompiledModel");
 }

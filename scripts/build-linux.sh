@@ -10,6 +10,9 @@
 #   headers    fetch and unpack the flavor's pinned TensorRT + CUDA headers
 #   ort        fetch onnxruntime's pinned CPU tarball for the tests and print
 #              its directory: include/ for -Xcc -I, lib/ for LD_LIBRARY_PATH
+#   litert     fetch LiteRT's pinned wheel, the one install.sh unpacks for an
+#              AMD or Intel GPU, and print the directory of its two libraries
+#              (--litert-libs, $JETLINK_LITERT_DIR)
 #   shim       compile CTrt/jl_trt.cpp against them, and check it links
 #              nothing of NVIDIA's (everything is dlopened at run time)
 #   server     dist/jetlink-server-<version>-<flavor>.tar.gz and .sha256
@@ -44,7 +47,7 @@ die() {
 }
 
 usage() {
-  sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -62,13 +65,19 @@ ORT_VERSION=$(sed -n 's/^onnxruntime==//p' "$ROOT/JetlinkKit/Scripts/fixture-pin
 # Microsoft.ML.OnnxRuntime, repacked in the layout of the official tarball.
 ORT_RELEASES=https://github.com/zoompilot/jetlink/releases/download/onnxruntime-$ORT_VERSION
 
+# Google's ai-edge-litert wheels of the release CLiteRt's headers are, from
+# PyPI: install.sh pins the same x86_64 one
+LITERT_PYPI=https://files.pythonhosted.org/packages
+
 # Sets BUNDLE (its cache directory's name) and DEBS ("url sha256" each), and
 # ORT: onnxruntime's tarball ("url sha256"), whose C headers COrt
-# compiles against; the server opens the library at run time.
+# compiles against; the server opens the library at run time. LITERT is
+# LiteRT's wheel ("url sha256").
 pins() {
   case $FLAVOR in
   aarch64)
     ORT="$ORT_RELEASES/onnxruntime-linux-aarch64-$ORT_VERSION.tgz 648e7019bf746e86105c2cf934673c4bb5e2f6d4dc2ecc8367159bd447fed232"
+    LITERT="$LITERT_PYPI/4f/ef/be6341bb3cc935e47a521ea1a173a022d1680d309545579a12dbc739df40/ai_edge_litert-2.2.0-cp312-cp312-manylinux_2_27_aarch64.whl 6d3fe2047461fbdd251425960be7a3674dbbf707bd019a01ffe6eb43cc653434"
     BUNDLE=trt10.3.0.30-cuda12.6-aarch64
     DEBS=(
       "$JETSON/t/tensorrt/libnvinfer-headers-dev_10.3.0.30-1+cuda12.5_arm64.deb 40a4fa566218f71176144a0eafa5aef8cf0af7ee9211b20487f1970d5344bbb8"
@@ -79,6 +88,7 @@ pins() {
     ;;
   x86_64)
     ORT="$ORT_RELEASES/onnxruntime-linux-x64-$ORT_VERSION.tgz 8378a201a9081f5f203242589f8897aa4bcfc0f5f1da05253b682f80ac4cb884"
+    LITERT="$LITERT_PYPI/fa/bc/c4788c401cbe1bb082cb09220b1e35ae8a8f89451b494f4e151a8c93bf4f/ai_edge_litert-2.2.0-cp312-cp312-manylinux_2_27_x86_64.whl 4e151f07229b2f714f9b34ea42a9cacffc98953b1f6e832adee4479f6b81f50a"
     # 11.x keeps NvOnnxParser.h in libnvonnxparsers-dev, not the headers package
     BUNDLE=trt11.3.0.99-cuda13.4-x86_64
     DEBS=(
@@ -145,6 +155,20 @@ ort_headers() {
 step_ort() {
   ort_headers
   ort_dir
+}
+
+# libLiteRt.so and its WebGPU accelerator, out of the wheel, which is a zip
+step_litert() {
+  local url=${LITERT% *} file dir
+  dir=$CACHE/$(basename "$url" .whl)
+  if [[ ! -f $dir/.complete || $(cat "$dir/.complete") != "$LITERT" ]]; then
+    file=$(fetch_pinned "$url" "${LITERT#* }")
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    unzip -q -j -o "$file" ai_edge_litert/libLiteRt.so ai_edge_litert/libLiteRtWebGpuAccelerator.so -d "$dir"
+    echo "$LITERT" >"$dir/.complete"
+  fi
+  echo "$dir"
 }
 
 step_headers() {
@@ -258,7 +282,7 @@ native_c() {
 # The image a step needs, or "" to run it here.
 image_for() {
   case $1 in
-  headers | ort) echo "" ;;
+  headers | ort | litert) echo "" ;;
   server) in_swift_container && echo "" || echo "$SWIFT_IMAGE" ;;
   *) [[ $FORCE_CONTAINER == 0 ]] && native_c && echo "" || echo "$C_IMAGE" ;;
   esac
@@ -304,7 +328,7 @@ STEPS=("$@")
 [[ ${#STEPS[@]} -gt 0 ]] || STEPS=(server)
 for step in "${STEPS[@]}"; do
   case $step in
-  headers | ort | shim | server) ;;
+  headers | ort | litert | shim | server) ;;
   *) usage ;;
   esac
 done

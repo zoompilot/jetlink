@@ -5,10 +5,11 @@
 // own, and runs.
 //
 // LiteRT is opened at run time everywhere, from a directory the caller names
-// or else the loader's path: on a Mac the ai-edge-litert wheel's
-// libLiteRt.dylib, on Android the LiteRT AAR's libLiteRt.so from the app's
+// or else the loader's path: on a Mac and on Linux the ai-edge-litert wheel's
+// libLiteRt, on Android the LiteRT AAR's libLiteRt.so from the app's
 // nativeLibraryDir. LiteRT then opens its GPU accelerator from the same
-// directory (libLiteRtMetalAccelerator.dylib, libLiteRtClGlAccelerator.so),
+// directory (libLiteRtMetalAccelerator.dylib, libLiteRtClGlAccelerator.so,
+// on Linux libLiteRtWebGpuAccelerator.so, which needs the system's Vulkan),
 // and for an NPU the vendor's dispatch library and compiler plugin
 // (libLiteRtDispatch_GoogleTensor.so, libLiteRtCompilerPlugin_google_tensor.so).
 // The build needs only the 2.2.0 headers in vendor/.
