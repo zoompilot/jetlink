@@ -75,7 +75,8 @@
     func intel() throws {
       let tree = Self.xe()
       let now = Locked(100.0)
-      let telemetry = try #require(DrmTelemetry(vendorID: 0x8086, deviceID: 0xe20b, name: "Arc B580", root: tree.root, clock: { now.value }))
+      let clock: @Sendable () -> TimeInterval = { now.value }
+      let telemetry = try #require(DrmTelemetry(vendorID: 0x8086, deviceID: 0xe20b, name: "Arc B580", root: tree.root, clock: clock))
       var sample = telemetry.read()
       #expect(sample["temp_c"] as? Double == 55.0)
       #expect(sample["memory_temp_c"] as? Double == 60.0)
