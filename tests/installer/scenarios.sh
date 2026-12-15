@@ -21,6 +21,9 @@ export JETLINK_TEST_PKG_PATH=$FAKE_BIN
 # a Jetson's boot loader configuration, and its firmware's variables
 export JETLINK_TEST_EXTLINUX=/tmp/boot/extlinux/extlinux.conf JETLINK_TEST_EFIVARS=/tmp/efivars
 EXTLINUX=$JETLINK_TEST_EXTLINUX
+# the PCI devices a PC's GPU is looked for among, and where Mesa's Vulkan
+# drivers put their ICD files: none until a scenario says
+export JETLINK_TEST_PCI=/tmp/pci JETLINK_TEST_VULKAN_ICDS=/tmp/icd.d
 # the lock a native server makes to be held awake; none until a scenario says
 export JETLINK_TEST_AWAKE_LOCK=/tmp/jetlink-awake.lock
 LOCK=$JETLINK_TEST_AWAKE_LOCK
@@ -73,7 +76,7 @@ reset_box() {
     "$UNITS"/jetlink-* /etc/udev/rules.d/99-jetlink-usb-wakeup.rules \
     /etc/systemd/journald.conf.d/60-jetlink.conf "$FAKE_STATE" "$FAKE_LOG" "$FAKE_BIN" \
     /etc/nv_tegra_release /etc/nvpmodel.conf /tmp/dt-model /tmp/mem-sleep /etc/apt/sources.list.d/nvidia-container-toolkit.list \
-    "$LOCK" /tmp/secure-boot /tmp/boot /tmp/efivars
+    "$LOCK" /tmp/secure-boot /tmp/boot /tmp/efivars /tmp/pci /tmp/icd.d /tmp/drivers
   cp /tmp/fstab.orig /etc/fstab
   mkdir -p "$FAKE_STATE"
   echo "Linux version 6.8.0-fake (gcc) #1 SMP" >/tmp/proc-version
@@ -87,7 +90,8 @@ reset_box() {
   unset FAKE_ARCH FAKE_SMI FAKE_PUBLISHED FAKE_PM_REBOOT FAKE_SERVER_BROKEN FAKE_GPU_BROKEN \
     FAKE_TRT10 FAKE_NO_CURL FAKE_ROOT_FREE_GB FAKE_IMAGE_GB FAKE_DOWNLOAD_FAILS FAKE_BAD_SUM FAKE_NO_PLUGIN \
     FAKE_DOCKER_STUCK FAKE_BAD_WHEEL FAKE_SERVER_CRASHLOOP FAKE_PRELOAD FAKE_SERVER_OLD FAKE_DOWNLOAD_HANG \
-    FAKE_DOCKER_ROOT FAKE_OTHER_FS FAKE_KERNEL FAKE_GLIBC FAKE_PACMAN_STALE FAKE_UEFI_LOCKED JETLINK_TEST_PRELOAD_S
+    FAKE_DOCKER_ROOT FAKE_OTHER_FS FAKE_KERNEL FAKE_GLIBC FAKE_PACMAN_STALE FAKE_UEFI_LOCKED JETLINK_TEST_PRELOAD_S \
+    FAKE_LITERT_BROKEN FAKE_BAD_LITERT_WHEEL
   export JETLINK_REPO_URL=file:///tmp/repo FAKE_LATEST=v0.10.0 JETLINK_TEST_SYSTEMD_RUN=/tmp
 }
 
@@ -194,6 +198,36 @@ pc() {  # pc DRIVER
 }
 
 wsl() { echo "Linux version 6.6.87.2-microsoft-standard-WSL2 (root@fake) #1 SMP" >/tmp/proc-version; }
+
+# pci_gpu SLOT VENDOR DEVICE DRIVER [VRAM_BYTES]: a display controller in the
+# PCI devices the installer reads, bound to DRIVER ("" for none)
+pci_gpu() {
+  local d="/tmp/pci/$1"
+  mkdir -p "$d"
+  echo 0x030000 >"$d/class"
+  echo "$2" >"$d/vendor"
+  echo "$3" >"$d/device"
+  [ -z "${5:-}" ] || echo "$5" >"$d/mem_info_vram_total"
+  if [ -n "$4" ]; then
+    mkdir -p "/tmp/drivers/$4"
+    ln -s "/tmp/drivers/$4" "$d/driver"
+  fi
+}
+
+amd_pc() {  # amd_pc [DRIVER]: an RX 7800 XT, on amdgpu unless DRIVER says
+  export FAKE_ARCH=x86_64
+  pci_gpu 0000:03:00.0 0x1002 0x747e "${1-amdgpu}" 17163091968
+}
+
+# an Arc B580 on xe beside Intel's integrated GPU, with the Vulkan loader and
+# Intel's Mesa driver already installed
+intel_pc() {
+  export FAKE_ARCH=x86_64
+  pci_gpu 0000:00:02.0 0x8086 0xa780 i915
+  pci_gpu 0000:03:00.0 0x8086 0xe20b xe
+  echo 1.3.275 >"$FAKE_STATE/pkg-libvulkan1"
+  mkdir -p /tmp/icd.d && echo '{}' >/tmp/icd.d/intel_icd.x86_64.json
+}
 
 with_docker() { ln -sf "$SRC/tests/installer/fake.sh" "$FAKE_BIN/docker"; }
 
@@ -351,6 +385,20 @@ echo "NVIDIA's license" >"/tmp/wheel/tensorrt_cu13_libs-$PC_TRT.dist-info/licens
 (cd /tmp/wheel && zip -q -r "/tmp/pypi/${PC_TRT_WHEEL##*/}" .)
 JETLINK_TEST_TRT_SHA256="$(sha256sum "/tmp/pypi/${PC_TRT_WHEEL##*/}" | cut -d' ' -f1)"
 export JETLINK_TEST_TRT_SHA256
+# Google's LiteRT wheel, the same way: its two libraries the server opens, and
+# the Python package's files around them, which stay in the wheel
+LITERT="$(sed -n 's/^LITERT=//p' "$SRC/install.sh")"
+LITERT_WHEEL="$(sed -n 's/^LITERT_WHEEL=//p' "$SRC/install.sh")"
+LITERT_DIR=/opt/jetlink/litert/$LITERT
+rm -rf /tmp/wheel
+mkdir -p /tmp/wheel/ai_edge_litert/vendors/qualcomm "/tmp/wheel/ai_edge_litert-$LITERT.dist-info"
+for f in libLiteRt.so libLiteRtWebGpuAccelerator.so libpywrap_litert_common.so __init__.py vendors/qualcomm/libLiteRtCompilerPlugin_Qualcomm.so; do
+  echo "stand-in $f" >"/tmp/wheel/ai_edge_litert/$f"
+done
+echo "Name: ai-edge-litert" >"/tmp/wheel/ai_edge_litert-$LITERT.dist-info/METADATA"
+(cd /tmp/wheel && zip -q -r "/tmp/pypi/${LITERT_WHEEL##*/}" .)
+JETLINK_TEST_LITERT_SHA256="$(sha256sum "/tmp/pypi/${LITERT_WHEEL##*/}" | cut -d' ' -f1)"
+export JETLINK_TEST_LITERT_SHA256
 
 scenario "JetPack 7.2 Jetson, always-on power, fresh install"
 reset_box; jetson 39 2.1
@@ -1378,6 +1426,140 @@ expect_out "TensorRT from apt stays installed; to remove it: sudo apt remove lib
 # NVIDIA's wheel for TensorRT as on Ubuntu, and the driver installed on
 # Ubuntu's and Arch's families, or printed as the distribution's
 # documentation gives it elsewhere.
+scenario "PC with an AMD GPU: Vulkan from apt, LiteRT from its wheel, the server on LiteRT"
+reset_box; amd_pc
+# questions: start at boot?, web page port, its password, go ahead?
+run_installer curl 'y\n\n\ny\n'
+expect_rc 0
+expect_out "AMD GPU (1002:747e)"
+expect_out "Kernel driver amdgpu"
+expect_out "AMD and Intel GPUs are new in Jetlink"
+expect_out "Install the Vulkan driver"
+expect_out "Download Google's LiteRT $LITERT into $LITERT_DIR"
+expect_no_out "TensorRT"
+expect_ran "$(apt_install "libvulkan1 mesa-vulkan-drivers")"
+expect_ran "$LITERT_WHEEL"
+expect_not_ran "pypi.nvidia.com"
+expect_not_ran "ubuntu-drivers"
+expect_file "$LITERT_DIR/libLiteRt.so"
+expect_file "$LITERT_DIR/libLiteRtWebGpuAccelerator.so"
+expect_no_file "$LITERT_DIR/libpywrap_litert_common.so"
+expect_no_file "$LITERT_DIR/__init__.py"
+expect_no_file /opt/jetlink/litert/.new
+expect_no_file /opt/jetlink/tensorrt
+expect_ran "jetlink-server backends --backend litert --litert-libs $LITERT_DIR"
+expect_out "The server can use the GPU: LiteRT 2.2.0 on gpu-AMD_Radeon_RX_7800_XT"
+expect_in /etc/jetlink/server.env "JETLINK_BACKEND=litert"
+expect_in /etc/jetlink/server.env "JETLINK_LITERT=\"--litert-libs $LITERT_DIR\""
+expect_in /etc/jetlink/server.env 'JETLINK_TENSORRT=""'
+# the server waits for this card's driver at boot
+expect_in "$UNITS/jetlink-server.service.d/20-gpu.conf" "/sys/bus/pci/devices/0000:03:00.0/drm"
+expect_no_file "$UNITS/jetlink-server.service.d/20-jetson-gpu.conf"
+jetlink status >/tmp/status.txt 2>&1
+expect_in /tmp/status.txt "server         0.10.0 (LiteRT $LITERT)"
+jetlink run >/dev/null 2>&1
+expect_ran "jetlink-server --usb --backend litert --cache /var/lib/jetlink --sleep-after 0 --status-port 5600 --web-auth /etc/jetlink/web-auth.json --litert-libs $LITERT_DIR"
+jetlink models prepare some-model >/dev/null 2>&1
+expect_ran "jetlink-server models prepare --cache /var/lib/jetlink --litert-libs $LITERT_DIR some-model"
+systemctl start jetlink-server
+# an update downloads nothing it has; a LiteRT from before this one goes
+mkdir -p /opt/jetlink/litert/2.1.0 && echo old >/opt/jetlink/litert/2.1.0/libLiteRt.so
+: >"$FAKE_LOG"
+cli update
+expect_rc 0
+expect_not_ran "files.pythonhosted.org"
+expect_not_ran "mesa-vulkan-drivers"
+expect_file "$LITERT_DIR/libLiteRt.so"
+expect_no_file /opt/jetlink/litert/2.1.0
+# uninstall takes LiteRT with the rest
+run_installer checkout 'y\nn\n' --uninstall
+expect_rc 0
+expect_no_file /opt/jetlink
+
+scenario "An Intel Arc beside Intel's integrated GPU: the card, on xe, with the Vulkan driver it has"
+reset_box; intel_pc
+run_installer curl '' --yes
+expect_rc 0
+expect_out "Intel GPU (8086:e20b)"
+expect_out "Kernel driver xe"
+expect_no_out "Install the Vulkan driver"
+expect_not_ran "mesa-vulkan-drivers"
+expect_file "$LITERT_DIR/libLiteRt.so"
+expect_in "$UNITS/jetlink-server.service.d/20-gpu.conf" "/sys/bus/pci/devices/0000:03:00.0/drm"
+expect_in /etc/jetlink/install.conf "8086:e20b"
+
+scenario "A GPU no kernel driver has taken: Ubuntu's newer kernel on a yes; elsewhere the way there"
+reset_box; amd_pc ''
+run_installer curl 'y\n'
+expect_rc 0
+expect_out "No kernel driver for it"
+expect_out "Install Ubuntu's newer kernel (linux-generic-hwe-24.04) now?"
+expect_ran "apt-get -o DPkg::Lock::Timeout=900 -y install --install-recommends linux-generic-hwe-24.04"
+expect_out "Restart the computer, then run the installer again"
+expect_no_file /etc/jetlink/server.env
+reset_box; amd_pc ''; distro fedora
+run_installer curl '' --yes
+expect_rc 1
+expect_out "Update to a newer kernel"
+expect_no_file /etc/jetlink/server.env
+reset_box; amd_pc radeon
+run_installer curl '' --yes
+expect_rc 1
+expect_out "runs on the radeon kernel driver, which has no Vulkan"
+
+scenario "LiteRT that cannot see the GPU fails with Mesa advice, before anything changes"
+reset_box; amd_pc
+FAKE_LITERT_BROKEN=1 run_installer curl '' --yes
+expect_rc 1
+expect_out "The Jetlink server cannot use the GPU: Vulkan lists only llvmpipe"
+expect_out "vulkaninfo --summary"
+expect_out "ppa:kisak/kisak-mesa"
+expect_no_file "$UNITS/jetlink-server.service"
+expect_no_file /opt/jetlink/current
+
+scenario "a damaged LiteRT download is refused, and nothing of it is left"
+reset_box; amd_pc
+FAKE_BAD_LITERT_WHEEL=1 run_installer curl '' --yes
+expect_rc 1
+expect_out "The LiteRT download is damaged: its checksum does not match."
+expect_no_file /opt/jetlink/litert/.new
+expect_no_file "$LITERT_DIR"
+
+scenario "a server from before LiteRT ran on Linux GPUs is refused on an AMD GPU"
+reset_box; amd_pc
+old=/tmp/old-unit/jetlink-server-0.11.0
+rm -rf /tmp/old-unit && mkdir -p "$old/bin" "$old/share/jetlink/systemd" "$old/share/jetlink/udev"
+ln -s "$SRC/tests/installer/fake.sh" "$old/bin/jetlink-server"
+echo 0.11.0 >"$old/VERSION"
+# shellcheck disable=SC2016  # the unit's variable, not the shell's
+sed 's/ \$JETLINK_LITERT//; /JETLINK_LITERT/d' "$SRC/scripts/jetlink-server.service" >"$old/share/jetlink/systemd/jetlink-server.service"
+tar -czf /tmp/old-unit/jetlink-server-0.11.0-linux-x86_64.tar.gz -C /tmp/old-unit jetlink-server-0.11.0
+run_installer checkout '' --yes --binary /tmp/old-unit/jetlink-server-0.11.0-linux-x86_64.tar.gz
+expect_rc 1
+expect_out "The Jetlink server 0.11.0 runs on NVIDIA GPUs only."
+expect_no_file /opt/jetlink/current
+
+scenario "Arch and openSUSE with an AMD GPU: the Vulkan driver by their own names"
+reset_box; amd_pc; distro arch
+run_installer curl '' --yes
+expect_rc 0
+expect_ran "pacman -S --needed --noconfirm vulkan-icd-loader vulkan-radeon"
+expect_in /etc/jetlink/server.env "JETLINK_BACKEND=litert"
+reset_box; amd_pc; distro tumbleweed
+run_installer curl '' --yes
+expect_rc 0
+expect_ran "zypper --non-interactive install libvulkan1 libvulkan_radeon"
+
+scenario "No GPU at all, or only an AMD one in WSL, is refused"
+reset_box; export FAKE_ARCH=x86_64
+run_installer curl '' --yes
+expect_rc 1
+expect_out "No NVIDIA, AMD or Intel GPU found."
+reset_box; amd_pc; wsl
+run_installer curl '' --yes
+expect_rc 1
+expect_out "In Windows (WSL), Jetlink needs an NVIDIA GPU"
+
 scenario "Fedora: base packages from dnf, and the driver's steps printed"
 reset_box; pc 575.64.03; distro fedora
 run_installer curl '' --yes
