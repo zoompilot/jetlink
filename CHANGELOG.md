@@ -2,7 +2,7 @@
 Jetlink v0.11.1
 ===============
 **Linux PC**
-* **AMD and Intel graphics cards are supported.** Models now run on PCs without an NVIDIA card, through Vulkan.
+* **AMD and Intel graphics cards are supported.** Models now run on PCs without an NVIDIA card, through Vulkan. Thanks @a_wild_noah on Discord!
 * The installer sets up AMD and Intel cards, so Vulkan and LiteRT need no manual install.
 * The installer offers a newer kernel when the card has no driver yet.
 * The web page and the comma show the card's temperature, clocks and fan, the same as on NVIDIA.
