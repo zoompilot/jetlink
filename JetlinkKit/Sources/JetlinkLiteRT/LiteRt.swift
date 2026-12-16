@@ -18,13 +18,18 @@ public enum LiteRtRuntime {
   /// holds libLiteRt and its GPU accelerator side by side.
   public static let directoryVariable = "JETLINK_LITERT_DIR"
 
+  /// $JETLINK_LITERT_DIR, nil when unset or empty.
+  public static var environmentDirectory: String? {
+    ProcessInfo.processInfo.environment[directoryVariable].flatMap { $0.isEmpty ? nil : $0 }
+  }
+
   /// Opens LiteRT and makes the process's environment, or throws why it
   /// cannot, in words an app can show. `directory` holds LiteRT's
   /// libraries, as the Android app's nativeLibraryDir does. Nil falls back to
   /// $JETLINK_LITERT_DIR, then to the loader's path. The first open that
   /// succeeds decides for the process; later calls return at once.
   public static func load(directory: URL? = nil) throws {
-    let path = directory?.path ?? ProcessInfo.processInfo.environment[directoryVariable]
+    let path = directory?.path ?? environmentDirectory
     try LiteRtError.check(jl_litert_open(path))
   }
 

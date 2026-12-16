@@ -57,6 +57,8 @@ load() {
   . "$CONF"
   # shellcheck disable=SC1090
   . "$ENV_FILE"
+  # the unit's own default, for a server.env from before the installer wrote it
+  : "${JETLINK_BACKEND:=trt}"
   set +a
 }
 
@@ -100,16 +102,22 @@ version_line() {
   fi
 }
 
-# The binary's own version, and the TensorRT it loads: a PC's copy, whose
-# directory is named for its version, else JetPack's package.
+# The binary's own version, and what runs the model: LiteRT on an AMD or
+# Intel GPU, else the TensorRT it loads, a PC's copy, whose directory is named
+# for its version, else JetPack's package.
 server_line() {
-  local version trt="${JETLINK_TENSORRT##*/}"
+  local version trt="${JETLINK_TENSORRT##*/}" runtime lib
   version="$("$SERVER" --version 2>/dev/null | head -n 1 || true)"
-  # JetPack 7.2.2 keeps libnvinfer10 beside 11: ask for the one this server opens
-  local lib=libnvinfer10
-  if [ -z "$trt" ] && grep -aq 'libnvinfer\.so\.11' "$SERVER" 2>/dev/null; then lib=libnvinfer11; fi
-  [ -n "$trt" ] || trt="$(dpkg-query -W -f '${Version}\n' "$lib" 2>/dev/null | head -n 1 || true)"
-  echo "${version:-missing from $SERVER}${trt:+ ${D}(TensorRT ${trt%%-*})${N}}"
+  if [ -n "${JETLINK_LITERT:-}" ]; then
+    runtime="LiteRT ${JETLINK_LITERT##*/}"
+  else
+    # JetPack 7.2.2 keeps libnvinfer10 beside 11: the one this build opens
+    lib=libnvinfer10
+    [ "${JETLINK_FLAVOR:-}" != linux-aarch64-trt11 ] || lib=libnvinfer11
+    [ -n "$trt" ] || trt="$(dpkg-query -W -f '${Version}\n' "$lib" 2>/dev/null | head -n 1 || true)"
+    runtime="${trt:+TensorRT ${trt%%-*}}"
+  fi
+  echo "${version:-missing from $SERVER}${runtime:+ ${D}($runtime)${N}}"
 }
 
 # The web page, by name and by address: a phone often cannot resolve .local.
@@ -177,9 +185,9 @@ cmd_models() {
     exit 1
   fi
   # --cache is each subcommand's option, so it follows the subcommand's name,
-  # and prepare builds with a PC's own TensorRT as the server does
+  # and prepare builds with a PC's own TensorRT, or LiteRT, as the server does
   local trt=()
-  [ "${1:-}" != prepare ] || read -ra trt <<<"${JETLINK_TENSORRT:-}"
+  [ "${1:-}" != prepare ] || read -ra trt <<<"${JETLINK_TENSORRT:-} ${JETLINK_LITERT:-}"
   case "${1:--}" in
     -*) exec "$SERVER" models "$@" ;;
     *) exec "$SERVER" models "$1" --cache "$JETLINK_CACHE_DIR" "${trt[@]}" "${@:2}" ;;

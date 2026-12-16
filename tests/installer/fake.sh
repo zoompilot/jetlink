@@ -22,6 +22,14 @@ printf '%s %s%s\n' "$name" "$*" "$held" >>"${FAKE_LOG:-/tmp/fake.log}"
 pkg() { cat "$state/pkg-$1" 2>/dev/null; }
 # libcurl, installed under whatever name the package manager gives it
 libcurl_in() { echo 8.5.0 >"$state/pkg-libcurl4"; }
+# the Vulkan loader, and Mesa's drivers, which put their ICD files where the
+# loader looks: AMD's (RADV) and Intel's (ANV), together or one at a time
+vulkan_in() { echo 1.3.275 >"$state/pkg-libvulkan1"; }
+icd_in() {
+  local icds="${JETLINK_TEST_VULKAN_ICDS:-/tmp/icd.d}" v
+  mkdir -p "$icds"
+  for v in "$@"; do echo '{"ICD": {}}' >"$icds/${v}_icd.x86_64.json"; done
+}
 # The images Docker has, a "REPOSITORY TAG ID" line each, from $state/images,
 # where a line is "repo:tag", or "repo:tag id" for an ID the scenario names.
 # An untagged image is repo:<none>, or <none>:<none> with no repository.
@@ -68,6 +76,10 @@ case "$name" in
     for arg in "$@"; do
       case "$arg" in
         libcurl|libcurl4|curl) libcurl_in ;;
+        vulkan-loader|vulkan-icd-loader|libvulkan1) vulkan_in ;;
+        mesa-vulkan-drivers) icd_in radeon intel ;;
+        vulkan-radeon|libvulkan_radeon) icd_in radeon ;;
+        vulkan-intel|libvulkan_intel) icd_in intel ;;
       esac
     done ;;
 
@@ -90,6 +102,8 @@ case "$name" in
         libnvinfer11|libnvonnxparsers11|libnvinfer-plugin11) echo "$TRT11" >"$state/pkg-$arg" ;;
         libnvinfer*=*|libnvonnxparsers*=*) echo "${arg#*=}" >"$state/pkg-${arg%%=*}" ;;
         libcurl4) libcurl_in ;;
+        libvulkan1) vulkan_in ;;
+        mesa-vulkan-drivers) icd_in radeon intel ;;
       esac
     done ;;
 
@@ -125,6 +139,7 @@ case "$name" in
     if [ "${FAKE_NO_CURL:-0}" = 0 ] || pkg libcurl4 >/dev/null; then
       printf '\tlibcurl.so.4 (libc6) => /usr/lib/libcurl.so.4\n'
     fi
+    pkg libvulkan1 >/dev/null && printf '\tlibvulkan.so.1 (libc6) => /usr/lib/libvulkan.so.1\n'
     for m in 10 11; do
       pkg "libnvinfer$m" >/dev/null && printf '\tlibnvinfer.so.%s (libc6) => /usr/lib/libnvinfer.so.%s\n' "$m" "$m"
       pkg "libnvonnxparsers$m" >/dev/null && printf '\tlibnvonnxparser.so.%s (libc6) => /usr/lib/libnvonnxparser.so.%s\n' "$m" "$m"
@@ -222,6 +237,15 @@ case "$name" in
     case "${1:-}" in
       --version) cat "$home/VERSION" ;;
       backends)
+        if [[ " $* " == *" --backend litert "* ]]; then
+          # LiteRT on the Vulkan GPU, or what Vulkan lists without its driver
+          if [ "${FAKE_LITERT_BROKEN:-0}" = 1 ]; then
+            echo "litert: not usable: Vulkan lists only llvmpipe (LLVM 19.1.1, 256 bits), CPU renderer, 10005:0000, driver 0.0.1: no GPU LiteRT can run on"
+            exit 1
+          fi
+          echo "litert: usable: LiteRT 2.2.0 on gpu-AMD_Radeon_RX_7800_XT__RADV_NAVI32__abcdef01 (AMD Radeon RX 7800 XT (RADV NAVI32), discrete, 1002:747e, driver 25.0.7)"
+          exit 0
+        fi
         if [ "${FAKE_GPU_BROKEN:-0}" = 1 ]; then
           echo "trt: not usable: no CUDA driver: libcuda.so.1: cannot open shared object file: No such file or directory"
           echo "ort: not usable: libonnxruntime.so: cannot open shared object file: No such file or directory"
@@ -402,6 +426,11 @@ case "$name" in
             fi ;;
         esac
         cp "$file" "$out" ;;
+      https://files.pythonhosted.org/*.whl)
+        # PyPI: Google's LiteRT wheel, the stand-in scenarios.sh made
+        file="/tmp/pypi/${url##*/}"
+        [ -f "$file" ] || { echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; }
+        if [ "${FAKE_BAD_LITERT_WHEEL:-0}" = 1 ]; then echo "not the wheel" >"$out"; else cp "$file" "$out"; fi ;;
       https://pypi.nvidia.com/*.whl)
         # NVIDIA's wheel index: the stand-in scenarios.sh made, or a damaged one
         file="/tmp/pypi/${url##*/}"

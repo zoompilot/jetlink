@@ -53,6 +53,13 @@ see [From a checkout](#from-a-checkout).
 
 <a id="docker-nvidia-laptops-and-desktops"></a>
 
+## Linux (AMD or Intel GPU)
+
+The installer sets this up too: [AMD and Intel GPUs](linux-pc.md#amd-and-intel-gpus).
+From a checkout, LiteRT's libraries come from its wheel:
+`scripts/build-linux.sh linux-x86_64 litert` fetches the installer's pinned one
+and prints the folder to pass as `--litert-libs`.
+
 ## Windows (NVIDIA GPU)
 
 Untested. Run the Linux installer in Ubuntu 22.04 or 24.04 on WSL2:

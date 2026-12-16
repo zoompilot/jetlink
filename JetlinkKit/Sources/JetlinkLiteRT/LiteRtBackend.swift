@@ -93,6 +93,8 @@ public final class LiteRtBackend: EngineBackend {
   /// good for; "" where the app names none.
   private let firmware: String
   private let log = ServerLog(category: "litert")
+  /// The Vulkan GPU LiteRT runs on, on a Linux PC; nil elsewhere.
+  public let vulkan: VulkanGPU?
 
   /// `libraries` is the directory holding libLiteRt and its GPU
   /// accelerator, the Android app's nativeLibraryDir; nil reads
@@ -101,20 +103,32 @@ public final class LiteRtBackend: EngineBackend {
   /// compiled programs are for; nil is HostChip's name for this machine.
   /// `firmware` is Android's Build.FINGERPRINT: the NPU's compiler is part
   /// of the system, so the NPU's artifacts are for one system build.
-  public init(profile: LiteRtProfile, preparer: any ModelPreparer, libraries: URL? = nil, chip: String? = nil, firmware: String? = nil) {
+  ///
+  /// `vulkan` is the GPU a Linux PC runs LiteRT's WebGPU accelerator on
+  /// (`VulkanGPU.forLiteRT`): the chip, unless one is named, and what the
+  /// server reads the GPU's sensors from.
+  public init(
+    profile: LiteRtProfile, preparer: any ModelPreparer, libraries: URL? = nil, chip: String? = nil, firmware: String? = nil,
+    vulkan: VulkanGPU? = nil
+  ) {
     self.profile = profile
     self.preparer = preparer
     self.libraries = libraries
-    self.chip = HostChip.resolve(chip)
+    self.chip = HostChip.resolve(chip ?? vulkan?.chip)
     self.firmware = firmware ?? ""
+    self.vulkan = vulkan
   }
 
-  /// The GPU accelerator's library, which LiteRT opens from beside its own.
+  /// The GPU accelerator's library, which LiteRT opens from beside its own:
+  /// Metal's on Apple platforms, OpenCL's on Android, and on Linux WebGPU's,
+  /// which runs on the system's Vulkan.
   static var gpuLibrary: String {
     #if os(macOS) || os(iOS)
       "libLiteRtMetalAccelerator.dylib"
-    #else
+    #elseif os(Android)
       "libLiteRtClGlAccelerator.so"
+    #else
+      "libLiteRtWebGpuAccelerator.so"
     #endif
   }
 

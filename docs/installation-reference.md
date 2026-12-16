@@ -24,6 +24,17 @@ the [server command](#the-server-command) and custom integrations.
     sha256), unpacked to `/opt/jetlink/tensorrt/11.3.0.99` (2.7 GB). The
     service passes that folder to the server with `--tensorrt-libs`, and later
     server versions reuse it. Only the NVIDIA driver comes from the system.
+- PC with an AMD or Intel GPU instead: no TensorRT. Installs the Vulkan
+  loader and Mesa's Vulkan driver for the GPU if missing (`libvulkan1` and
+  `mesa-vulkan-drivers` on apt, `vulkan-loader` and `mesa-vulkan-drivers` on
+  dnf, `vulkan-icd-loader` and `vulkan-radeon` or `vulkan-intel` on pacman,
+  `libvulkan1` and `libvulkan_radeon` or `libvulkan_intel` on zypper), and
+  unpacks `libLiteRt.so` and `libLiteRtWebGpuAccelerator.so` from Google's
+  `ai-edge-litert` 2.2.0 wheel (21 MB, checked against its sha256) to
+  `/opt/jetlink/litert/2.2.0`. The service runs `--backend litert` and passes
+  that folder with `--litert-libs`. A GPU no kernel driver has taken: on
+  Ubuntu, offers `linux-generic-hwe-<release>`; elsewhere it stops and says
+  why. A drop-in has the server wait up to 30 s at boot for the card's driver.
 - Installs libcurl (the server needs it), `curl` and `git` if missing, and
   `unzip` on a PC, from the distribution's package manager: apt, dnf, pacman
   or zypper. A PC with another installs when they are already there.
@@ -74,7 +85,7 @@ The installer is the supported path. Its pieces, from a release tarball, on
 any systemd distribution with glibc 2.35 or newer:
 
 1. libcurl (`libcurl4` on apt and zypper, `libcurl` on dnf, in `curl` on
-   pacman), and TensorRT:
+   pacman), and TensorRT, or for an AMD or Intel GPU, LiteRT:
    - Jetson: `sudo apt install libnvinfer10 libnvonnxparsers10 libnvinfer-plugin10`
      (`11` instead of `10` on JetPack 7.2.2).
    - PC: NVIDIA driver 580 or newer, and TensorRT 11.3.0.99's libraries from
@@ -87,6 +98,18 @@ any systemd distribution with glibc 2.35 or newer:
      sha256sum "$wheel"
      sudo unzip -j "$wheel" 'tensorrt_libs/lib*.so*' '*/LICENSE.txt' -x '*_win_*' \
        -d /opt/jetlink/tensorrt/11.3.0.99
+     ```
+
+   - AMD or Intel GPU: the Vulkan loader and Mesa's driver
+     (`sudo apt install libvulkan1 mesa-vulkan-drivers`), and LiteRT's two
+     libraries from Google's wheel. Its sha256 must equal `LITERT_SHA256` at
+     the top of `install.sh`; the URL is its `LITERT_WHEEL`:
+
+     ```bash
+     curl -fLO "$LITERT_WHEEL"
+     sha256sum ai_edge_litert-2.2.0-*.whl
+     sudo unzip -j ai_edge_litert-2.2.0-*.whl ai_edge_litert/libLiteRt.so \
+       ai_edge_litert/libLiteRtWebGpuAccelerator.so -d /opt/jetlink/litert/2.2.0
      ```
 
 2. The tarball in `/opt/jetlink/<version>`, and `current` pointing at it:
@@ -103,8 +126,10 @@ any systemd distribution with glibc 2.35 or newer:
    ```bash
    sudo mkdir -p /etc/jetlink
    echo JETLINK_CACHE_DIR=/var/lib/jetlink | sudo tee /etc/jetlink/server.env
-   # a PC only
+   # a PC with an NVIDIA GPU
    echo 'JETLINK_TENSORRT="--tensorrt-libs /opt/jetlink/tensorrt/11.3.0.99"' | sudo tee -a /etc/jetlink/server.env
+   # a PC with an AMD or Intel GPU
+   printf '%s\n' JETLINK_BACKEND=litert 'JETLINK_LITERT="--litert-libs /opt/jetlink/litert/2.2.0"' | sudo tee -a /etc/jetlink/server.env
    ```
 
 4. `share/jetlink/systemd/jetlink-server.service` from the tarball in
@@ -131,17 +156,19 @@ the service with `systemctl` and reads its log with
 ### The service
 
 `jetlink-server.service` runs
-`/opt/jetlink/current/bin/jetlink-server --usb --backend trt --web-auth /etc/jetlink/web-auth.json`
+`/opt/jetlink/current/bin/jetlink-server --usb --backend $JETLINK_BACKEND --web-auth /etc/jetlink/web-auth.json`
 as root, and starts it again 2 seconds after it exits. Its settings come from
 `/etc/jetlink/server.env`:
 
 | Key | Passed as | The installer sets it to |
 | --- | --- | --- |
+| `JETLINK_BACKEND` | `--backend` (`trt` when unset) | `trt`; `litert` on a PC with an AMD or Intel GPU |
 | `JETLINK_CACHE_DIR` | `--cache` | `/mnt/data/jetlink` on a Jetson, `/var/lib/jetlink` on a PC |
 | `JETLINK_SLEEP_AFTER` | `--sleep-after` (0 when unset) | 120 for **Always on** with deep sleep, else 0 |
 | `JETLINK_STATUS_PORT` | `--status-port` (0 when unset) | the web page's port, 5600 by default |
 | `JETLINK_POWEROFF` | `--poweroff`, or nothing | `--poweroff` on a Jetson whose battery answer was Yes |
-| `JETLINK_TENSORRT` | `--tensorrt-libs DIR`, or nothing | the TensorRT folder on a PC; empty on a Jetson |
+| `JETLINK_TENSORRT` | `--tensorrt-libs DIR`, or nothing | the TensorRT folder on an NVIDIA PC; empty on a Jetson |
+| `JETLINK_LITERT` | `--litert-libs DIR`, or nothing | the LiteRT folder on an AMD or Intel PC; empty elsewhere |
 
 - The installer also writes `JETLINK_JETSON`, `JETLINK_FLAVOR` and
   `JETLINK_SERVER_VERSION` there, for the `jetlink` command.
@@ -150,8 +177,8 @@ as root, and starts it again 2 seconds after it exits. Its settings come from
   put anything else, such as `JETLINK_USB_LPM=1`, in a drop-in
   (`sudo systemctl edit jetlink-server`, then `Environment=JETLINK_USB_LPM=1`
   under `[Service]`).
-- Its own drop-ins wait for the cache's mount and, on a Jetson, for the GPU's
-  driver.
+- Its own drop-ins wait for the cache's mount and, on a Jetson or a PC with
+  an AMD or Intel GPU, for the GPU's driver.
 
 `jetlink run` runs the service's command line, with those settings, in the
 terminal instead (it stops the service first; Ctrl-C stops it). Extra flags go
@@ -273,9 +300,10 @@ stop any server using the same cache first.
 | `--port N` | `5599` | The TCP port. |
 | `--dial HOST[:PORT]` | none | Also dial this address and serve it, as the phone apps dial the comma (`192.168.60.1:5599`) over its USB network interface. |
 | `--cache DIR` | [see below](#cache-folder-and-environment) | Models and prepared engines. |
-| `--backend B` | `auto` | `auto` takes TensorRT where it loads, else ONNX Runtime; `trt` or `ort` that cannot run here is an error. The service passes `trt`, so a machine without TensorRT fails loudly instead of serving from the CPU. |
-| `--device D` | per backend | `trt`: the CUDA device index (0). `ort`: `ane` (default), `ane-both`, `ane-whole`, `coreml` or `cpu` on a Mac; `cpu` on Linux. |
+| `--backend B` | `auto` | `auto` takes TensorRT where it loads, then on Linux LiteRT on a Vulkan GPU, else ONNX Runtime; `trt`, `litert` or `ort` that cannot run here is an error. The service passes `trt` (`litert` on an AMD or Intel GPU), so a machine without it fails loudly instead of serving from the CPU. |
+| `--device D` | per backend | `trt`: the CUDA device index (0). `ort`: `ane` (default), `ane-both`, `ane-whole`, `coreml` or `cpu` on a Mac; `cpu` on Linux. `litert`: `gpu` (default) or `cpu`. |
 | `--tensorrt-libs DIR` | `lib/tensorrt` beside `bin/` if it exists, else the loader path | Where TensorRT's libraries are: a PC's own copy. A Jetson's are JetPack's, on the loader path. |
+| `--litert-libs DIR` | `$JETLINK_LITERT_DIR`, else `lib/litert` beside `bin/` if it exists | Where LiteRT's `libLiteRt.so` and `libLiteRtWebGpuAccelerator.so` are. On Linux, `litert` on the GPU needs them. |
 | `--gpu-timing` | off | TensorRT: time each launch with CUDA events and log their spread every 1,200 frames. |
 | `--sleep-after S` | 0 (never) | Linux, with `--usb` only: suspend after S seconds with no comma on the bus. |
 | `--status-port P` | 0 (off) | Serve the [web page](control-protocol.md#the-web-page) on port P. |
@@ -300,8 +328,8 @@ engine again).
   here. The report goes to standard output.
 - `backends`: `--backend trt` tries TensorRT alone, so it exits 0 only with a
   usable GPU. The installer runs it before it replaces a server.
-- All three take `--backend`, `--device`, `--tensorrt-libs` and
-  `--gpu-timing`; `build` and `bench` also `--cache` and `--log-level`.
+- All three take `--backend`, `--device`, `--tensorrt-libs`, `--litert-libs`
+  and `--gpu-timing`; `build` and `bench` also `--cache` and `--log-level`.
 
 <a id="cache-folder-and-environment"></a>
 
@@ -320,6 +348,9 @@ The cache is `--cache DIR`, else `$JETLINK_CACHE`, else:
 | --- | --- |
 | `JETLINK_CACHE` | The cache folder when `--cache` is not given. |
 | `JETLINK_USB_LPM=1` | Linux: leaves USB 3 link power management on during a session, for comparing ([why it is off](#custom-usb-integrations)). |
+| `JETLINK_LITERT_DIR` | LiteRT's libraries when `--litert-libs` is not given. |
+| `MESA_VK_DEVICE_SELECT` | Linux LiteRT: the GPU to use, as `vendor:device!` (`1002:747e!`). Without it the server takes a card before an integrated GPU, never Mesa's CPU renderer (llvmpipe), and sets it so. |
+| `JETLINK_LITERT_SOFTWARE_VULKAN=1` | Tests only: lets LiteRT run on llvmpipe, where CI has no GPU. |
 | `JETLINK_FAULT_CUDA_AFTER=N` | Tests only: every frame after the first N fails as a CUDA error the process cannot recover from, to exercise the exit and restart. |
 
 ## Custom USB integrations

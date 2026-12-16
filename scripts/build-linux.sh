@@ -10,6 +10,9 @@
 #   headers    fetch and unpack the flavor's pinned TensorRT + CUDA headers
 #   ort        fetch onnxruntime's pinned CPU tarball for the tests and print
 #              its directory: include/ for -Xcc -I, lib/ for LD_LIBRARY_PATH
+#   litert     fetch LiteRT's pinned wheel, the one install.sh unpacks for an
+#              AMD or Intel GPU, and print the directory of its two libraries
+#              (--litert-libs, $JETLINK_LITERT_DIR)
 #   shim       compile CTrt/jl_trt.cpp against them, and check it links
 #              nothing of NVIDIA's (everything is dlopened at run time)
 #   server     dist/jetlink-server-<version>-<flavor>.tar.gz and .sha256
@@ -47,7 +50,7 @@ die() {
 }
 
 usage() {
-  sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -65,14 +68,22 @@ ORT_VERSION=$(sed -n 's/^onnxruntime==//p' "$ROOT/JetlinkKit/Scripts/fixture-pin
 # Microsoft.ML.OnnxRuntime, repacked in the layout of the official tarball.
 ORT_RELEASES=https://github.com/zoompilot/jetlink/releases/download/onnxruntime-$ORT_VERSION
 
+# Google's ai-edge-litert wheels of the release CLiteRt's headers are, from
+# PyPI. The x86_64 one is install.sh's own pin, read from there so CI tests
+# the wheel users get.
+LITERT_PYPI=https://files.pythonhosted.org/packages
+LITERT_X86="$(sed -n 's/^LITERT_WHEEL=//p' "$ROOT/install.sh") $(sed -n 's/^LITERT_SHA256=.*:-\([0-9a-f]*\)}"$/\1/p' "$ROOT/install.sh")"
+
 # Sets BUNDLE (its cache directory's name) and DEBS ("url sha256" each), and
 # ORT: onnxruntime's tarball ("url sha256"), whose C headers COrt
-# compiles against; the server opens the library at run time.
+# compiles against; the server opens the library at run time. LITERT is
+# LiteRT's wheel ("url sha256").
 pins() {
-  case $FLAVOR in
+  case $ARCH in
   aarch64)
     ORT="$ORT_RELEASES/onnxruntime-linux-aarch64-$ORT_VERSION.tgz 648e7019bf746e86105c2cf934673c4bb5e2f6d4dc2ecc8367159bd447fed232"
-    if [[ $VARIANT == -trt11 ]]; then
+    LITERT="$LITERT_PYPI/4f/ef/be6341bb3cc935e47a521ea1a173a022d1680d309545579a12dbc739df40/ai_edge_litert-2.2.0-cp312-cp312-manylinux_2_27_aarch64.whl 6d3fe2047461fbdd251425960be7a3674dbbf707bd019a01ffe6eb43cc653434"
+    if [[ $FLAVOR == aarch64-trt11 ]]; then
       # JetPack 7.2.2's TensorRT. The Jetson repository has no CUDA 13.4 runtime
       # headers (JetPack 7.2.2 ships CUDA 13.2.2), and the shim only needs
       # cuda.h and cuda_runtime_api.h, so 13.2's go with it.
@@ -95,6 +106,7 @@ pins() {
     ;;
   x86_64)
     ORT="$ORT_RELEASES/onnxruntime-linux-x64-$ORT_VERSION.tgz 8378a201a9081f5f203242589f8897aa4bcfc0f5f1da05253b682f80ac4cb884"
+    LITERT=$LITERT_X86
     # 11.x keeps NvOnnxParser.h in libnvonnxparsers-dev, not the headers package
     BUNDLE=trt11.3.0.99-cuda13.4-x86_64
     DEBS=(
@@ -163,6 +175,20 @@ step_ort() {
   ort_dir
 }
 
+# libLiteRt.so and its WebGPU accelerator, out of the wheel, which is a zip
+step_litert() {
+  local url=${LITERT% *} file dir
+  dir=$CACHE/$(basename "$url" .whl)
+  if [[ ! -f $dir/.complete || $(cat "$dir/.complete") != "$LITERT" ]]; then
+    file=$(fetch_pinned "$url" "${LITERT#* }")
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    unzip -q -j -o "$file" ai_edge_litert/libLiteRt.so ai_edge_litert/libLiteRtWebGpuAccelerator.so -d "$dir"
+    echo "$LITERT" >"$dir/.complete"
+  fi
+  echo "$dir"
+}
+
 step_headers() {
   local dir=$CACHE/$BUNDLE stamp entry file
   ort_headers
@@ -183,7 +209,7 @@ step_headers() {
   cp -R "$dir.tmp"/usr/local/cuda-*/targets/*/include/. "$dir/include/"
   rm -rf "$dir.tmp"
   [[ -f $dir/include/NvInfer.h && -f $dir/include/NvOnnxParser.h && -f $dir/include/cuda.h &&
-    -f $dir/include/cuda_runtime_api.h ]] || die "the $FLAVOR$VARIANT bundle is missing a header"
+    -f $dir/include/cuda_runtime_api.h ]] || die "the $FLAVOR bundle is missing a header"
   echo "$stamp" >"$dir/.complete"
   echo "headers: $dir/include"
 }
@@ -191,7 +217,7 @@ step_headers() {
 # --- the shim -----------------------------------------------------------------------
 
 step_shim() {
-  local out=$ROOT/build/linux-$FLAVOR$VARIANT inc=$CACHE/$BUNDLE/include cxx=${CXX:-g++}
+  local out=$ROOT/build/linux-$FLAVOR inc=$CACHE/$BUNDLE/include cxx=${CXX:-g++}
   [[ -f $CACHE/$BUNDLE/.complete ]] || step_headers
   mkdir -p "$out"
   echo "shim: $cxx $($cxx -dumpversion) against $BUNDLE"
@@ -227,11 +253,11 @@ version() {
 
 step_server() {
   [[ -f $CACHE/$BUNDLE/.complete ]] || step_headers
-  local version name stage bin scratch=$ROOT/build/swift-linux-$FLAVOR$VARIANT ort
+  local version name stage bin scratch=$ROOT/build/swift-linux-$FLAVOR ort
   ort=$(ort_dir)
   ort_headers
   version=$(version)
-  name=jetlink-server-$version-linux-$FLAVOR$VARIANT
+  name=jetlink-server-$version-linux-$FLAVOR
   # its own scratch path, so a Mac's JetlinkKit/.build is never touched
   JETLINK_TENSORRT=$CACHE/$BUNDLE/include swift build --package-path "$ROOT/JetlinkKit" --scratch-path "$scratch" \
     -c release --static-swift-stdlib --product jetlink-server -Xcc -I"$ort/include"
@@ -268,13 +294,13 @@ native_c() {
   local arch
   arch=$(uname -m)
   [[ ${JETLINK_IN_CONTAINER:-} == 1 ]] ||
-    { [[ $(uname -s) == Linux && ${arch/arm64/aarch64} == "$FLAVOR" ]] && command -v "${CXX:-g++}" >/dev/null; }
+    { [[ $(uname -s) == Linux && ${arch/arm64/aarch64} == "$ARCH" ]] && command -v "${CXX:-g++}" >/dev/null; }
 }
 
 # The image a step needs, or "" to run it here.
 image_for() {
   case $1 in
-  headers | ort) echo "" ;;
+  headers | ort | litert) echo "" ;;
   server) in_swift_container && echo "" || echo "$SWIFT_IMAGE" ;;
   *) [[ $FORCE_CONTAINER == 0 ]] && native_c && echo "" || echo "$C_IMAGE" ;;
   esac
@@ -284,10 +310,10 @@ container() {
   local image=$1 engine platform=linux/arm64 swift=()
   shift
   engine=$(command -v docker || command -v podman) || die "$* needs docker or podman, or a matching host"
-  [[ $FLAVOR == x86_64 ]] && platform=linux/amd64
+  [[ $ARCH == x86_64 ]] && platform=linux/amd64
   if [[ $image == "$C_IMAGE" ]]; then
     # the compilers installed once, not at every run
-    image=$C_IMAGE-$FLAVOR
+    image=$C_IMAGE-$ARCH
     if ! "$engine" image inspect "$image" >/dev/null 2>&1; then
       printf 'FROM %s\nRUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends g++ binutils >/dev/null && rm -rf /var/lib/apt/lists/*\n' \
         "$C_BASE" | "$engine" build -q --platform "$platform" -t "$image" - >/dev/null
@@ -301,7 +327,7 @@ container() {
   # ${a[@]+...}: bash 3.2, the Mac's, calls an empty array unbound
   "$engine" run --rm --platform "$platform" ${swift[@]+"${swift[@]}"} -v "$ROOT:/src" -v "$CACHE:/cache" \
     -e JETLINK_BUILD_CACHE=/cache -e JETLINK_IN_CONTAINER=1 -w /src "$image" \
-    scripts/build-linux.sh "linux-$FLAVOR$VARIANT" "$@"
+    scripts/build-linux.sh "linux-$FLAVOR" "$@"
 }
 
 FORCE_CONTAINER=0
@@ -309,20 +335,19 @@ if [[ ${1:-} == --container ]]; then
   FORCE_CONTAINER=1
   shift
 fi
-VARIANT=
 case ${1:-} in
-linux-aarch64 | aarch64) FLAVOR=aarch64 ;;
-linux-aarch64-trt11 | aarch64-trt11) FLAVOR=aarch64 VARIANT=-trt11 ;;
-linux-x86_64 | x86_64) FLAVOR=x86_64 ;;
+linux-aarch64 | aarch64 | linux-aarch64-trt11 | aarch64-trt11 | linux-x86_64 | x86_64) FLAVOR=${1#linux-} ;;
 *) usage ;;
 esac
+# the flavor's CPU: the TensorRT 11 Jetson build is an aarch64 one
+ARCH=${FLAVOR%%-*}
 shift
 pins
 STEPS=("$@")
 [[ ${#STEPS[@]} -gt 0 ]] || STEPS=(server)
 for step in "${STEPS[@]}"; do
   case $step in
-  headers | ort | shim | server) ;;
+  headers | ort | litert | shim | server) ;;
   *) usage ;;
   esac
 done
