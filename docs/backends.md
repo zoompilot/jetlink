@@ -11,7 +11,7 @@ GPU, ONNX Runtime everywhere else. Setup:
 | Backend | Where | Prepared files | Runtime |
 | --- | --- | --- | --- |
 | `trt` | Jetson, NVIDIA PC | `.plan` | TensorRT 10 on a Jetson (10.16 on JetPack 7.2, 10.3 on 6.2), JetPack's own; 11.3.0.99 on a PC, the installer's copy in `/opt/jetlink/tensorrt` (`--tensorrt-libs`). Loaded at run time |
-| `litert` | Linux PC with an AMD or Intel GPU (Vulkan); Android phones without a Snapdragon | `.litertcache/` | LiteRT 2.2.0: on Linux the `ai-edge-litert` wheel's libraries, the installer's copy in `/opt/jetlink/litert/2.2.0` (`--litert-libs`); the whole graph on the GPU in fp16 through its WebGPU accelerator (Dawn) on Vulkan |
+| `litert` | Linux PC with an AMD or Intel GPU (Vulkan); Android phones without a Snapdragon | `.litertcache/` | LiteRT 2.2.0 on Linux, 2.4.2 on Android: on Linux the `ai-edge-litert` wheel's libraries, the installer's copy in `/opt/jetlink/litert/2.2.0` (`--litert-libs`); the whole graph on the GPU in fp16 through its WebGPU accelerator (Dawn) on Vulkan |
 | `ort` | Mac, iPhone and iPad (CoreML); Android (QNN); Linux without a GPU (CPU) | `.ortcache/` | ONNX Runtime 1.29.0 |
 
 - `--backend auto`: TensorRT if it loads; on Linux then LiteRT on a Vulkan

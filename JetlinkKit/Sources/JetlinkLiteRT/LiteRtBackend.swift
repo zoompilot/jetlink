@@ -70,7 +70,7 @@ public enum LiteRtProfile: String, CaseIterable, Sendable {
 /// model compiled for the NPU (LiteRtArtifact).
 ///
 /// Nothing here has run on a phone yet: the GPU path is Metal's on a Mac,
-/// Android's OpenCL one follows LiteRT 2.2.0's documentation and source, and
+/// Android's OpenCL one follows LiteRT's documentation and source, and
 /// the NPU's follows LiteRT's source, the Pixel system library it calls
 /// (seen in Pixel 8, 9 and 10 Pro Fold factory images), and Google's
 /// compiler for Tensor, which compiles every op of Cinque Terre V3 as the
