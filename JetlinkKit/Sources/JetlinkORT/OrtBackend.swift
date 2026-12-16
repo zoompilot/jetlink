@@ -378,17 +378,21 @@ public final class OrtBackend: EngineBackend {
       let (stage, frac, msg) = progress.tick(elapsed: elapsed)
       report(stage, frac, msg)
     }
-    let engine = try Ticker.during(interval: 2, tick) {
-      try OrtEngine(plans: plans(staged, manifest), device: deviceTag(), keepAlive: false, keepCPUWarm: false, nativeCoreML: false)
-    }
-    defer { engine.close() }
-    let (converted, compiled) = progress.measure()
-    let compileSeconds = Date().timeIntervalSince(engineStarted)
-    report("convert", 1, "converted \(formatBytes(converted))")
-    report("compile", 1, "compiled in \(Int(compileSeconds.rounded())) s")
-    // Prove it runs before calling it built.
-    try engine.run()
-    engine.close()
+    let sessions = plans(staged, manifest)
+    // The engine is gone before the native probe below loads a model again.
+    let (providers, converted, compiled, compileSeconds) = try {
+      let engine = try Ticker.during(interval: 2, tick) {
+        try OrtEngine(plans: sessions, device: deviceTag(), keepAlive: false, keepCPUWarm: false, nativeCoreML: false)
+      }
+      defer { engine.close() }
+      let (converted, compiled) = progress.measure()
+      let compileSeconds = Date().timeIntervalSince(engineStarted)
+      report("convert", 1, "converted \(formatBytes(converted))")
+      report("compile", 1, "compiled in \(Int(compileSeconds.rounded())) s")
+      // Prove it runs before calling it built.
+      try engine.run()
+      return (engine.providers, converted, compiled, compileSeconds)
+    }()
     // A load reads only the compiled model, so the MLProgram onnxruntime
     // converted each session to is dead weight beside it: on an M1 Pro with
     // 1.29.0 the artifact went from 2.2 GB to 1.4 GB, loading in 0.5 s with
@@ -401,11 +405,11 @@ public final class OrtBackend: EngineBackend {
     // in sessions.json: a load skips the probe for one recorded false. A cache
     // from before this (no "native") is probed at every load.
     var updatedManifest = manifest
-    for (index, plan) in plans(staged, manifest).enumerated() where plan.provider == "CoreML" {
-      updatedManifest[index]["native"] = CoreMLSession.make(plan: plan) != nil
+    for (index, plan) in sessions.enumerated() where plan.provider == "CoreML" {
+      updatedManifest[index]["native"] = CoreMLSession.loadsNatively(plan)
     }
     try OrtArtifact.writeManifest(updatedManifest, in: staged)
-    var meta = OrtArtifact.meta(self, manifest: updatedManifest, providers: engine.providers, model: model, started: started)
+    var meta = OrtArtifact.meta(self, manifest: updatedManifest, providers: providers, model: model, started: started)
     if let limit = profile.visionWeightLimit {
       meta["vision_weight_limit"] = limit
     }

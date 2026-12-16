@@ -242,7 +242,7 @@ struct OrtBackendTests {
         device: "coreml-cpu", keepAlive: false, keepCPUWarm: false, nativeCoreML: false)
       try queuedCompiled.run()
       queuedCompiled.close()
-      #expect(CoreMLSession.make(plan: SessionPlan(model: queuedModel, computeUnits: "CPUOnly", cacheDirectory: queuedCache)) == nil)
+      #expect(!CoreMLSession.loadsNatively(SessionPlan(model: queuedModel, computeUnits: "CPUOnly", cacheDirectory: queuedCache)))
 
       // tiny_stateful's policy part is pure Reshape/Slice/Concat/Gemm and compiles into a single CoreML subgraph.
       let stateful = try Golden("tiny_stateful")
@@ -261,7 +261,7 @@ struct OrtBackendTests {
       try compiled.run()
       compiled.close()
 
-      #expect(CoreMLSession.make(plan: SessionPlan(model: policyModel, computeUnits: "CPUOnly", cacheDirectory: policyCache)) != nil)
+      #expect(CoreMLSession.loadsNatively(SessionPlan(model: policyModel, computeUnits: "CPUOnly", cacheDirectory: policyCache)))
 
       let nativeEngine = try OrtEngine(
         plans: [SessionPlan(model: policyModel, computeUnits: "CPUOnly", cacheDirectory: policyCache, native: true)],

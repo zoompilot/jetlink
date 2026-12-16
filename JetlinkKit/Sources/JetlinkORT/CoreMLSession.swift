@@ -42,6 +42,14 @@ import JetlinkServer
       return CoreMLSession(model: loaded.model, inputs: loaded.inputs, outputs: loaded.outputs, label: "CoreML-Native(\(computeUnits))")
     }
 
+    /// Whether `make(plan:)` would load it natively, asked at build. Loaded on
+    /// the CPU alone: the inputs and outputs are the same on every unit, and
+    /// the Neural Engine's compile is seconds the build need not spend twice.
+    static func loadsNatively(_ plan: SessionPlan) -> Bool {
+      guard plan.provider == "CoreML", let cachePath = plan.options["ModelCacheDirectory"] else { return false }
+      return loadValidated(onnxURL: plan.model, cacheDirectory: URL(fileURLWithPath: cachePath), computeUnits: "CPUOnly", fastPrediction: false) != nil
+    }
+
     func bind(
       inputs: [(TensorSpec, UnsafeMutableRawPointer)],
       outputs: [(TensorSpec, UnsafeMutableRawPointer)]
@@ -51,12 +59,7 @@ import JetlinkServer
 
     private static func configuration(computeUnits: String, fastPrediction: Bool) -> MLModelConfiguration {
       let configuration = MLModelConfiguration()
-      switch computeUnits {
-      case "CPUAndNeuralEngine": configuration.computeUnits = .cpuAndNeuralEngine
-      case "CPUAndGPU": configuration.computeUnits = .cpuAndGPU
-      case "CPUOnly": configuration.computeUnits = .cpuOnly
-      default: configuration.computeUnits = .all
-      }
+      configuration.computeUnits = MLComputeUnits(onnxRuntime: computeUnits)
       // Strictly preserve full precision (never quantize or downgrade accumulation).
       configuration.allowLowPrecisionAccumulationOnGPU = false
       if fastPrediction {
@@ -117,7 +120,6 @@ import JetlinkServer
   /// Zero-copy `MLMultiArray` inputs and `outputBackings` over `EngineCore`-owned buffers.
   final class CoreMLBinding: EngineBinding, @unchecked Sendable {
     private struct OutputTarget {
-      let name: String
       let pointer: UnsafeMutableRawPointer
       let spec: TensorSpec
       let expectedStrides: [Int]
@@ -136,32 +138,16 @@ import JetlinkServer
       self.model = model
 
       var inputFeatures: [String: MLFeatureValue] = [:]
-      inputFeatures.reserveCapacity(inputs.count)
       for (spec, pointer) in inputs {
-        guard let dataType = CoreMLSession.mlDataType(for: spec.type) else {
-          throw OrtError("CoreML-Native does not support input type \(spec.type.name) for \(spec.name)")
-        }
-        let shape = spec.shape.map { NSNumber(value: $0) }
-        let strides = CoreMLBinding.rowMajorStrides(for: spec.shape).map { NSNumber(value: $0) }
-        let array = try MLMultiArray(dataPointer: pointer, shape: shape, dataType: dataType, strides: strides, deallocator: nil)
-        inputFeatures[spec.name] = MLFeatureValue(multiArray: array)
+        inputFeatures[spec.name] = MLFeatureValue(multiArray: try CoreMLBinding.array(spec, over: pointer))
       }
       self.inputProvider = try MLDictionaryFeatureProvider(dictionary: inputFeatures)
 
       var backings: [String: MLMultiArray] = [:]
-      backings.reserveCapacity(outputs.count)
       var targets: [OutputTarget] = []
-      targets.reserveCapacity(outputs.count)
       for (spec, pointer) in outputs {
-        guard let dataType = CoreMLSession.mlDataType(for: spec.type) else {
-          throw OrtError("CoreML-Native does not support output type \(spec.type.name) for \(spec.name)")
-        }
-        let shape = spec.shape.map { NSNumber(value: $0) }
-        let intStrides = CoreMLBinding.rowMajorStrides(for: spec.shape)
-        let strides = intStrides.map { NSNumber(value: $0) }
-        let array = try MLMultiArray(dataPointer: pointer, shape: shape, dataType: dataType, strides: strides, deallocator: nil)
-        backings[spec.name] = array
-        targets.append(OutputTarget(name: spec.name, pointer: pointer, spec: spec, expectedStrides: intStrides))
+        backings[spec.name] = try CoreMLBinding.array(spec, over: pointer)
+        targets.append(OutputTarget(pointer: pointer, spec: spec, expectedStrides: CoreMLBinding.rowMajorStrides(for: spec.shape)))
       }
       let options = MLPredictionOptions()
       options.outputBackings = backings
@@ -173,8 +159,8 @@ import JetlinkServer
       try autoreleasepool {
         let prediction = try model.prediction(from: inputProvider, options: options)
         for target in outputTargets {
-          guard let array = prediction.featureValue(for: target.name)?.multiArrayValue else {
-            throw OrtError("CoreML-Native returned no multiArray output for \(target.name)")
+          guard let array = prediction.featureValue(for: target.spec.name)?.multiArrayValue else {
+            throw OrtError("CoreML-Native returned no multiArray output for \(target.spec.name)")
           }
           // Fast path: Core ML wrote directly into our outputBacking pointer.
           if UnsafeRawPointer(array.dataPointer) == UnsafeRawPointer(target.pointer) {
@@ -194,6 +180,16 @@ import JetlinkServer
           }
         }
       }
+    }
+
+    /// A multi-array over an engine buffer, read or written in place.
+    private static func array(_ spec: TensorSpec, over pointer: UnsafeMutableRawPointer) throws -> MLMultiArray {
+      guard let dataType = CoreMLSession.mlDataType(for: spec.type) else {
+        throw OrtError("CoreML-Native does not support type \(spec.type.name) for \(spec.name)")
+      }
+      return try MLMultiArray(
+        dataPointer: pointer, shape: spec.shape.map { NSNumber(value: $0) }, dataType: dataType,
+        strides: rowMajorStrides(for: spec.shape).map { NSNumber(value: $0) }, deallocator: nil)
     }
 
     /// Shapes are validated non-empty and positive at load.
@@ -247,5 +243,6 @@ import JetlinkServer
 #else
   enum CoreMLSession {
     static func make(plan: SessionPlan) -> (any EngineSession)? { nil }
+    static func loadsNatively(_ plan: SessionPlan) -> Bool { false }
   }
 #endif

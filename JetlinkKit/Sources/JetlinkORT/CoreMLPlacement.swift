@@ -2,6 +2,18 @@ import Foundation
 
 #if canImport(CoreML)
   import CoreML
+
+  extension MLComputeUnits {
+    /// onnxruntime's MLComputeUnits option as Core ML's.
+    init(onnxRuntime name: String) {
+      switch name {
+      case "CPUAndNeuralEngine": self = .cpuAndNeuralEngine
+      case "CPUAndGPU": self = .cpuAndGPU
+      case "CPUOnly": self = .cpuOnly
+      default: self = .all
+      }
+    }
+  }
 #endif
 
 /// Where CoreML plans to run a compiled session's operations, asked once when
@@ -79,12 +91,7 @@ struct CoreMLPlacement: Equatable, Sendable {
       Task.detached {
         defer { done.signal() }
         let configuration = MLModelConfiguration()
-        switch units {
-        case "CPUAndNeuralEngine": configuration.computeUnits = .cpuAndNeuralEngine
-        case "CPUAndGPU": configuration.computeUnits = .cpuAndGPU
-        case "CPUOnly": configuration.computeUnits = .cpuOnly
-        default: configuration.computeUnits = .all
-        }
+        configuration.computeUnits = MLComputeUnits(onnxRuntime: units)
         guard let plan = try? await MLComputePlan.load(contentsOf: model, configuration: configuration),
           case .program(let program) = plan.modelStructure
         else { return }
