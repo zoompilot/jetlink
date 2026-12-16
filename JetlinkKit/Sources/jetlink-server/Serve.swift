@@ -86,7 +86,7 @@
       guard clocks == nil || (["on", "off"].contains(clocks) && powerMode != nil) else {
         throw ValidationError("--clocks takes on or off, with --power-mode")
       }
-      guard gpuMax == nil || (clocks != nil && (gpuMax ?? 0) > 0) else { throw ValidationError("--gpu-max takes MHz above 0, with --clocks") }
+      guard gpuMax.map({ $0 > 0 && clocks != nil }) ?? true else { throw ValidationError("--gpu-max takes MHz above 0, with --clocks") }
     }
 
     func run() throws {

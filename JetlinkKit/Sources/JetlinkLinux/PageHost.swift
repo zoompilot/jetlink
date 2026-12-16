@@ -117,32 +117,37 @@
       if !powerModes(answers).isEmpty {
         settings["power_mode"] = conf["JETLINK_POWER_MODE"] ?? "fastest"
         settings["clocks"] = conf["JETLINK_CLOCKS"] == "off" ? "off" : "on"
-        if !gpuSteps().isEmpty { settings["gpu_max"] = conf["JETLINK_GPU_MAX"] ?? "full" }
+        if !gpuHertz().isEmpty { settings["gpu_max"] = conf["JETLINK_GPU_MAX"] ?? "full" }
       }
       return settings
     }
 
-    /// The GPU's clock steps in MHz, slowest first, from its devfreq node
-    /// (in hertz there): what `gpu_max` takes besides `full`.
-    func gpuSteps() -> [Int] {
-      let hertz = gpuDevfreq(root).flatMap { Sysfs.read("\($0)/available_frequencies") } ?? ""
-      return Set(hertz.split(separator: " ").compactMap { Int($0).map { $0 / 1_000_000 } }).sorted()
+    /// The GPU's clock steps in hertz, from its devfreq node.
+    func gpuHertz() -> [Int] {
+      (gpuDevfreq(root).flatMap { Sysfs.read("\($0)/available_frequencies") } ?? "").split(separator: " ").compactMap { Int($0) }
     }
 
-    /// Each mode's own GPU limit in MHz, by its answer as the page offers it,
-    /// from nvpmodel.conf; a mode with none has the GPU's fastest step. So
-    /// the page can say when a cap is above the mode's and changes nothing.
-    func gpuLimits(_ answers: Answers) -> [String: Int] {
-      let steps = gpuSteps(), names = powerModes(answers)
-      guard let fastest = steps.last else { return [:] }
+    /// The steps in MHz, slowest first: what `gpu_max` takes besides `full`.
+    static func gpuSteps(_ hertz: [Int]) -> [Int] {
+      Set(hertz.map { $0 / 1_000_000 }).sorted()
+    }
+
+    /// Each mode's own GPU top in MHz, by its answer as the page offers it,
+    /// rounded to a step as the server does. So the page can say when a cap
+    /// is above the mode's and changes nothing.
+    func gpuLimits(_ answers: Answers, hertz: [Int]) -> [String: Int] {
+      guard !hertz.isEmpty else { return [:] }
       let conf = Sysfs.read(root.path("/etc/nvpmodel.conf")) ?? ""
-      var limits: [String: Int] = [:]
-      for name in names {
-        let hz = JetsonPower.limits(conf, mode: name)?.gpu
-        let top = hz.map { limit in steps.last(where: { $0 * 1_000_000 <= limit }) ?? steps[0] } ?? fastest
-        limits[name == names.last ? "fastest" : name] = top
-      }
-      return limits
+      let names = powerModes(answers)
+      return Dictionary(
+        uniqueKeysWithValues: names.map { name in
+          (pageValue(name, in: names), JetsonPower.Clock(steps: hertz, cap: JetsonPower.limits(conf, mode: name)?.gpu).top / 1_000_000)
+        })
+    }
+
+    /// A mode as the page offers it: the fastest's answer is `fastest`.
+    func pageValue(_ name: String, in names: [String]) -> String {
+      name == names.last ? "fastest" : name
     }
 
     /// The Jetson's power modes, slowest first, as the installer found them:
@@ -182,6 +187,7 @@
       let modes = Sysfs.read(root.path("/sys/power/mem_sleep")) ?? ""
       let current = settings(answers)
       let modeNames = powerModes(answers)
+      let hertz = gpuHertz()
       return [
         "installed": true,
         "jetson": answers.jetson,
@@ -192,10 +198,9 @@
         "server_version": answers.env["JETLINK_SERVER_VERSION"] ?? "",
         "settings": current,
         "swap_facts": swapFacts(answers),
-        // as the page offers them: the fastest's answer is `fastest`
-        "power_modes": modeNames.map { ["value": $0 == modeNames.last ? "fastest" : $0, "name": $0] },
-        "gpu_steps": gpuSteps(),
-        "gpu_limits": gpuLimits(answers),
+        "power_modes": modeNames.map { ["value": pageValue($0, in: modeNames), "name": $0] },
+        "gpu_steps": PageHost.gpuSteps(hertz),
+        "gpu_limits": gpuLimits(answers, hertz: hertz),
         "defaults": defaults(answers).filter { current[$0.key] != nil },
         "deep_sleep": modes.split(separator: " ").contains { $0 == "deep" || $0 == "[deep]" },
         "sleep_after": answers.sleepAfter,
@@ -220,7 +225,7 @@
         let allowed =
           switch key {
           case "power_mode": Set(["fastest"] + powerModes(answers))
-          case "gpu_max": Set(["full"] + gpuSteps().map(String.init))
+          case "gpu_max": Set(["full"] + PageHost.gpuSteps(gpuHertz()).map(String.init))
           default: PageHost.choices[key]
           }
         guard allowed?.contains(value) == true else { throw .refused("\(key) cannot be \(value).") }
