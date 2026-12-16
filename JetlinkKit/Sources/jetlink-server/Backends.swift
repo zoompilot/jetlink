@@ -34,6 +34,10 @@
         "TensorRT's libraries, a self-contained copy of libnvinfer, its ONNX parser and plugins. Default: lib/tensorrt beside bin/ when it is there, else the loader path (a Jetson's JetPack).",
         valueName: "dir"))
     var tensorrtLibs: String?
+    @Flag(
+      name: .customLong("no-native-coreml"),
+      help: "Apple platforms: run CoreML through ONNX Runtime instead of loading compiled CoreML models directly.")
+    var noNativeCoreML = false
     @Option(
       help: ArgumentHelp(
         "LiteRT's libraries, libLiteRt and its GPU accelerator (the ai-edge-litert 2.2.0 wheel's). Default: $JETLINK_LITERT_DIR, else lib/litert beside bin/ when it is there.",
@@ -43,7 +47,7 @@
     /// The options, with "auto" read as each backend's default device.
     func options(keepAlive: Bool = true, keepCPUWarm: Bool = true) -> BackendOptions {
       BackendOptions(
-        device: device == "auto" ? nil : device, keepAlive: keepAlive, keepCPUWarm: keepCPUWarm, gpuTiming: gpuTiming,
+        device: device == "auto" ? nil : device, keepAlive: keepAlive, keepCPUWarm: keepCPUWarm, nativeCoreML: !noNativeCoreML, gpuTiming: gpuTiming,
         tensorrtLibs: tensorrtLibs ?? bundledTensorRT(),
         litertLibs: litertLibs ?? LiteRtRuntime.environmentDirectory ?? bundled("lib/litert"))
     }
@@ -75,6 +79,7 @@
     var device: String?
     var keepAlive = true
     var keepCPUWarm = true
+    var nativeCoreML = true
     var gpuTiming = false
     /// Where TensorRT's libraries are; nil for the loader path.
     var tensorrtLibs: String?
@@ -112,7 +117,7 @@
       #if !canImport(Metal)
         try OrtRuntime.load()
       #endif
-      return OrtBackend(profile: profile, preparer: ONNXPreparer(), keepAlive: keepAlive, keepCPUWarm: keepCPUWarm)
+      return OrtBackend(profile: profile, preparer: ONNXPreparer(), keepAlive: keepAlive, keepCPUWarm: keepCPUWarm, nativeCoreML: nativeCoreML)
     }
 
     /// LiteRT on the GPU or the CPU, its libraries in `litertLibs` (the
