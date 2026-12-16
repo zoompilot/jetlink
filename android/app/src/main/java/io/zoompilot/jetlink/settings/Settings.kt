@@ -98,9 +98,10 @@ enum class Processor(val backend: Backend, val device: String, val title: String
 
         /**
          * Automatic's pick: a Google Tensor's NPU, which runs on the GPU any
-         * model it cannot compile; a Snapdragon 8 Gen 3 or newer's NPU (Hexagon
-         * v75 on), whose fp16 outputs pass verify_parity with QNN's advanced
-         * activation fusion off (SM8650, #18; SM8750, #19); the CPU on the
+         * model it cannot compile; a Snapdragon 8 Gen 2 or newer's NPU (Hexagon
+         * v73 on), whose fp16 outputs pass verify_parity with QNN's advanced
+         * activation fusion off (SM8550 at 41.6 ms a frame, #38; SM8650, #18;
+         * SM8750, #19); the CPU on the
          * emulator; else the GPU. Older Snapdragons stay on the GPU until a
          * parity run on one says otherwise.
          */

@@ -137,7 +137,7 @@ What to check on a new phone, in order:
 5. On a Snapdragon, the same for **NPU** and **NPU + GPU**: the log names the
    sessions it built (`QNN(htp)`, or `QNN(htp) then QNN(gpu)`) and how long the
    NPU compile took. The NPU runs in float16, so `verify_parity.py` decides
-   whether an older chip can join Automatic's NPU list (Hexagon v75 on today,
+   whether an older chip can join Automatic's NPU list (Hexagon v73 on today,
    `Chip.hasSnapdragonNpu`).
 6. On a Pixel 8 or later, the same for **NPU** (Automatic's pick there). The
    log says `compiling for the NPU`, how long it took and what runs the model:

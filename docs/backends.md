@@ -77,7 +77,7 @@ The Android app's **Processor**, on the same preparation:
 | Device | Layout |
 | --- | --- |
 | `htp` (NPU + GPU) | vision trunk on the NPU in fp16, the rest on the GPU, as `ane` splits it; the NPU part compiled once into onnxruntime's EP context |
-| `htp-whole` (NPU) | the whole graph on the NPU, prepared as `ane-whole`; fp16 throughout, heads included. Automatic's pick on a Snapdragon 8 Gen 3 or newer (Hexagon v75 on) |
+| `htp-whole` (NPU) | the whole graph on the NPU, prepared as `ane-whole`; fp16 throughout, heads included. Automatic's pick on a Snapdragon 8 Gen 2 or newer (Hexagon v73 on) |
 | `gpu` | everything on the Adreno GPU; Automatic's pick on older Snapdragons is LiteRT's GPU |
 | `cpu` | onnxruntime's CPU provider, for the emulator |
 
