@@ -46,9 +46,6 @@ enum OrtArtifact {
     meta["providers"] = providers
     meta["prepare"] = backend.profile.prepareVersion
     meta["preparer"] = "swift"
-    if let firmware = backend.firmware, !firmware.isEmpty {
-      meta["firmware"] = firmware
-    }
     return meta
   }
 }

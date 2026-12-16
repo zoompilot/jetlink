@@ -109,7 +109,7 @@ class ServerService : LifecycleService() {
         unregisterReceiver(usbEvents)
         holdWakeLock(false)
         graph.scope.launch(Dispatchers.IO) {
-            graph.server.stopWithUsb(graph.usb)
+            graph.server.stop(graph.usb)
         }
         super.onDestroy()
     }

@@ -154,7 +154,6 @@ char *jl_session_create(jl_env *env, const char *model_path, const char *provide
                         const jl_option *config, size_t n_config, int threads,
                         jl_session **out) {
   *out = NULL;
-  int is_qnn = (provider != NULL && strcmp(provider, "QNN") == 0);
   OrtSessionOptions *so = NULL;
   TRY(api()->CreateSessionOptions(&so));
   char *error = take(api()->SetSessionGraphOptimizationLevel(so, ORT_ENABLE_ALL));
@@ -176,9 +175,6 @@ char *jl_session_create(jl_env *env, const char *model_path, const char *provide
   }
   if (error == NULL) {
     error = take(api()->AddSessionConfigEntry(so, "session.inter_op.allow_spinning", "0"));
-  }
-  if (error == NULL && is_qnn) {
-    error = take(api()->AddSessionConfigEntry(so, "session.set_denormal_as_zero", "1"));
   }
   for (size_t i = 0; error == NULL && i < n_config; i++) {
     error = take(api()->AddSessionConfigEntry(so, config[i].key, config[i].value));

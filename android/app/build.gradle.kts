@@ -81,7 +81,7 @@ android {
             useLegacyPackaging = true
             // onnxruntime's Java binding; the server calls the C API.
             excludes += "**/libonnxruntime4j_jni.so"
-            // Pre-v69 QNN DSP/HTP libraries (Chip.kt marks < v69 TooOld).
+            // QNN's libraries for the NPUs before v69, which Chip.kt calls too old.
             excludes += "**/libQnnDsp.so"
             excludes += "**/libQnnDspV66Skel.so"
             excludes += "**/libQnnDspV66Stub.so"
@@ -171,7 +171,9 @@ abstract class SwiftBuild @Inject constructor(private val exec: ExecOperations) 
         val out = outputDir.get().asFile
         val prebuiltDir = prebuilt.orNull
         if (prebuiltDir != null) {
-            check(File(prebuiltDir, "arm64-v8a/libjetlink.so").isFile) { "$prebuiltDir has no arm64-v8a/libjetlink.so" }
+            for (library in listOf("libjetlink.so", "libJetlinkQnnHtpNoFusion.so")) {
+                check(File(prebuiltDir, "arm64-v8a/$library").isFile) { "$prebuiltDir has no arm64-v8a/$library" }
+            }
             File(prebuiltDir).copyRecursively(out, overwrite = true)
             return
         }

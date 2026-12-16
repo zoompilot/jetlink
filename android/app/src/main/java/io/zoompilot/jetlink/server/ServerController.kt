@@ -78,13 +78,8 @@ class ServerController(private val context: Context, private val scope: Coroutin
         }
     }
 
-    suspend fun stop() = lifecycle.withLock {
-        withContext(Dispatchers.IO) { Native.stop() }
-        run.value = RunState.Stopped
-    }
-
-    /** Disconnects USB and stops the server under the lifecycle mutex. */
-    suspend fun stopWithUsb(usb: CommaUsb) = lifecycle.withLock {
+    /** Lets the comma go, then stops the server: under the lock, so a start cannot fall between. */
+    suspend fun stop(usb: CommaUsb) = lifecycle.withLock {
         withContext(Dispatchers.IO) {
             usb.disconnect()
             Native.stop()

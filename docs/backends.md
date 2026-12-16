@@ -73,7 +73,7 @@ The Android app's **Processor**, on the same preparation:
 | `gpu` | everything on the Adreno GPU |
 | `cpu` | onnxruntime's CPU provider, for the emulator |
 
-None of the Android layouts has run on a Snapdragon yet.
+The NPU compiles with QNN's advanced activation fusion off, through a small wrapper around `libQnnHtp.so` (`android/qnn/htp_no_activation_fusion.c`): fused, `htp-whole` failed `verify_parity` on six slices on an SM8650 (Snapdragon 8 Gen 3), and unfused it passes all 15. `htp` was 115 ms a frame there, against 33 ms for `htp-whole`.
 
 ## Platform matrix
 

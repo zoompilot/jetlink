@@ -7,8 +7,15 @@
  * road_edges). onnxruntime's QNN EP does not expose this HTP graph config option
  * directly, so this thin shim wraps libQnnHtp.so's QnnInterface_getProviders,
  * intercepts graphCreate, and appends option 15 = false.
+ *
+ * QNN's headers are not redistributable, so the few types used are declared
+ * here. QnnInterface_t is copied whole for onnxruntime, so its function table
+ * must be exactly as long as the libQnnHtp.so beside it: 71 entries at QNN API
+ * 2.32 (qnn-runtime 2.42.0, which onnxruntime 1.29.0 depends on). Another API
+ * version is refused, loudly, until the table is checked against its header.
  */
 #define _GNU_SOURCE
+#include <android/log.h>
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdbool.h>
@@ -62,12 +69,13 @@ typedef Qnn_ErrorHandle_t (*QnnContext_FreeFn_t)(Qnn_ContextHandle_t, Qnn_Profil
 typedef Qnn_ErrorHandle_t (*QnnGraph_CreateFn_t)(
     Qnn_ContextHandle_t, const char *, const QnnGraph_Config_t **, Qnn_GraphHandle_t *);
 
-#define MAX_QNN_FNS 72
+#define QNN_API_MINOR 32
+#define QNN_FNS 71
 typedef struct {
   uint32_t backendId;
   const char *providerName;
   Qnn_ApiVersion_t apiVersion;
-  void *fns[MAX_QNN_FNS];
+  void *fns[QNN_FNS];
 } QnnInterface_t;
 
 #define IDX_CONTEXT_FREE 14
@@ -150,7 +158,10 @@ static void initialize(void) {
     return;
   }
   backend = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-  if (backend == NULL) return;
+  if (backend == NULL) {
+    __android_log_print(ANDROID_LOG_ERROR, "jetlink", "cannot open %s: %s", path, dlerror());
+    return;
+  }
   typedef Qnn_ErrorHandle_t (*GetProviders)(const QnnInterface_t ***, uint32_t *);
   GetProviders get = (GetProviders)dlsym(backend, "QnnInterface_getProviders");
   if (get == NULL) return;
@@ -160,7 +171,12 @@ static void initialize(void) {
   for (uint32_t i = 0; i < count; ++i) {
     const QnnInterface_t *p = list[i];
     if (p == NULL) continue;
-    if (p->backendId != QNN_BACKEND_ID_HTP || p->apiVersion.coreApiVersion.major != 2) continue;
+    if (p->backendId != QNN_BACKEND_ID_HTP) continue;
+    if (p->apiVersion.coreApiVersion.major != 2 || p->apiVersion.coreApiVersion.minor != QNN_API_MINOR) {
+      __android_log_print(ANDROID_LOG_ERROR, "jetlink", "libQnnHtp.so offers QNN API %u.%u; this wrapper knows 2.%d",
+                          p->apiVersion.coreApiVersion.major, p->apiVersion.coreApiVersion.minor, QNN_API_MINOR);
+      return;
+    }
     memcpy(&wrapped, p, sizeof(wrapped));
     real_context_free = (QnnContext_FreeFn_t)p->fns[IDX_CONTEXT_FREE];
     real_create = (QnnGraph_CreateFn_t)p->fns[IDX_GRAPH_CREATE];

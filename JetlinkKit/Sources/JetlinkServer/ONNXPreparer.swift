@@ -30,23 +30,13 @@ public protocol ModelPreparer: Sendable {
   func readSpec(model: URL, sha256: String, nbytes: Int64, frameSkip: Int) throws -> ModelSpec
   /// Writes the parts into `directory` in the device's layout, with the
   /// rewrites the Neural Engine needs to take the policy when it runs there,
-  /// and the vision trunk in pieces of at most `visionWeightLimit` weight
+  /// the policy's LayerNormalizations prescaled for fp16 when asked, and the
+  /// vision trunk in pieces of at most `visionWeightLimit` weight
   /// bytes when one is given.
   func prepare(
     model: URL, into directory: URL, layout: CoreMLPreparation.Layout, policyOnNeuralEngine: Bool,
     prescaleLayerNorm: Bool, visionWeightLimit: Int64?, cacheKey: @escaping (String) -> String
   ) throws -> PreparedModel
-}
-
-extension ModelPreparer {
-  public func prepare(
-    model: URL, into directory: URL, layout: CoreMLPreparation.Layout, policyOnNeuralEngine: Bool,
-    visionWeightLimit: Int64?, cacheKey: @escaping (String) -> String
-  ) throws -> PreparedModel {
-    try prepare(
-      model: model, into: directory, layout: layout, policyOnNeuralEngine: policyOnNeuralEngine,
-      prescaleLayerNorm: false, visionWeightLimit: visionWeightLimit, cacheKey: cacheKey)
-  }
 }
 
 /// The server's reading and preparing of an ONNX, through JetlinkONNX: the
@@ -69,7 +59,7 @@ public struct ONNXPreparer: ModelPreparer {
 
   public func prepare(
     model: URL, into directory: URL, layout: CoreMLPreparation.Layout, policyOnNeuralEngine: Bool,
-    prescaleLayerNorm: Bool = false, visionWeightLimit: Int64?, cacheKey: @escaping (String) -> String
+    prescaleLayerNorm: Bool, visionWeightLimit: Int64?, cacheKey: @escaping (String) -> String
   ) throws -> PreparedModel {
     let report = try CoreMLPreparation.prepare(
       source: model, into: directory, layout: layout, policyOnNeuralEngine: policyOnNeuralEngine,

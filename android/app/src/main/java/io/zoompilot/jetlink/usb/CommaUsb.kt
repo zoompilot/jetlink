@@ -69,13 +69,13 @@ class CommaUsb(private val context: Context) {
         attach(device)
     }
 
-    /** Handles the OS USB permission prompt result without re-prompting on denial. */
+    /** Android's answer to the permission prompt: a refusal is not asked again until the comma is plugged in again. */
     @Synchronized
     fun permissionResult(granted: Boolean) {
         if (granted) {
             connect()
         } else {
-            state.value = UsbState.Failed("USB permission denied")
+            fail("Jetlink was not allowed to use the comma; plug it in again to be asked again")
         }
     }
 
