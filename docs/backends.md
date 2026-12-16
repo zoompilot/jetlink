@@ -68,12 +68,12 @@ The Android app's **Processor**, on the same preparation:
 
 | Device | Layout |
 | --- | --- |
-| `htp` (NPU + GPU, default) | vision trunk on the NPU in fp16, the rest on the GPU, as `ane` splits it; the NPU part compiled once into onnxruntime's EP context |
-| `htp-whole` (NPU) | the whole graph on the NPU, prepared as `ane-whole`; fp16 throughout, heads included |
-| `gpu` | everything on the Adreno GPU |
+| `htp` (NPU + GPU) | vision trunk on the NPU in fp16, the rest on the GPU, as `ane` splits it; the NPU part compiled once into onnxruntime's EP context |
+| `htp-whole` (NPU) | the whole graph on the NPU, prepared as `ane-whole`; fp16 throughout, heads included. Automatic's pick on a Snapdragon 8 Gen 3 or newer (Hexagon v75 on) |
+| `gpu` | everything on the Adreno GPU; Automatic's pick on older Snapdragons is LiteRT's GPU |
 | `cpu` | onnxruntime's CPU provider, for the emulator |
 
-The NPU compiles with QNN's advanced activation fusion off, through a small wrapper around `libQnnHtp.so` (`android/qnn/htp_no_activation_fusion.c`): fused, `htp-whole` failed `verify_parity` on six slices on an SM8650 (Snapdragon 8 Gen 3), and unfused it passes all 15. `htp` was 115 ms a frame there, against 33 ms for `htp-whole`.
+The NPU compiles with QNN's advanced activation fusion off, through a small wrapper around `libQnnHtp.so` (`android/qnn/htp_no_activation_fusion.c`): fused, `htp-whole` failed `verify_parity` on six slices on an SM8650 (Snapdragon 8 Gen 3), and unfused it passes all 15 (#18). `htp` was 115 ms a frame there, against 33 ms for `htp-whole`.
 
 ## Platform matrix
 
