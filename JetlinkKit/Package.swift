@@ -81,7 +81,8 @@ let package = Package(
         .linkedLibrary("c++", .when(platforms: apple)),
         .linkedLibrary("dl", .when(platforms: linux)),
       ]),
-    // LiteRT's C API, its 2.2.0 headers in vendor/. Its GL types stay opaque:
+    // LiteRT's C API, its 2.2.0 headers in vendor/, which 2.4.2 only adds to.
+    // Its GL types stay opaque:
     // nothing here touches OpenGL, and Android's EGL headers are not needed.
     .target(
       name: "CLiteRt",
