@@ -16,34 +16,30 @@ struct RootView: View {
   @State private var shutdownAlert = false
 
   var body: some View {
-    Group {
-      if app.drivingMode {
-        DrivingModeView(
-          state: app.status,
-          onExit: { app.drivingMode = false },
-          onKeepAwake: { app.updateIdleTimer(forceRefresh: true) })
-      } else {
-        TabView(selection: $tab) {
-          SwiftUI.Tab("Status", systemImage: "gauge.with.needle.fill", value: .status) {
-            StatusScreen(tab: $tab)
-          }
-          SwiftUI.Tab("Models", systemImage: "shippingbox.fill", value: .models) {
-            ModelsScreen()
-          }
-          SwiftUI.Tab("Benchmark", systemImage: "stopwatch.fill", value: .benchmark) {
-            BenchmarkScreen()
-          }
-          SwiftUI.Tab("Settings", systemImage: "gearshape.fill", value: .settings) {
-            SettingsScreen()
-          }
-        }
-        .tabBarMinimizeBehavior(.onScrollDown)
-        .tabViewBottomAccessory(isEnabled: tab != .status) {
-          StatusAccessory(state: app.status)
-            .onTapGesture { tab = .status }
-        }
+    @Bindable var app = app
+    TabView(selection: $tab) {
+      SwiftUI.Tab("Status", systemImage: "gauge.with.needle.fill", value: .status) {
+        StatusScreen(tab: $tab)
+      }
+      SwiftUI.Tab("Models", systemImage: "shippingbox.fill", value: .models) {
+        ModelsScreen()
+      }
+      SwiftUI.Tab("Benchmark", systemImage: "stopwatch.fill", value: .benchmark) {
+        BenchmarkScreen()
+      }
+      SwiftUI.Tab("Settings", systemImage: "gearshape.fill", value: .settings) {
+        SettingsScreen()
       }
     }
+    .tabBarMinimizeBehavior(.onScrollDown)
+    .tabViewBottomAccessory(isEnabled: tab != .status) {
+      StatusAccessory(state: app.status)
+        .onTapGesture { tab = .status }
+    }
+    .fullScreenCover(isPresented: $app.drivingMode) {
+      DrivingModeView(state: app.status) { app.drivingMode = false }
+    }
+    .onAppear { DrivingModeView.restoreBrightness() }
     .onChange(of: app.server.state.shutdownRequests) { _, count in
       shutdownAlert = count > 0
     }
@@ -101,34 +97,38 @@ struct StatusAccessory: View {
   }
 }
 
-/// Pure-black OLED screen for long drives: hides charts and bright cards to
-/// cut display heat while keeping the app active in the foreground.
+/// A black screen for the drive: the state in dim text and the display at
+/// its lowest, for less heat. The brightness it found is kept in the
+/// defaults until it is put back, so a crash or the system ending the app
+/// does not leave the screen dark; the next launch restores it.
 struct DrivingModeView: View {
   let state: StatusState
   let onExit: () -> Void
-  var onKeepAwake: () -> Void = {}
   @Environment(\.scenePhase) private var scenePhase
-  @State private var savedBrightness: CGFloat?
 
-  private var activeScreen: UIScreen? {
+  /// With no comma for this long, Driving Mode ends on its own: the car is
+  /// parked, and the screen should not stay on all night.
+  static let idleExit: Duration = .seconds(300)
+  private static let savedKey = "drivingModeBrightness"
+
+  private static var screen: UIScreen? {
     let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
     return (scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)?.screen
   }
 
-  private func dimScreen() {
-    onKeepAwake()
-    guard let screen = activeScreen else { return }
-    if savedBrightness == nil {
-      savedBrightness = screen.brightness
+  private static func dim() {
+    guard let screen else { return }
+    if UserDefaults.standard.object(forKey: savedKey) == nil {
+      UserDefaults.standard.set(Double(screen.brightness), forKey: savedKey)
     }
     screen.brightness = min(screen.brightness, 0.05)
-    onKeepAwake()
   }
 
-  private func restoreBrightness() {
-    guard let brightness = savedBrightness, let screen = activeScreen else { return }
-    screen.brightness = brightness
-    savedBrightness = nil
+  /// Back to the brightness Driving Mode found, if it dimmed the screen.
+  static func restoreBrightness() {
+    guard let saved = UserDefaults.standard.object(forKey: savedKey) as? Double, let screen else { return }
+    screen.brightness = saved
+    UserDefaults.standard.removeObject(forKey: savedKey)
   }
 
   var body: some View {
@@ -183,14 +183,14 @@ struct DrivingModeView: View {
     }
     .statusBarHidden(true)
     .preferredColorScheme(.dark)
-    .onAppear { dimScreen() }
-    .onDisappear { restoreBrightness() }
+    .onAppear { Self.dim() }
+    .onDisappear { Self.restoreBrightness() }
     .onChange(of: scenePhase) { _, phase in
-      if phase == .active {
-        dimScreen()
-      } else {
-        restoreBrightness()
-      }
+      if phase == .active { Self.dim() } else { Self.restoreBrightness() }
+    }
+    .task(id: state.link.state == .connected) {
+      guard state.link.state != .connected, (try? await Task.sleep(for: Self.idleExit)) != nil else { return }
+      onExit()
     }
   }
 

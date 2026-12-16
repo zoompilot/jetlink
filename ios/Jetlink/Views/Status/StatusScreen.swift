@@ -63,8 +63,7 @@ struct StatusScreen: View {
       openModels: { tab = .models },
       retry: retry,
       openSettings: openSettings,
-      refreshCatalog: { app.models.refreshCatalog() },
-      enterDrivingMode: { app.drivingMode = true })
+      refreshCatalog: { app.models.refreshCatalog() })
   }
 
   private func useDefault() {
