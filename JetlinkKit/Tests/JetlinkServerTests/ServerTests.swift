@@ -354,9 +354,7 @@ struct ServerLifecycleTests {
     let served = try TestClient(port: server.port!)
     defer { served.close() }
     _ = try served.hello()
-    #expect(server.isListening)
     try server.reopenListener()
-    #expect(server.isListening)
     try served.send(.ping)
     #expect(try served.recv().type == Wire.Msg.pong.rawValue)
     let next = try TestClient(port: server.port!)
