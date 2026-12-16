@@ -1,167 +1,135 @@
-# Jetlink for Mac
-
-Runs the server with no terminal commands. Jetson: [Jetson guide](jetson.md).
-Command line on any platform: [platform setup](platforms.md).
+# Set up Jetlink on a Mac
 
 <a id="what-it-does"></a>
+<a id="requirements"></a>
 
-## Requirements
+## What you need
 
-- An Apple silicon Mac on macOS 15 or later. Intel Macs are not supported.
-- 16 GB of memory recommended, and about 3 GB of disk per model.
-- A USB 3 USB-C cable.
-- A comma running a zoompilot build with Jetlink, set up per the
-  [README](../README.md#quick-start).
+- An Apple silicon Mac on macOS 15 or later; 16 GB memory recommended.
+- About 3 GB of disk space per model once prepared, and 4 times the model's
+  size free to download and prepare it (3 GB for a 766 MB model, 7 GB for
+  Lebowski). With less, the download is refused and says what it needs.
+- A comma 3X or comma 4, powered separately.
+- A USB 3 USB-C data cable.
 
-## Install
+<a id="install"></a>
 
-Set up outside the car or in the car while offroad. Keep the comma and Mac
-online, and the Mac powered and awake.
+## 1. Install Jetlink
+
+Set up offroad. Keep the comma and Mac online, and the Mac powered and awake.
 
 1. Download the Mac DMG from [Releases](https://github.com/zoompilot/jetlink/releases).
-2. Drag Jetlink to Applications.
-3. Open Jetlink. The server starts and Status says **Waiting for comma**.
+2. Drag **Jetlink** to **Applications** and open it.
+3. Wait for **Waiting for comma**. Leave the settings at their defaults.
 
-## Plug in
+<a id="plug-in"></a>
 
-1. Complete [comma setup](../README.md#comma-setup-all-platforms), with
-   **Accelerator Link** set to **USB**.
-2. Connect the **Mac to the comma** with a USB 3 USB-C cable. A USB 2 cable
-   costs about 10 ms a frame.
+## 2. Connect the comma
 
-Status (and the menu bar) then shows:
+The comma runs an openpilot fork with Jetlink support (zoompilot, StarPilot).
+The comma's steps and its home-button icon below are zoompilot's; on another
+fork, follow its own docs.
 
-| Row | What you want |
-| --- | --- |
-| **Link** | **Connected over USB 3**. **USB 2** is a warning: use a USB 3 cable and port. **TCP** shows the client's address. |
-| **Rate** | Near 20 frames per second. |
-| **Slow frames** | Zero (frames over 60 ms in the last second). A steady count means the Mac is too slow, and the comma may fall back to its small model. |
-| **Frame budget** | At least 10 ms to spare. See [performance measurements](mac-performance.md). |
+1. **Install zoompilot.** After resetting the comma, enter
+   **`zoompilot/main`** as the install URL. Already on zoompilot? Select
+   **main** in **Settings > Software > Target Branch**.
+   Wait for installation and the reboot to finish.
+2. Set **Settings > Models > Jetlink** to **USB**.
+   Leave **Big Model** at its default.
+3. Connect the Mac to the comma with the USB cable.
 
-On the comma, the home-button icon pulses while the model loads, then turns
-green. Driving: [daily use guide](using-jetlink.md).
+Stay offroad and online until the comma's home-button icon turns **green**.
+It pulses while the model downloads and prepares.
 
-A network service named **jetlink** in System Settings > Network means the
-comma's **Accelerator Link** is on **iOS** (for iPhone). Set it to **USB**.
+In Jetlink, check for **Connected over USB 3**, a rate near **20 frames per
+second**, and **zero slow frames**. If it says USB 2, check the cable and port.
+Read [daily use](using-jetlink.md) before driving.
 
-## Everyday use
-
-- Keep the Mac powered and awake.
-- Closing the window keeps the server and menu bar icon running. Quitting stops the server.
-- The next launch uses the same model.
-
+<a id="everyday-use"></a>
 <a id="prepare-a-model-before-you-drive"></a>
+<a id="use-a-model-before-you-drive"></a>
 
-## Use a model before you drive
-
-Optional. Otherwise the comma sends its model on connect and drives on its
-small model until the Mac has prepared it.
-
-- **Default model:** click **Use** next to its name on Status. One click
-  downloads, prepares and uses it.
-- **Another model:** open **Models** (the same list, in the same order, as
-  **Settings > Models > Big Model** on the comma). Click **Use Model** or
-  double-click the row. The row shows the download, the preparation, then **In Use**.
-- The cancel button next to a download stops it.
-- Right-click a model for **Stop Using Model**, **Show in Finder**, and
-  deleting its download or prepared engines. **Inspector** (Command-I) shows its
-  checksum, files and engines.
-
-| Under the model's name | Meaning |
-| --- | --- |
-| Date and size only | Not downloaded. Use Model downloads it first. |
-| Downloaded | Not prepared. Use Model prepares it. |
-| Prepared for CoreML | Use Model only loads it. |
-
-On an M1 Pro, preparing takes about 20 seconds. Loading takes under a second
-for the last model loaded, up to about 10 seconds otherwise.
-
-<details>
-<summary>App screenshots</summary>
-
-From an earlier app build.
-
-![Server status and model loading](images/mac-status.webp)
-![Available models and download status](images/mac-models.webp)
-
-</details>
-
-## Settings
-
-**General**
-
-| Setting | What it does |
-| --- | --- |
-| Start server when Jetlink opens | On by default. |
-| Open Jetlink at login | Adds a login item, so Jetlink runs before you get in the car. |
-| Keep the Mac awake while serving | Prevents idle sleep on power. On battery, keep the lid open. |
-| Cache folder | Models and prepared engines (a CoreML engine is about 2 GB). Takes effect on server restart. |
-
-The cache folder defaults to `~/Library/Application Support/Jetlink/cache`. To
-reuse what a terminal server downloaded and prepared, point it at that folder
-with **Choose…**.
-
-**Server**
-
-| Setting | What it does |
-| --- | --- |
-| Backend | See [Backends](#backends). |
-| Connection | **USB (the comma)** for driving, **TCP** for testing without a comma. |
-| Port | The TCP port, 5599 by default. TCP only. |
-
-Click **Restart Server** to apply.
-
-### The server
-
-The Swift server every platform runs, built in. It opens the comma's USB link
-through macOS's USB framework, or listens on the TCP port for a bench client.
-
-- **Benchmark** (Command-3) runs the loaded model at the comma's pace on the Mac
-  alone, with the iPhone app's verdict, while no comma is connected.
-
-## Backends
-
-- Leave **Backend** on **Automatic** (fastest).
-- If another app keeps the Neural Engine busy and Jetlink slows, pick **CoreML
-  on the GPU** (about a third slower on an M1 Pro).
-- If you picked **CoreML on the GPU** before, select **Automatic** to switch back.
-
-[Backend measurements](backends.md#mac-measured).
+To download a model ahead of time, see [Models](models.md#pick-on-the-jetson-or-in-the-app).
 
 ## Troubleshooting
 
-| Problem | What to do |
+| Problem | First step |
 | --- | --- |
-| The server failed to start | Open **Logs**: the last lines say why. Usually another server holds the USB device (a `jetlink-server` in a terminal, say), or the cache folder is not writable. |
-| Stays on Waiting for comma | Use a USB 3 data cable. Check **Accelerator Link** is **USB** under Settings > Models on the comma. |
-| Use Model takes a long time | Expect about 20 seconds to prepare and up to 10 to load. If it takes minutes, right-click the model in **Models**, choose **Delete Prepared Engines…**, and use it again. Close large apps to free memory. |
-| The comma says **Big model lost** | Check the cable. Turn on **Keep the Mac awake while serving** and keep the Mac on power. |
-| Everything rebuilt after an update | Expected: a new runtime prepares the model again. The download is kept. |
-| The model list is empty | Connect the Mac to the internet, then choose **Refresh** in **Models**. |
-| Slow frames, or rate below 20 | Check the cable and port. If another app is using the GPU or Neural Engine, choose **CoreML on the GPU** under Settings > Server. |
+| Server failed to start | Open **Logs**. Check that another Jetlink server is not running and the cache folder is writable. |
+| Model takes minutes to load | Close large apps. In **Models**, right-click the model, choose **Delete Prepared Engines…**, then use it again. On an M1 Pro, preparing takes about 20 seconds and loading up to 10. |
+| Link drops when the Mac sleeps | Enable **Prevent sleep while server is running** and keep it on power, or also enable **Prevent sleep with the lid closed**. |
+| Slow frames | Check the cable and port, then close other apps using the GPU or Neural Engine. |
+| Network settings show a **jetlink** service | Set the comma's **Jetlink** setting to **USB**. |
+
+[More troubleshooting and logs](troubleshooting.md).
 
 <details>
-<summary>Example server error</summary>
+<summary>Optional settings</summary>
 
-![Server failure and diagnostic output](images/mac-error.webp)
+## Settings
+
+| Setting | Use |
+| --- | --- |
+| Open Jetlink at login | Start the app automatically. |
+| Prevent sleep while server is running | Prevent idle sleep on power. On battery, keep the lid open. |
+| Prevent sleep with the lid closed | Also on battery, with the lid open or closed. Normal sleep returns when the server stops. |
+| Cache folder | Choose where models are stored. Restart the server to apply. |
+| Check for updates automatically | Look for a new release once a day. **Check for Updates…**, in the Jetlink menu or the menu bar menu, looks now. |
+| Download and install automatically | Download a new release in the background and install it when Jetlink quits. |
+
+Jetlink never shows an update while a comma is connected. A release found then
+waits in the menu bar menu as **Update to Jetlink X…**, and appears the next
+time you open Jetlink with the comma disconnected.
+
+<a id="backends"></a>
+<a id="the-server"></a>
+
+Keep **Backend** on **Automatic**: **Neural Engine Only**, the fastest.
+Neural Engine Only keeps the GPU idle for the least power and
+heat; it runs part of the model in lower precision and nothing checks its
+outputs, so if frames are slow or the driving is off, choose
+Neural Engine + GPU. If another app keeps the Neural Engine busy, try
+**GPU Only**. **Keep CPU Awake** and **Keep GPU Awake** keep a CPU core and the GPU busy
+between frames so the next frame does not wait on either; both are on, and
+Keep CPU Awake shows as part of one core in Activity Monitor. Changing any of
+these restarts the server, unless a comma is connected: then click
+**Restart Server** when the drive is over.
+
+**Benchmark** (Command-3) tests the loaded model without a comma connected.
+
+### Bench clients over TCP
+
+Jetlink serves the comma over USB. For bench work it can listen for a
+TCP client on every interface instead, with no setting in the app. Quit
+Jetlink, then:
+
+```sh
+defaults write io.zoompilot.jetlink developerTransport tcp
+defaults write io.zoompilot.jetlink tcpPort -int 5599
+```
+
+`defaults delete io.zoompilot.jetlink developerTransport` goes back to USB.
+For one launch only, pass the same keys as arguments:
+
+```sh
+/Applications/Jetlink.app/Contents/MacOS/Jetlink -developerTransport tcp -tcpPort 5599
+```
 
 </details>
+
+<details>
+<summary>Files and uninstalling</summary>
 
 ## Where things live
 
 | What | Where |
 | --- | --- |
-| Models and prepared engines | `~/Library/Application Support/Jetlink/cache`, or the cache folder you chose |
-| Server log | `~/Library/Logs/Jetlink/server.log` |
-| The app | `/Applications/Jetlink.app` |
+| Models | `~/Library/Application Support/Jetlink/cache`, or your chosen cache folder |
+| Log | `~/Library/Logs/Jetlink/server.log` |
+| App | `/Applications/Jetlink.app` |
 
-To uninstall, quit Jetlink and delete `/Applications/Jetlink.app`,
-`~/Library/Application Support/Jetlink` and `~/Library/Logs/Jetlink`. If you
-turned on **Open Jetlink at login**, remove it in **System Settings > General >
-Login Items**.
+To uninstall, quit Jetlink and delete the app, `~/Library/Application Support/Jetlink`,
+and `~/Library/Logs/Jetlink`. This deletes downloaded models. If you enabled
+**Open Jetlink at login**, remove it in **System Settings > General > Login Items**.
 
-## For developers
-
-- Building, signing and notarizing: [Mac developer guide](../macos/README.md).
-- The same server as a command: [from a terminal](platforms.md#from-a-terminal).
-- Scripting: [model CLI](model-cli.md), [control protocol](control-protocol.md).
+</details>

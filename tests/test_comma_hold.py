@@ -4,7 +4,7 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of jetlink and is licensed under the MIT License.
 See the LICENSE file in the root directory for more details.
 
-The bench's ways of borrowing the gadget: scripts/comma/jetlink_hold.py, which
+The developer tools that borrow the gadget: scripts/comma/jetlink_hold.py, which
 keeps the Jetson awake, and bench_link.py --loan. Against a real Lender, as
 the owner runs it, on a socket of the test's own.
 """
@@ -106,7 +106,7 @@ class BenchLoan(HoldTest):
     borrow, opened = lending.borrow, []
     with mock.patch.object(lending, 'borrow', lambda name, timeout: borrow(name, timeout=timeout, path=self.path)), \
          mock.patch.object(bench.JetlinkClient, 'open_borrowed_ffs',
-                           lambda mount, udc, bounce: opened.append((mount, udc, bounce)) or 'client'):
+                           lambda mount, udc, bounce, **kw: opened.append((mount, udc, bounce)) or 'client'):
       loan, client = bench.open_loan(timeout=1.0)
     try:
       assert client == 'client'

@@ -38,6 +38,7 @@ ${B}jetlink${N}: manage the Jetlink server on this computer
   ${B}jetlink setup${N}       answer the setup questions again
   ${B}jetlink password${N}    set the web page's password (${B}--generate${N} makes one)
   ${B}jetlink models${N} ...  list, download or prepare models (${B}jetlink models --help${N})
+  ${B}jetlink power${N} ...   a Jetson's power mode and clocks (${B}jetlink power --help${N})
   ${B}jetlink caffeinate${N}  keep it awake until Ctrl-C (or ${B}-t${N} SECONDS, or while COMMAND runs)
   ${B}jetlink uninstall${N}   remove Jetlink from this computer
 
@@ -56,6 +57,8 @@ load() {
   . "$CONF"
   # shellcheck disable=SC1090
   . "$ENV_FILE"
+  # the unit's own default, for a server.env from before the installer wrote it
+  : "${JETLINK_BACKEND:=trt}"
   set +a
 }
 
@@ -99,13 +102,22 @@ version_line() {
   fi
 }
 
-# The binary's own version, and the TensorRT it loads: a PC's copy, whose
-# directory is named for its version, else JetPack's package.
+# The binary's own version, and what runs the model: LiteRT on an AMD or
+# Intel GPU, else the TensorRT it loads, a PC's copy, whose directory is named
+# for its version, else JetPack's package.
 server_line() {
-  local version trt="${JETLINK_TENSORRT##*/}"
+  local version trt="${JETLINK_TENSORRT##*/}" runtime lib
   version="$("$SERVER" --version 2>/dev/null | head -n 1 || true)"
-  [ -n "$trt" ] || trt="$(dpkg-query -W -f '${Version}\n' libnvinfer10 2>/dev/null | head -n 1 || true)"
-  echo "${version:-missing from $SERVER}${trt:+ ${D}(TensorRT ${trt%%-*})${N}}"
+  if [ -n "${JETLINK_LITERT:-}" ]; then
+    runtime="LiteRT ${JETLINK_LITERT##*/}"
+  else
+    # JetPack 7.2.2 keeps libnvinfer10 beside 11: the one this build opens
+    lib=libnvinfer10
+    [ "${JETLINK_FLAVOR:-}" != linux-aarch64-trt11 ] || lib=libnvinfer11
+    [ -n "$trt" ] || trt="$(dpkg-query -W -f '${Version}\n' "$lib" 2>/dev/null | head -n 1 || true)"
+    runtime="${trt:+TensorRT ${trt%%-*}}"
+  fi
+  echo "${version:-missing from $SERVER}${runtime:+ ${D}($runtime)${N}}"
 }
 
 # The web page, by name and by address: a phone often cannot resolve .local.
@@ -173,9 +185,9 @@ cmd_models() {
     exit 1
   fi
   # --cache is each subcommand's option, so it follows the subcommand's name,
-  # and prepare builds with a PC's own TensorRT as the server does
+  # and prepare builds with a PC's own TensorRT, or LiteRT, as the server does
   local trt=()
-  [ "${1:-}" != prepare ] || read -ra trt <<<"${JETLINK_TENSORRT:-}"
+  [ "${1:-}" != prepare ] || read -ra trt <<<"${JETLINK_TENSORRT:-} ${JETLINK_LITERT:-}"
   case "${1:--}" in
     -*) exec "$SERVER" models "$@" ;;
     *) exec "$SERVER" models "$1" --cache "$JETLINK_CACHE_DIR" "${trt[@]}" "${@:2}" ;;
@@ -307,6 +319,62 @@ stay_native() {
   fi
 }
 
+power_usage() {
+  local modes="${JETLINK_POWER_MODES:-}"
+  modes="${modes// /, }"
+  [ -n "$modes" ] || modes="the modes this Jetson has"
+  cat <<EOF
+${B}jetlink power${N}: a Jetson's power mode and clocks
+
+  ${B}jetlink power${N}                 the mode, the clocks, and what the server has set now
+  ${B}jetlink power mode${N} NAME       switch power mode: ${B}fastest${N} (the default) or one of
+                                $modes
+  ${B}jetlink power clocks${N} on|off   on (the default): the power mode's top speed while a comma
+                                is connected or an engine builds, NVIDIA's scaling otherwise;
+                                off: NVIDIA's scaling always
+  ${B}jetlink power gpu${N} full|MHZ    cap the GPU's clock inside the power mode: ${B}full${N} (the
+                                default) or one of its clocks in MHz.
+                                Lower draws less at each frame, for less coil whine; frames
+                                run slower
+
+Each change restarts the server, about half a minute; the Jetson does not restart.
+EOF
+}
+
+cmd_power() {
+  load
+  if [ "${JETLINK_JETSON:-0}" != 1 ]; then
+    echo "Power modes and clocks are a Jetson's; this computer is a PC."
+    exit 1
+  fi
+  case "${1:-}" in
+    "")
+      local mode="${JETLINK_POWER_MODE:-fastest}" gpu now=''
+      # the modes are slowest first
+      [ "$mode" = fastest ] && mode="fastest (${JETLINK_POWER_MODES##* })"
+      echo "  ${B}Power mode${N}  $mode"
+      echo "  ${B}Clocks${N}      ${JETLINK_CLOCKS:-on}"
+      local cap="${JETLINK_GPU_MAX:-full}"
+      [ "$cap" = full ] || cap="$cap MHz"
+      echo "  ${B}GPU cap${N}     $cap"
+      # held is the GPU's lowest clock raised to its highest, as the web page reads it (PageHardware)
+      for gpu in /sys/class/devfreq/*.gpu; do
+        [ -r "$gpu/min_freq" ] || continue
+        if [ "$(cat "$gpu/min_freq")" = "$(cat "$gpu/max_freq")" ]; then now="full speed"; else now="power saving"; fi
+      done
+      [ -z "$now" ] || echo "  ${B}Now${N}         $now" ;;
+    mode|clocks|gpu)
+      [ $# -eq 2 ] || { power_usage; exit 2; }
+      as_root power "$@"
+      local key=$1
+      [ "$key" = mode ] && key=power_mode
+      [ "$key" = gpu ] && key=gpu_max
+      run_installer --reconfigure --set "$key=$2" ;;
+    help|-h|--help) power_usage ;;
+    *) power_usage; exit 2 ;;
+  esac
+}
+
 # update, setup and uninstall are the installer's: it is the one place that
 # knows what it changed on this computer. An update runs the installer of the
 # version it moves to; one with --binary keeps the source it has, as the
@@ -363,15 +431,12 @@ main() {
         echo "Stopping the background server while this one runs..."
         systemctl stop "$UNIT"
       fi
-      # on a Jetson, what jetlink-clocks.service does at boot
-      if [ "${JETLINK_JETSON:-0}" = 1 ] && command -v jetson_clocks >/dev/null 2>&1; then
-        jetson_clocks || true
-      fi
       # as systemd expands it: an unset variable is empty
       set +u
       eval "exec $(sed -n 's/^ExecStart=//p' "$UNIT_FILE") \"\$@\""
       ;;
     models|model) as_root models "$@"; cmd_models "$@" ;;
+    power) cmd_power "$@" ;;
     caffeinate) cmd_caffeinate "$@" ;;
     update|upgrade)
       # the newest release's tag alone, as an update would find it: the web

@@ -13,8 +13,8 @@ ready, and ready gets told, and that a request that hangs costs the large
 model and nothing else.
 """
 import inspect
+import json
 import sys
-import threading
 import time
 import unittest
 from types import SimpleNamespace
@@ -29,18 +29,26 @@ from tests.openpilot import fakes
 from tests.openpilot.fakes import OpenpilotTest
 
 # what the fork calls on a Jetlink, as it calls it. Additive only: a changed
-# or removed one is an API bump (see jetlink/openpilot/__init__.py)
+# one, or a removed one an adapter still calls, is an API bump (see
+# jetlink/openpilot/__init__.py)
 JETLINK = {
   'enabled': '()',
   'status': '()',
   'reason': '()',
+  'model_state': '(ref)',
   'prepare': '()',
   'attach': '(small, cam_w, cam_h)',
-  'shutdown': "(reason='', timeout=25.0)",
+  'handed_over': '(model)',
+  'state': '(model)',
   'request_shutdown': "(reason='')",
   'shutdown_pending': '()',
+  'shutdown_step': "(should_shutdown, reason='')",
+  'lists_big_models': '()',
+  'big_catalog': '(selector)',
+  'listed_ref': '(ref)',
   'should_extend_catalog': '()',
   'extend_catalog': '(catalog)',
+  'runtime': '()',
 }
 
 
@@ -52,7 +60,7 @@ def plain(fn) -> str:
 
 # what the package exports: the contract, and nothing jetlink keeps to itself
 EXPORTS = ['API', 'MODES', 'STATES', 'Jetlink', 'Keys', 'ModelFace', 'Openpilot', 'OwnerConfig', 'Status', 'bind',
-           'conformance']
+           'conformance', 'SHUTDOWN_TIMEOUT', 'Flags', 'SwapEvents']
 
 
 class TestTheSurface(OpenpilotTest):
@@ -70,15 +78,23 @@ class TestTheSurface(OpenpilotTest):
     for name in EXPORTS:
       self.assertTrue(hasattr(jo, name), name)
 
+  def test_the_swap_events_selfdrived_maps(self):
+    self.assertEqual(jo.Flags._fields, ('offer', 'link_lost', 'no_entry', 'chime', 'settling'))
+    self.assertEqual(plain(jo.SwapEvents), '(tick_s)')
+    self.assertEqual(plain(jo.SwapEvents.update), '(self, fresh, big, in_control, state)')
+    self.assertIsInstance(jo.SwapEvents.settling, property)
+    # a plain re-export: the module imports on its own too
+    from jetlink.openpilot import events
+    self.assertIs(jo.SwapEvents, events.SwapEvents)
+
   def test_what_the_ui_calls_on_a_status(self):
     self.assertEqual(plain(jo.Status.icon), '(self, started, model_seen, running_big, state)')
     self.assertIsInstance(jo.Status.active_model, property)
 
   def test_the_entry_points_the_fork_names(self):
-    from jetlink.openpilot import owner, provision, warp
+    from jetlink.openpilot import owner, provision
     self.assertEqual(plain(owner.main), '(config)')
-    for module in (provision, warp):
-      self.assertEqual(plain(module.main), '(argv=None)', module)
+    self.assertEqual(plain(provision.main), '(argv=None)')
     self.assertEqual(plain(jo.bind), '(op)')
     self.assertEqual(plain(interface.load_adapter), '(module)')
 
@@ -206,11 +222,10 @@ class TestTheJoinFactory(OpenpilotTest):
     from jetlink.openpilot import link, warp
     self.present = self.patch(link, 'present_early')
     self.reset = self.patch(warp, 'prepare_reset')
-    self.warm = self.patch(warp, 'warm')
+    self.warp = self.patch(warp, 'Warp')
     self.loaded = self.patch(self.parts.warps, 'load')
-    # the join thread and the watcher are the joining state's; not here
+    # the join thread is the joining state's; not here
     self.patch(joining.JoiningModelState, '_join_loop', lambda s: None)
-    self.patch(joining.JoiningModelState, '_watch_engagement', lambda s: None)
 
   def join(self):
     s = joining.join(self.parts, 1928, 1208, self.small)
@@ -221,7 +236,7 @@ class TestTheJoinFactory(OpenpilotTest):
     self.parts.spec.store(spec(model_hw=(64, 128)))
     self.join()
     self.loaded.assert_called_once_with(1928, 1208, 256, 128)
-    self.warm.assert_called_once_with(self.loaded.return_value, fakes.frame_size(1928, 1208))
+    self.warp.assert_called_once_with(self.loaded.return_value, fakes.frame_size(1928, 1208))
     self.reset.assert_called_once_with(self.small)
     self.present.assert_called_once()
 
@@ -253,6 +268,12 @@ class TestTheJoinFactory(OpenpilotTest):
     self.assertIsInstance(held, link.Link)
     self.assertIs(should_stop, stop)
 
+  def test_the_swap_window_is_the_adapters(self):
+    s = self.join()
+    for engaged in (True, False):
+      self.op.engaged = engaged
+      self.assertIs(s._ask_in_control(), engaged)
+
   def test_the_small_models_reset_is_the_one_prepared(self):
     s = self.join()
     s._reset_small()
@@ -261,7 +282,6 @@ class TestTheJoinFactory(OpenpilotTest):
   def test_the_model_logs_its_telemetry_to_the_adapters_event(self):
     s = self.join()
     client = mock.Mock()
-    client.t.link_info.return_value = {'kind': 'usb'}
     big = s._build(client, spec())
     self.assertEqual(big._event, self.op.event)
     self.assertIs(big._log, self.op.log)
@@ -269,12 +289,10 @@ class TestTheJoinFactory(OpenpilotTest):
   def test_it_runs_the_adapters_face_and_reports_through_jetlink(self):
     s = self.join()
     self.assertIs(s._progress, self.parts.progress)
-    self.assertEqual(s._engagement, self.op.engagement)
     client = mock.Mock()
-    client.t.link_info.return_value = {'kind': 'usb'}
     big = s._build(client, spec())
     self.assertIs(big.face, self.op.face)
-    self.assertIs(big.warp, self.loaded.return_value)
+    self.assertIs(big.warp, self.warp.return_value)
 
   def test_a_server_model_of_another_geometry_is_refused(self):
     s = self.join()
@@ -282,79 +300,37 @@ class TestTheJoinFactory(OpenpilotTest):
       s._build(mock.Mock(), spec(model_hw=(64, 128)))
 
 
-class TestShutdown(OpenpilotTest):
-  """hardwared's call at power-off: bounded, and it never raises."""
-
-  def setUp(self):
-    super().setUp()
-    self.op.set_mode('usb')
-
-  def test_disabled_costs_one_read_and_nothing_else(self):
-    self.op.set_mode('off')
-    with mock.patch.object(self.jl, '_request_shutdown') as request:
-      self.jl.shutdown('car battery')
-    request.assert_not_called()
-
-  def test_beside_a_chestnut_nothing_is_asked(self):
-    self.op.chestnut = True
-    with mock.patch.object(self.jl, '_request_shutdown') as request:
-      self.jl.shutdown('car battery')
-    request.assert_not_called()
-
-  def test_the_request_is_forwarded_with_the_bound(self):
-    with mock.patch.object(self.jl, '_request_shutdown') as request:
-      self.jl.shutdown('car battery', timeout=3.0)
-    request.assert_called_once_with('car battery', 3.0)
-
-  def test_a_request_that_hangs_cannot_hold_hardwared(self):
-    release = threading.Event()
-    self.addCleanup(release.set)
-    with mock.patch.object(self.jl, '_request_shutdown', side_effect=lambda *a: release.wait(30)):
-      t0 = time.monotonic()
-      self.jl.shutdown('car battery', timeout=0.2)
-      self.assertLess(time.monotonic() - t0, 2.0)
-    self.assertEqual(self.op.log.lines('warning'),
-                     ['jetlink: shutdown request still pending after 0 s, going on without it'])
-
-  def test_a_request_that_raises_is_logged_not_propagated(self):
-    with mock.patch.object(self.jl, '_request_shutdown', side_effect=RuntimeError('no')):
-      self.jl.shutdown('car battery', timeout=1.0)
-    self.assertEqual(self.op.log.lines('exception'), ['jetlink: shutdown request failed'])
-
-
 class ShuttingTheJetsonDown(OpenpilotTest):
   """hardwared hands the request to the owner only when a Jetson is there to take it."""
 
-  def shutdown(self, mode='usb', present=True, requested=True, taken=True):
+  def shutdown(self, mode='usb', present=True, requested=True):
     self.op.set_mode(mode)
     with mock.patch.object(status.Presence, 'present', return_value=present), \
-         mock.patch.object(gadget, 'request_shutdown', return_value=requested) as request, \
-         mock.patch.object(gadget, 'await_shutdown', return_value=taken) as wait:
-      self.jl._request_shutdown('car battery', 3.0)
-    return request, wait
+         mock.patch.object(gadget, 'request_shutdown', return_value=requested) as request:
+      asked = self.jl.request_shutdown('car battery')
+    return request, asked
 
   def test_the_link_off_asks_nothing(self):
-    request, wait = self.shutdown(mode='off')
+    request, asked = self.shutdown(mode='off')
     request.assert_not_called()
-    wait.assert_not_called()
+    self.assertFalse(asked)
 
   def test_no_jetson_there_asks_nothing(self):
-    request, wait = self.shutdown(present=False)
+    request, asked = self.shutdown(present=False)
     request.assert_not_called()
-    wait.assert_not_called()
+    self.assertFalse(asked)
 
-  def test_a_jetson_there_is_asked_and_waited_for(self):
-    request, wait = self.shutdown()
+  def test_a_jetson_there_is_asked(self):
+    request, asked = self.shutdown()
     request.assert_called_once_with('car battery')
-    wait.assert_called_once_with(3.0)
-    self.assertTrue(self.op.log.has('shutdown request handed to the jetson'))
+    self.assertTrue(asked)
 
-  def test_a_request_that_could_not_be_written_is_not_waited_on(self):
-    request, wait = self.shutdown(requested=False)
+  def test_a_request_that_could_not_be_written_is_not_pending(self):
+    request, asked = self.shutdown(requested=False)
     request.assert_called_once_with('car battery')
-    wait.assert_not_called()
+    self.assertFalse(asked)
 
-  def test_a_jetson_that_just_left_is_not_waited_for(self):
+  def test_a_jetson_that_just_left_is_not_asked(self):
     # hardwared's own readers keep this process's presence fresh; a host seen
     # moments before the power-off would have the run wait 20 s for nobody
     self.op.set_mode('usb')
@@ -364,12 +340,8 @@ class ShuttingTheJetsonDown(OpenpilotTest):
          mock.patch.object(gadget, 'dormant', return_value=False), \
          mock.patch.object(gadget, 'request_shutdown') as request:
       self.assertTrue(self.parts.presence.present(), 'the hold this test is about')
-      self.jl._request_shutdown('car battery', 3.0)
+      self.assertFalse(self.jl.request_shutdown('car battery'))
     request.assert_not_called()
-
-  def test_nobody_taking_it_is_logged(self):
-    self.shutdown(taken=False)
-    self.assertTrue(self.op.log.has('nobody took the shutdown request within 3 s'))
 
 
 class PoweringOffWithoutWaiting(OpenpilotTest):
@@ -443,8 +415,8 @@ class PoweringOffWithoutWaiting(OpenpilotTest):
       self.assertFalse(self.jl.shutdown_pending())
 
   def test_the_owner_takes_it_as_it_always_has(self):
-    # the Jetson on the user's supply is armed with --poweroff: what reaches
-    # it has to be the owner's shutdown run, as before
+    # a Jetson on always-on supply is armed with --poweroff: what reaches it
+    # has to be the owner's shutdown run
     from jetlink.comma.owner import Owner
     o = Owner((), settings=self.parts.settings, chestnut_ids=())
     self.addCleanup(o.cable.close)
@@ -457,7 +429,126 @@ class PoweringOffWithoutWaiting(OpenpilotTest):
     self.assertTrue(o.shutting_down)
 
 
-class TestExtendsCatalog(OpenpilotTest):
+class ThePowerOffStep(OpenpilotTest):
+  """hardwared polls shutdown_step() every loop and puts DoShutdown once it
+  says yes. jetlink keeps the deadline, and a request no live hardwared is
+  following never outlives the boot."""
+
+  def setUp(self):
+    super().setUp()
+    self.op.set_mode('usb')
+    self.patch(gadget, 'host_attached', return_value=True)
+
+  def test_nothing_asked_is_no_and_writes_nothing(self):
+    for _ in range(3):
+      self.assertFalse(self.jl.shutdown_step(False))
+    self.assertFalse(gadget.SHUTDOWN_REQUEST.exists())
+    self.assertEqual(self.op.log.lines(), [])
+
+  def test_asked_then_taken_is_yes_and_stays_yes(self):
+    self.assertFalse(self.jl.shutdown_step(True, 'car battery'))
+    self.assertEqual(gadget.pending_shutdown(), 'car battery')
+    self.assertFalse(self.jl.shutdown_step(True, 'car battery'))
+    gadget.finish_shutdown()   # the owner's run took it
+    self.assertTrue(self.jl.shutdown_step(True))
+    self.assertTrue(self.op.log.has('the owner took the shutdown request after'))
+    # latched: nothing asked again, whatever the caller says now
+    with mock.patch.object(gadget, 'request_shutdown') as request:
+      self.assertTrue(self.jl.shutdown_step(False))
+      self.assertTrue(self.jl.shutdown_step(True))
+    request.assert_not_called()
+    self.assertFalse(gadget.SHUTDOWN_REQUEST.exists())
+
+  def test_once_asked_the_caller_changing_its_mind_is_not_read(self):
+    self.assertFalse(self.jl.shutdown_step(True, 'car battery'))
+    self.assertFalse(self.jl.shutdown_step(False))
+    self.assertTrue(gadget.SHUTDOWN_REQUEST.exists())
+
+  def test_nothing_to_ask_is_yes_at_once(self):
+    self.op.set_mode('off')
+    self.assertTrue(bind_again(self).shutdown_step(True, 'car battery'))
+    self.op.set_mode('usb')
+    with mock.patch.object(gadget, 'host_attached', return_value=False), \
+         mock.patch.object(gadget, 'dormant', return_value=False):
+      self.assertTrue(bind_again(self).shutdown_step(True, 'car battery'))
+    with mock.patch.object(gadget, 'request_shutdown', return_value=False):
+      self.assertTrue(bind_again(self).shutdown_step(True, 'car battery'))
+    self.op.chestnut = True
+    self.assertTrue(bind_again(self).shutdown_step(True, 'car battery'))
+    self.assertFalse(gadget.SHUTDOWN_REQUEST.exists())
+
+  def test_nobody_taking_it_is_yes_at_the_deadline_and_withdrawn(self):
+    t0 = time.monotonic()
+    with mock.patch.object(jo.time, 'monotonic', return_value=t0):
+      self.assertFalse(self.jl.shutdown_step(True, 'car battery'))
+    with mock.patch.object(jo.time, 'monotonic', return_value=t0 + jo.SHUTDOWN_TIMEOUT - 0.5):
+      self.assertFalse(self.jl.shutdown_step(True))
+    self.assertTrue(gadget.SHUTDOWN_REQUEST.exists())
+    # just past it: (t0 + 25) - t0 can come out under 25 in floating point
+    with mock.patch.object(jo.time, 'monotonic', return_value=t0 + jo.SHUTDOWN_TIMEOUT + 0.01):
+      self.assertTrue(self.jl.shutdown_step(True), (t0, self.jl._shutdown_asked, gadget.SHUTDOWN_REQUEST.exists(),
+                                                    self.op.log.lines()))
+    self.assertFalse(gadget.SHUTDOWN_REQUEST.exists())
+    self.assertTrue(self.op.log.has('nobody took the shutdown request within 25 s'))
+    self.assertTrue(self.jl.shutdown_step(False))
+
+  def test_a_request_this_process_did_not_write_goes_on_the_first_call(self):
+    # another hardwared's, which restarted before its deadline, and a partial
+    # one the owner can never read: either would wait forever
+    for leftover in (json.dumps({'reason': 'an earlier hardwared'}), '{"rea'):
+      with self.subTest(leftover):
+        gadget.SHUTDOWN_REQUEST.write_text(leftover)
+        jl = bind_again(self)
+        self.assertFalse(jl.shutdown_step(False))
+        self.assertFalse(gadget.SHUTDOWN_REQUEST.exists())
+        self.assertFalse(jl.shutdown_pending())
+        # and the first call already powering off does not wait on it
+        gadget.SHUTDOWN_REQUEST.write_text(leftover)
+        with mock.patch.object(gadget, 'host_attached', return_value=False), \
+             mock.patch.object(gadget, 'dormant', return_value=False):
+          self.assertTrue(bind_again(self).shutdown_step(True, 'car battery'))
+        self.assertFalse(gadget.SHUTDOWN_REQUEST.exists())
+
+  def test_its_own_request_is_not_a_leftover(self):
+    # an adapter that asked through request_shutdown() first
+    self.assertTrue(self.jl.request_shutdown('car battery'))
+    self.assertFalse(self.jl.shutdown_step(True))
+    self.assertEqual(gadget.pending_shutdown(), 'car battery')
+
+  def test_a_failure_once_asked_is_yes_said_once_and_withdrawn(self):
+    self.assertFalse(self.jl.shutdown_step(True, 'car battery'))
+    with mock.patch.object(jo.Jetlink, '_pending', side_effect=PermissionError('no')):
+      self.assertTrue(self.jl.shutdown_step(True))
+      self.assertTrue(self.jl.shutdown_step(False))
+    self.assertEqual(self.op.log.lines('exception'), ['jetlink: the shutdown step failed'])
+    # nobody follows it: an owner finding it a drive later must not act on it
+    self.assertFalse(gadget.SHUTDOWN_REQUEST.exists())
+
+  def test_a_failure_with_a_power_off_wanted_is_yes(self):
+    with mock.patch.object(gadget, 'finish_shutdown', side_effect=RuntimeError('boom')):
+      self.assertTrue(self.jl.shutdown_step(True, 'car battery'))
+    self.assertTrue(self.jl.shutdown_step(False))
+    self.assertEqual(self.op.log.lines('exception'), ['jetlink: the shutdown step failed'])
+
+  def test_a_failure_before_a_power_off_is_wanted_is_no(self):
+    # a yes here would have hardwared put DoShutdown right after every boot
+    with mock.patch.object(gadget, 'finish_shutdown', side_effect=RuntimeError('boom')):
+      self.assertFalse(self.jl.shutdown_step(False))
+      self.assertFalse(self.jl.shutdown_step(False))
+    self.assertEqual(self.op.log.lines('exception'), ['jetlink: the shutdown step failed'])
+    # and the first call is not retried: the step still works when one is wanted
+    self.assertFalse(self.jl.shutdown_step(True, 'car battery'))
+    gadget.finish_shutdown()
+    self.assertTrue(self.jl.shutdown_step(True))
+
+
+def bind_again(test: OpenpilotTest) -> jo.Jetlink:
+  """Another bind() over the test's adapter: a Jetlink, and parts, that have
+  not stepped or asked, as in a hardwared that has restarted."""
+  return jo.bind(test.op)
+
+
+class TestListsBigModels(OpenpilotTest):
   """Hardware, not the link setting: the model manager drops a pick its catalog
   does not list, so a catalog that followed the setting lost one on a boot with
   it off."""
@@ -466,13 +557,13 @@ class TestExtendsCatalog(OpenpilotTest):
     self.op.chestnut = chestnut
     self.op.set_mode(mode)
     self.parts._chestnut = None
-    return self.jl.should_extend_catalog()
+    return self.jl.lists_big_models()
 
-  def test_without_a_chestnut_it_is_extended_whatever_the_setting(self):
+  def test_without_a_chestnut_it_is_jetlinks_whatever_the_setting(self):
     self.assertTrue(self.extends(mode='off'))
     self.assertTrue(self.extends(mode='usb'))
 
-  def test_a_chestnut_leaves_it_as_fetched(self):
+  def test_with_a_chestnut_it_is_sunnypilots(self):
     self.assertFalse(self.extends(chestnut=True, mode='usb'))
     self.assertFalse(self.extends(chestnut=True, mode='off'))
 

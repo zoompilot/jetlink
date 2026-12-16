@@ -1,6 +1,7 @@
 import Foundation
 import JetlinkKit
 import JetlinkORT
+import JetlinkRegistry
 import JetlinkServer
 import Observation
 import os
@@ -10,10 +11,11 @@ import os
 struct ServerInfo: Equatable, Sendable {
   let version: String
   let choice: BackendChoice
+  var keepGPUAwake = true
+  var keepCPUWarm = true
   var runtimeVersion: String
   var device: String
   let cache: String
-  let transport: String
   let port: Int?
 }
 
@@ -37,7 +39,9 @@ enum ServerStoreError: Error, LocalizedError, Equatable {
 @MainActor
 @Observable
 final class ServerStore: ServerControlling {
-  private(set) var runState: ServerRunState = .stopped
+  private(set) var runState: ServerRunState = .stopped {
+    didSet { updateSleepAssertion() }
+  }
   private(set) var info: ServerInfo?
   /// What the screens show of the server, kept from its events.
   let state = ServerViewState()
@@ -75,6 +79,8 @@ final class ServerStore: ServerControlling {
     if isLive {
       sleepAssertion.onPowerSourceChange = { [weak self] in self?.updateSleepAssertion() }
       sleepAssertion.startObservingPowerSource()
+      // stopped, so this clears a lid flag a crashed run left set
+      updateSleepAssertion()
     }
   }
 
@@ -101,17 +107,19 @@ final class ServerStore: ServerControlling {
       }
     }
     let configuration = ServerStore.configuration(transport: settings.transport, tcpPort: settings.tcpPort, cacheDirectory: settings.cacheDirectory)
-    let choice = settings.backend
+    let (choice, keepGPUAwake, keepCPUWarm) = (settings.backend, settings.keepGPUAwake, settings.keepCPUWarm)
     // The controller's first .server event fills in the backend fields.
     let seed = ServerInfo(
-      version: ServerStore.appVersion, choice: settings.backend, runtimeVersion: "", device: "", cache: settings.cacheDirectory.path(percentEncoded: false),
-      transport: settings.transport.rawValue, port: configuration.listen ? Int(configuration.port) : nil)
+      version: ServerStore.appVersion, choice: choice, keepGPUAwake: keepGPUAwake, keepCPUWarm: keepCPUWarm, runtimeVersion: "", device: "",
+      cache: settings.cacheDirectory.path(percentEncoded: false),
+      port: configuration.listen ? Int(configuration.port) : nil)
     // Creating the cache, the engine cache's first look at the disk and the
     // first inventory are file work the main thread should not wait on.
     startTask = Task { [weak self] in
       let started = await Task.detached(priority: .userInitiated) {
         Result {
-          let embedded = try EmbeddedServer(configuration: configuration, backend: ServerStore.backend(for: choice), gadget: USBGadget())
+          let embedded = try EmbeddedServer(
+            configuration: configuration, backend: ServerStore.backend(for: choice, keepGPUAwake: keepGPUAwake, keepCPUWarm: keepCPUWarm), gadget: USBGadget())
           try embedded.start()
           return embedded
         }
@@ -140,7 +148,6 @@ final class ServerStore: ServerControlling {
         self.lastFailure = detail
         self.runState = .failed(detail)
       }
-      self.updateSleepAssertion()
     }
   }
 
@@ -163,7 +170,6 @@ final class ServerStore: ServerControlling {
     }
     tearDown()
     runState = .stopped
-    updateSleepAssertion()
   }
 
   private func tearDown() {
@@ -176,10 +182,15 @@ final class ServerStore: ServerControlling {
     resetLiveState()
   }
 
+  /// Restarts the server and asks it for the model in use. At its start a
+  /// server loads that model only if it is already prepared for its backend,
+  /// which after a change of backend it may not be.
   func restart() {
     Task {
       await stopAndWait()
-      start()
+      guard (try? await startIfNeeded()) != nil else { return }
+      guard let last = CacheLayout(root: settings.cacheDirectory).lastLoaded() else { return }
+      _ = try? await send(.prepare(sha256: last.sha256, frameSkip: last.frameSkip))
     }
   }
 
@@ -234,9 +245,9 @@ final class ServerStore: ServerControlling {
   }
 
   /// What runs the model: CoreML on the device the setting names, with the
-  /// GPU and a CPU core kept up between frames.
-  nonisolated static func backend(for choice: BackendChoice) -> OrtBackend {
-    OrtBackend(profile: choice.profile, preparer: ONNXPreparer(), keepAlive: true, keepCPUWarm: true)
+  /// GPU and a CPU core kept up between frames unless turned off.
+  nonisolated static func backend(for choice: BackendChoice, keepGPUAwake: Bool = true, keepCPUWarm: Bool = true) -> OrtBackend {
+    OrtBackend(profile: choice.profile, preparer: ONNXPreparer(), keepAlive: keepGPUAwake, keepCPUWarm: keepCPUWarm)
   }
 
   nonisolated static var appVersion: String {
@@ -250,16 +261,15 @@ final class ServerStore: ServerControlling {
 
   private func updateSleepAssertion() {
     guard isLive else { return }
-    let wanted: Bool
-    if case .serving = runState {
-      wanted = settings.keepAwakeWhileServing && sleepAssertion.isOnACPower
-    } else {
-      wanted = false
-    }
-    sleepAssertion.setActive(wanted)
+    let serving = runState == .serving && settings.keepAwakeWhileServing
+    // a closed lid idles the Mac on any power source, so that mode holds the
+    // assertion on battery too
+    let lidClosed = serving && settings.keepAwakeLidClosed
+    sleepAssertion.setActive(serving && (lidClosed || sleepAssertion.isOnACPower))
+    sleepAssertion.setLidSleepDisabled(lidClosed)
   }
 
-  /// Called by the settings view when keepAwakeWhileServing changes.
+  /// Called by the settings view when a keep-awake setting changes.
   func keepAwakeSettingChanged() {
     updateSleepAssertion()
   }

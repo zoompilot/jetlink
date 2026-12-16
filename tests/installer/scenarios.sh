@@ -14,21 +14,26 @@ set -uo pipefail
 SRC=/src
 FAKE_BIN=/tmp/fakebin
 export FAKE_BIN FAKE_LOG=/tmp/fake.log FAKE_STATE=/tmp/fake-state
-export JETLINK_TEST_DT_MODEL=/tmp/dt-model JETLINK_TEST_MEM_SLEEP=/tmp/mem-sleep
+export JETLINK_TEST_DT_MODEL=/tmp/dt-model JETLINK_TEST_MEM_SLEEP=/tmp/mem-sleep JETLINK_TEST_DEVFREQ=/tmp/devfreq
 export JETLINK_TEST_PROC_VERSION=/tmp/proc-version JETLINK_TEST_SYSTEMD_RUN=/tmp
 export JETLINK_TEST_OS_RELEASE=/tmp/os-release JETLINK_TEST_SECURE_BOOT=/tmp/secure-boot
 export JETLINK_TEST_PKG_PATH=$FAKE_BIN
 # a Jetson's boot loader configuration, and its firmware's variables
 export JETLINK_TEST_EXTLINUX=/tmp/boot/extlinux/extlinux.conf JETLINK_TEST_EFIVARS=/tmp/efivars
 EXTLINUX=$JETLINK_TEST_EXTLINUX
+# the PCI devices a PC's GPU is looked for among, and where Mesa's Vulkan
+# drivers put their ICD files: none until a scenario says
+export JETLINK_TEST_PCI=/tmp/pci JETLINK_TEST_VULKAN_ICDS=/tmp/icd.d
 # the lock a native server makes to be held awake; none until a scenario says
 export JETLINK_TEST_AWAKE_LOCK=/tmp/jetlink-awake.lock
 LOCK=$JETLINK_TEST_AWAKE_LOCK
-# the same questions on every machine: plenty of disk, and no swap yet
-export JETLINK_TEST_FREE_GB=100 JETLINK_TEST_SWAPS=/tmp/swaps
+# the same questions on every machine: plenty of disk, an 8 GB Orin Nano's
+# memory, and no swap yet
+export JETLINK_TEST_FREE_GB=100 JETLINK_TEST_SWAPS=/tmp/swaps JETLINK_TEST_MEMINFO=/tmp/meminfo
 # nothing waited on here is real, so there is nothing to wait for
 export JETLINK_TEST_POLL_S=0 JETLINK_TEST_SETTLE_S=0
 printf 'Filename\tType\tSize\tUsed\tPriority\n/dev/zram0 partition 1000000 0 5\n' >/tmp/swaps
+printf 'MemTotal:        7727244 kB\n' >/tmp/meminfo
 PATH="$FAKE_BIN:$PATH"
 OUT=/tmp/out.txt
 UNITS=/etc/systemd/system
@@ -71,7 +76,7 @@ reset_box() {
     "$UNITS"/jetlink-* /etc/udev/rules.d/99-jetlink-usb-wakeup.rules \
     /etc/systemd/journald.conf.d/60-jetlink.conf "$FAKE_STATE" "$FAKE_LOG" "$FAKE_BIN" \
     /etc/nv_tegra_release /etc/nvpmodel.conf /tmp/dt-model /tmp/mem-sleep /etc/apt/sources.list.d/nvidia-container-toolkit.list \
-    "$LOCK" /tmp/secure-boot /tmp/boot /tmp/efivars
+    "$LOCK" /tmp/secure-boot /tmp/boot /tmp/efivars /tmp/devfreq /tmp/pci /tmp/icd.d /tmp/drivers
   cp /tmp/fstab.orig /etc/fstab
   mkdir -p "$FAKE_STATE"
   echo "Linux version 6.8.0-fake (gcc) #1 SMP" >/tmp/proc-version
@@ -83,9 +88,10 @@ reset_box() {
     ln -sf "$SRC/tests/installer/fake.sh" "$FAKE_BIN/$c"
   done
   unset FAKE_ARCH FAKE_SMI FAKE_PUBLISHED FAKE_PM_REBOOT FAKE_SERVER_BROKEN FAKE_GPU_BROKEN \
-    FAKE_TRT10 FAKE_NO_CURL FAKE_ROOT_FREE_GB FAKE_IMAGE_GB FAKE_DOWNLOAD_FAILS FAKE_BAD_SUM FAKE_NO_PLUGIN \
+    FAKE_TRT10 FAKE_TRT11 FAKE_NO_CURL FAKE_ROOT_FREE_GB FAKE_IMAGE_GB FAKE_DOWNLOAD_FAILS FAKE_BAD_SUM FAKE_NO_PLUGIN \
     FAKE_DOCKER_STUCK FAKE_BAD_WHEEL FAKE_SERVER_CRASHLOOP FAKE_PRELOAD FAKE_SERVER_OLD FAKE_DOWNLOAD_HANG \
-    FAKE_DOCKER_ROOT FAKE_OTHER_FS FAKE_KERNEL FAKE_GLIBC FAKE_PACMAN_STALE FAKE_UEFI_LOCKED JETLINK_TEST_PRELOAD_S
+    FAKE_DOCKER_ROOT FAKE_OTHER_FS FAKE_KERNEL FAKE_GLIBC FAKE_PACMAN_STALE FAKE_UEFI_LOCKED JETLINK_TEST_PRELOAD_S \
+    FAKE_LITERT_BROKEN FAKE_BAD_LITERT_WHEEL
   export JETLINK_REPO_URL=file:///tmp/repo FAKE_LATEST=v0.10.0 JETLINK_TEST_SYSTEMD_RUN=/tmp
 }
 
@@ -128,6 +134,10 @@ jetson() {  # jetson L4T_RELEASE REVISION
 < POWER_MODEL ID=2 NAME=MAXN_SUPER >
 < POWER_MODEL ID=3 NAME=7W >
 EOF
+  # the GPU's clock steps, in hertz
+  mkdir -p /tmp/devfreq/17000000.gpu
+  echo '306000000 408000000 510000000 612000000 714000000 816000000 918000000 1020000000' \
+    >/tmp/devfreq/17000000.gpu/available_frequencies
   # no TensorRT on the host: the Docker era had it only in the image
   export FAKE_ARCH=aarch64
   [ "$1" = 36 ] && export FAKE_TRT10=10.3.0.30-1+cuda12.5
@@ -192,6 +202,36 @@ pc() {  # pc DRIVER
 }
 
 wsl() { echo "Linux version 6.6.87.2-microsoft-standard-WSL2 (root@fake) #1 SMP" >/tmp/proc-version; }
+
+# pci_gpu SLOT VENDOR DEVICE DRIVER [VRAM_BYTES]: a display controller in the
+# PCI devices the installer reads, bound to DRIVER ("" for none)
+pci_gpu() {
+  local d="/tmp/pci/$1"
+  mkdir -p "$d"
+  echo 0x030000 >"$d/class"
+  echo "$2" >"$d/vendor"
+  echo "$3" >"$d/device"
+  [ -z "${5:-}" ] || echo "$5" >"$d/mem_info_vram_total"
+  if [ -n "$4" ]; then
+    mkdir -p "/tmp/drivers/$4"
+    ln -s "/tmp/drivers/$4" "$d/driver"
+  fi
+}
+
+amd_pc() {  # amd_pc [DRIVER]: an RX 7800 XT, on amdgpu unless DRIVER says
+  export FAKE_ARCH=x86_64
+  pci_gpu 0000:03:00.0 0x1002 0x747e "${1-amdgpu}" 17163091968
+}
+
+# an Arc B580 on xe beside Intel's integrated GPU, with the Vulkan loader and
+# Intel's Mesa driver already installed
+intel_pc() {
+  export FAKE_ARCH=x86_64
+  pci_gpu 0000:00:02.0 0x8086 0xa780 i915
+  pci_gpu 0000:03:00.0 0x8086 0xe20b xe
+  echo 1.3.275 >"$FAKE_STATE/pkg-libvulkan1"
+  mkdir -p /tmp/icd.d && echo '{}' >/tmp/icd.d/intel_icd.x86_64.json
+}
 
 with_docker() { ln -sf "$SRC/tests/installer/fake.sh" "$FAKE_BIN/docker"; }
 
@@ -277,7 +317,7 @@ show_on_failure() {
 make_release() {  # make_release TAG VERSION [ASSET]: a tarball per arch with its .sha256, as CI publishes
   local tag=$1 ver=$2 asset=${3:-$2} arch d name
   mkdir -p "/tmp/releases/$tag"
-  for arch in aarch64 x86_64; do
+  for arch in aarch64 aarch64-trt11 x86_64; do
     d="$(mktemp -d)"
     mkdir -p "$d/bin" "$d/share/jetlink/systemd" "$d/share/jetlink/udev"
     ln -s "$SRC/tests/installer/fake.sh" "$d/bin/jetlink-server"
@@ -349,6 +389,20 @@ echo "NVIDIA's license" >"/tmp/wheel/tensorrt_cu13_libs-$PC_TRT.dist-info/licens
 (cd /tmp/wheel && zip -q -r "/tmp/pypi/${PC_TRT_WHEEL##*/}" .)
 JETLINK_TEST_TRT_SHA256="$(sha256sum "/tmp/pypi/${PC_TRT_WHEEL##*/}" | cut -d' ' -f1)"
 export JETLINK_TEST_TRT_SHA256
+# Google's LiteRT wheel, the same way: its two libraries the server opens, and
+# the Python package's files around them, which stay in the wheel
+LITERT="$(sed -n 's/^LITERT=//p' "$SRC/install.sh")"
+LITERT_WHEEL="$(sed -n 's/^LITERT_WHEEL=//p' "$SRC/install.sh")"
+LITERT_DIR=/opt/jetlink/litert/$LITERT
+rm -rf /tmp/wheel
+mkdir -p /tmp/wheel/ai_edge_litert/vendors/qualcomm "/tmp/wheel/ai_edge_litert-$LITERT.dist-info"
+for f in libLiteRt.so libLiteRtWebGpuAccelerator.so libpywrap_litert_common.so __init__.py vendors/qualcomm/libLiteRtCompilerPlugin_Qualcomm.so; do
+  echo "stand-in $f" >"/tmp/wheel/ai_edge_litert/$f"
+done
+echo "Name: ai-edge-litert" >"/tmp/wheel/ai_edge_litert-$LITERT.dist-info/METADATA"
+(cd /tmp/wheel && zip -q -r "/tmp/pypi/${LITERT_WHEEL##*/}" .)
+JETLINK_TEST_LITERT_SHA256="$(sha256sum "/tmp/pypi/${LITERT_WHEEL##*/}" | cut -d' ' -f1)"
+export JETLINK_TEST_LITERT_SHA256
 
 scenario "JetPack 7.2 Jetson, always-on power, fresh install"
 reset_box; jetson 39 2.1
@@ -415,15 +469,13 @@ expect_in /etc/jetlink/install.conf "JETLINK_REF=latest"
 expect_in /etc/jetlink/install.conf "JETLINK_VERSION=v0.10.0"
 check "the unit is not the server's own" cmp -s "$UNITS/jetlink-server.service" /opt/jetlink/0.10.0/share/jetlink/systemd/jetlink-server.service
 expect_in "$UNITS/jetlink-server.service.d/10-cache.conf" "RequiresMountsFor=/mnt/data/jetlink"
-# jetson_clocks at boot after the power mode is set, which would undo it, and
-# now; the server waits for neither
-expect_in "$UNITS/jetlink-clocks.service" "ExecStart=/usr/bin/jetson_clocks"
-expect_in "$UNITS/jetlink-clocks.service" "After=nvpmodel.service"
-expect_in "$UNITS/jetlink-clocks.service" "WantedBy=multi-user.target"
+# the server sets the clocks itself, told how in server.env, inside the
+# limits of the mode it names; no jetson_clocks, and no wait for nvpmodel
+expect_no_file "$UNITS/jetlink-clocks.service"
+expect_in /etc/jetlink/server.env 'JETLINK_CLOCK_FLAGS="--clocks on --power-mode MAXN_SUPER"'
 expect_no_file "$UNITS/jetlink-server.service.d/20-jetson-clocks.conf"
 refute "the server waits for nvpmodel" grep -rqs nvpmodel "$UNITS/jetlink-server.service" "$UNITS/jetlink-server.service.d"
-expect_ran "systemctl enable jetlink-clocks.service"
-expect_before "systemctl restart jetlink-clocks.service" "systemctl restart jetlink-server"
+expect_not_ran "jetlink-clocks.service"
 # it waits for the GPU's driver instead: as systemd runs the wait, it ends at
 # once with the driver's control node there
 GPU_DROPIN="$UNITS/jetlink-server.service.d/20-jetson-gpu.conf"
@@ -469,17 +521,22 @@ jetlink models list >/dev/null 2>&1
 expect_ran "jetlink-server models list --cache /mnt/data/jetlink"
 jetlink models --help >/dev/null 2>&1
 expect_ran "jetlink-server models --help"
-# the installed unit's command line, with server.env's settings
+# the installed unit's command line, with server.env's settings; the server
+# sets the clocks itself
+: >"$FAKE_LOG"
 jetlink run --log-level debug >/dev/null 2>&1
-expect_ran "jetlink-server --usb --backend trt --cache /mnt/data/jetlink --sleep-after 120 --status-port 5600 --web-auth /etc/jetlink/web-auth.json --poweroff --log-level debug"
+expect_ran "jetlink-server --usb --backend trt --cache /mnt/data/jetlink --sleep-after 120 --status-port 5600 --web-auth /etc/jetlink/web-auth.json --poweroff --clocks on --power-mode MAXN_SUPER --log-level debug"
+expect_not_ran "jetson_clocks"
 systemctl start jetlink-server
 
 scenario "update keeps the answers and asks nothing"
 # a native server that sleeps, with the awake lock it makes at start
 : >"$LOCK" && chmod 644 "$LOCK"
-# and the clocks drop-in 0.7.4 and older wrote, which held the server back
+# and the clocks drop-in 0.7.4 and older wrote, which held the server back,
+# and the jetson_clocks unit 0.9.0 and older installed
 printf '[Unit]\nAfter=nvpmodel.service\n[Service]\nExecStartPre=-/usr/bin/jetson_clocks\n' \
   >"$UNITS/jetlink-server.service.d/20-jetson-clocks.conf"
+printf '[Service]\nExecStart=/usr/bin/jetson_clocks\n' >"$UNITS/jetlink-clocks.service"
 # and a desktop turned back on by hand, which an update leaves on
 echo graphical.target >"$FAKE_STATE/default-target"
 cli update
@@ -488,8 +545,10 @@ expect_not_ran "systemctl set-default"
 expect_in "$FAKE_STATE/default-target" graphical.target
 expect_no_out "Restart this computer once"
 expect_no_file "$UNITS/jetlink-server.service.d/20-jetson-clocks.conf"
-expect_file "$UNITS/jetlink-clocks.service"
+expect_no_file "$UNITS/jetlink-clocks.service"
+expect_ran "systemctl disable jetlink-clocks.service"
 expect_no_out "jetlink-clocks.service is not the installer's"
+expect_in /etc/jetlink/server.env 'JETLINK_CLOCK_FLAGS="--clocks on --power-mode MAXN_SUPER"'
 # boot is as the install left it, and what it was before stays known
 expect_not_ran "efibootmgr -t"
 expect_quiet_added
@@ -789,13 +848,98 @@ expect_ran "systemctl set-default graphical.target"
 expect_out "Restart this computer once to bring the desktop back: sudo reboot"
 expect_in /etc/jetlink/install.conf "JETLINK_DESKTOP_OFF=0"
 
+scenario "jetlink setup --set picks the power mode and the clocks, live, and an update keeps them"
+reset_box; jetson 39 2.1
+run_installer curl '' --yes
+expect_in /etc/jetlink/install.conf "JETLINK_POWER_MODE=fastest"
+expect_in /etc/jetlink/install.conf 'JETLINK_POWER_MODES=7W\ 15W\ 25W\ MAXN_SUPER'
+expect_in /etc/jetlink/install.conf 'JETLINK_DEFAULTS=power=always\ comma_poweroff=yes\ desktop=off\ swap=on\ power_mode=fastest\ clocks=on\ gpu_max=full'
+expect_in /etc/jetlink/install.conf "JETLINK_CLOCKS=on"
+: >"$FAKE_LOG"
+cli setup --set power_mode=25W --set clocks=off </dev/null
+expect_rc 0
+expect_out "Switch to power mode 25W"
+expect_out "Leave the clocks to NVIDIA's scaling"
+expect_ran "nvpmodel -m 1"
+expect_no_out "Restart this computer once"
+expect_in /etc/jetlink/install.conf "JETLINK_POWER_MODE=25W"
+expect_in /etc/jetlink/install.conf "JETLINK_CLOCKS=off"
+# the server restarts with them: the clocks follow at once
+expect_in /etc/jetlink/server.env 'JETLINK_CLOCK_FLAGS="--clocks off --power-mode 25W"'
+expect_ran "systemctl restart jetlink-server"
+# an update keeps both
+: >"$FAKE_LOG"
+run_installer curl '' --update
+expect_rc 0
+expect_not_ran "nvpmodel -m"
+expect_in /etc/jetlink/install.conf "JETLINK_POWER_MODE=25W"
+expect_in /etc/jetlink/server.env 'JETLINK_CLOCK_FLAGS="--clocks off --power-mode 25W"'
+# back to the defaults
+: >"$FAKE_LOG"
+cli setup --set power_mode=fastest --set clocks=on </dev/null
+expect_rc 0
+expect_out "Hold the clocks at the power mode's top speed while serving"
+expect_ran "nvpmodel -m 2"
+expect_in /etc/jetlink/install.conf "JETLINK_POWER_MODE=fastest"
+expect_in /etc/jetlink/server.env 'JETLINK_CLOCK_FLAGS="--clocks on --power-mode MAXN_SUPER"'
+# the fastest by its name is the fastest
+cli setup --set power_mode=MAXN_SUPER </dev/null
+expect_rc 0
+expect_in /etc/jetlink/install.conf "JETLINK_POWER_MODE=fastest"
+# a mode this Jetson does not have, and a clocks answer that is not one
+cli setup --set power_mode=60W </dev/null
+expect_rc 1
+expect_out "--set power_mode takes fastest or one of this Jetson's modes (7W, 15W, 25W, MAXN_SUPER), not '60W'."
+cli setup --set clocks=auto </dev/null
+expect_rc 1
+expect_out "--set clocks takes on or off, not 'auto'."
+
+scenario "jetlink setup --set gpu_max caps the GPU inside the power mode, and an update keeps it"
+reset_box; jetson 39 2.1
+run_installer curl '' --yes
+expect_in /etc/jetlink/install.conf "JETLINK_GPU_MAX=full"
+expect_in /etc/jetlink/server.env 'JETLINK_CLOCK_FLAGS="--clocks on --power-mode MAXN_SUPER"'
+: >"$FAKE_LOG"
+cli setup --set gpu_max=510 </dev/null
+expect_rc 0
+expect_out "Cap the GPU at 510 MHz"
+expect_in /etc/jetlink/install.conf "JETLINK_GPU_MAX=510"
+expect_in /etc/jetlink/server.env 'JETLINK_CLOCK_FLAGS="--clocks on --power-mode MAXN_SUPER --gpu-max 510"'
+expect_ran "systemctl restart jetlink-server"
+cli power
+expect_out "510 MHz"
+# another mode keeps it, and so does an update
+cli setup --set power_mode=15W </dev/null
+expect_rc 0
+expect_in /etc/jetlink/server.env 'JETLINK_CLOCK_FLAGS="--clocks on --power-mode 15W --gpu-max 510"'
+run_installer curl '' --update
+expect_rc 0
+expect_in /etc/jetlink/install.conf "JETLINK_GPU_MAX=510"
+# a step the GPU no longer has stays: the server rounds it down to one it has
+echo '306000000 612000000 1020000000' >/tmp/devfreq/17000000.gpu/available_frequencies
+run_installer curl '' --update
+expect_rc 0
+expect_in /etc/jetlink/server.env 'JETLINK_CLOCK_FLAGS="--clocks on --power-mode 15W --gpu-max 510"'
+# the fastest step is no cap, and a clock the GPU does not have is refused
+cli setup --set gpu_max=612 </dev/null
+expect_rc 0
+cli setup --set gpu_max=1020 </dev/null
+expect_rc 0
+expect_out "Let the GPU run at the power mode's top speed"
+expect_in /etc/jetlink/install.conf "JETLINK_GPU_MAX=full"
+cli setup --set gpu_max=500 </dev/null
+expect_rc 1
+expect_out "--set gpu_max takes full or one of this GPU's clocks in MHz (306, 612, 1020), not '500'."
+cli setup --set "gpu_max=306 612" </dev/null
+expect_rc 1
+
 scenario "--set with an unknown key, a bad value or the other computer's key fails and changes nothing"
 cp /etc/jetlink/install.conf /tmp/install.conf.before
 : >"$FAKE_LOG"
 cli setup --set colour=blue </dev/null
 expect_rc 1
 expect_out "--set does not know 'colour'."
-expect_out "On a Jetson: power=always|switched, comma_poweroff=yes|no, desktop=on|off. On a PC: autostart=yes|no."
+expect_out "On a Jetson: power=always|switched, comma_poweroff=yes|no, desktop=on|off, swap=on|off, power_mode=fastest|<a mode it has>, clocks=on|off, gpu_max=full|<a GPU clock in MHz>. On a PC: autostart=yes|no."
 cli setup --set power=sometimes </dev/null
 expect_rc 1
 expect_out "--set power takes always or switched, not 'sometimes'."
@@ -979,6 +1123,63 @@ expect_rc 1
 expect_out "Jetlink needs 10.16.2.10 or newer"
 expect_no_file "$UNITS/jetlink-server.service"
 
+scenario "JetPack 7.2.2 Jetson: TensorRT 11 and the server built for it"
+reset_box; jetson 39 2.2
+run_installer curl '' --yes
+expect_rc 0
+expect_out "JetPack 7 (Jetson Linux 39.2.2)"
+expect_out "Install NVIDIA TensorRT from JetPack's package source"
+expect_ran "$(apt_install "libnvinfer11 libnvonnxparsers11 libnvinfer-plugin11")"
+expect_not_ran "libnvinfer10"
+expect_not_ran "libnvinfer-plugin11="
+expect_out "TensorRT 11.4.1.31"
+expect_ran "https://github.com/zoompilot/jetlink/releases/download/v0.10.0/jetlink-server-0.10.0-linux-aarch64-trt11.tar.gz.sha256"
+expect_ran "https://github.com/zoompilot/jetlink/releases/download/v0.10.0/jetlink-server-0.10.0-linux-aarch64-trt11.tar.gz"
+expect_not_ran "jetlink-server-0.10.0-linux-aarch64.tar.gz"
+expect_out "The server can use the GPU: TensorRT 11.4.1.31 on Orin-sm87"
+expect_in /etc/jetlink/server.env "JETLINK_FLAVOR=linux-aarch64-trt11"
+expect_in /etc/jetlink/server.env 'JETLINK_TENSORRT=""'
+# the TensorRT 11 build is what the Jetson TensorRT 11 pin was compiled against
+JP7_MIN_TRT11="$(sed -n 's/^JP7_MIN_TRT11=//p' "$SRC/install.sh")"
+check "install.sh's JP7_MIN_TRT11 $JP7_MIN_TRT11 is not the build build-linux.sh compiles linux-aarch64-trt11 against" \
+  grep -qF "libnvinfer-headers-dev_${JP7_MIN_TRT11}-" "$SRC/scripts/build-linux.sh"
+
+scenario "JetPack 7.2.2 follows the newest TensorRT 11, and refuses one too old"
+reset_box; jetson 39 2.2
+with_trt 11.4.1.31-1+cuda13.4 11
+FAKE_TRT11=11.4.2.1-1+cuda13.4 run_installer curl '' --yes
+expect_rc 0
+expect_out "Updating TensorRT to 11.4.2.1"
+expect_ran "apt-get -o DPkg::Lock::Timeout=900 -y install --only-upgrade --no-install-recommends libnvinfer11 libnvonnxparsers11 libnvinfer-plugin11"
+expect_out "TensorRT 11.4.2.1"
+expect_ran "$(apt_install "libnvinfer-plugin11=11.4.2.1-1+cuda13.4")"
+expect_in /etc/jetlink/server.env "JETLINK_FLAVOR=linux-aarch64-trt11"
+reset_box; jetson 39 2.2
+with_trt 11.3.0.99-1+cuda13.2 11
+FAKE_TRT11=11.3.0.99-1+cuda13.2 run_installer curl '' --yes
+expect_rc 1
+expect_out "Jetlink needs 11.4.1.31 or newer"
+expect_no_file "$UNITS/jetlink-server.service"
+
+scenario "JetPack 7.2.2 upgraded in place: TensorRT 10 left behind is not the one used"
+reset_box; jetson 39 2.2
+with_trt 10.16.2.10-1+cuda13.2 10
+run_installer curl '' --yes
+expect_rc 0
+expect_ran "$(apt_install "libnvinfer11 libnvonnxparsers11 libnvinfer-plugin11")"
+expect_in /etc/jetlink/server.env "JETLINK_FLAVOR=linux-aarch64-trt11"
+expect_out "TensorRT 11.4.1.31"
+
+scenario "JetPack 7.2.1 keeps the TensorRT 10 build"
+reset_box; jetson 39 2.1
+run_installer curl '' --yes
+expect_rc 0
+expect_ran "$(apt_install "libnvinfer10 libnvonnxparsers10 libnvinfer-plugin10")"
+expect_not_ran "libnvinfer11"
+expect_ran "jetlink-server-0.10.0-linux-aarch64.tar.gz"
+expect_not_ran "linux-aarch64-trt11"
+expect_in /etc/jetlink/server.env "JETLINK_FLAVOR=linux-aarch64"
+
 scenario "JetPack 6.2 Jetson, switched power"
 reset_box; jetson 36 4.3
 # questions: power (2 = switched), keep the desktop, the web page's port
@@ -1000,7 +1201,7 @@ expect_in /etc/jetlink/server.env "JETLINK_FLAVOR=linux-aarch64"
 expect_ran "nvpmodel -m 2"
 expect_in /etc/fstab "/mnt/data/jetlink-swapfile none swap sw 0 0"
 expect_no_file /etc/udev/rules.d/99-jetlink-usb-wakeup.rules
-expect_in "$UNITS/jetlink-clocks.service" "After=nvpmodel.service"
+expect_no_file "$UNITS/jetlink-clocks.service"
 expect_no_file "$UNITS/jetlink-server.service.d/20-jetson-clocks.conf"
 expect_file "$UNITS/jetlink-server.service.d/20-jetson-gpu.conf"
 expect_in /etc/jetlink/server.env 'JETLINK_POWEROFF=""'
@@ -1039,12 +1240,14 @@ run_installer curl '' --update
 expect_rc 0
 expect_file /mnt/data/jetlink/poweroff-dry-run
 
-scenario "a power mode that needs a restart says so"
+scenario "a power mode nvpmodel will not switch live needs no restart: Jetlink holds its limits"
 reset_box; jetson 39 2.1
 FAKE_PM_REBOOT=1 run_installer curl '' --yes
 expect_rc 0
-# one restart for both, the power mode and the desktop --yes turns off
-expect_out "Restart this computer once to finish switching the power mode and turn the desktop off: sudo reboot"
+expect_out "Power mode set to MAXN_SUPER (Jetlink holds its clock limits)"
+expect_in /etc/jetlink/server.env 'JETLINK_CLOCK_FLAGS="--clocks on --power-mode MAXN_SUPER"'
+# the restart is the desktop's alone
+expect_out "Restart this computer once to turn the desktop off: sudo reboot"
 
 scenario "uninstall on a Jetson puts its boot back as it was, and takes the web page's password"
 reset_box; jetson 39 2.1
@@ -1062,7 +1265,6 @@ expect_out "Kernel messages are on the console at boot again"
 expect_in "$FAKE_STATE/uefi-timeout" 5
 expect_extlinux_as_was
 expect_no_file "$EXTLINUX.jetlink-bak"
-expect_ran "systemctl disable jetlink-clocks.service"
 expect_no_file "$UNITS/jetlink-clocks.service"
 expect_no_file /etc/jetlink/web-auth.json
 
@@ -1324,6 +1526,140 @@ expect_out "TensorRT from apt stays installed; to remove it: sudo apt remove lib
 # NVIDIA's wheel for TensorRT as on Ubuntu, and the driver installed on
 # Ubuntu's and Arch's families, or printed as the distribution's
 # documentation gives it elsewhere.
+scenario "PC with an AMD GPU: Vulkan from apt, LiteRT from its wheel, the server on LiteRT"
+reset_box; amd_pc
+# questions: start at boot?, web page port, its password, go ahead?
+run_installer curl 'y\n\n\ny\n'
+expect_rc 0
+expect_out "AMD GPU (1002:747e)"
+expect_out "Kernel driver amdgpu"
+expect_out "AMD and Intel GPUs are new in Jetlink"
+expect_out "Install the Vulkan driver"
+expect_out "Download Google's LiteRT $LITERT into $LITERT_DIR"
+expect_no_out "TensorRT"
+expect_ran "$(apt_install "libvulkan1 mesa-vulkan-drivers")"
+expect_ran "$LITERT_WHEEL"
+expect_not_ran "pypi.nvidia.com"
+expect_not_ran "ubuntu-drivers"
+expect_file "$LITERT_DIR/libLiteRt.so"
+expect_file "$LITERT_DIR/libLiteRtWebGpuAccelerator.so"
+expect_no_file "$LITERT_DIR/libpywrap_litert_common.so"
+expect_no_file "$LITERT_DIR/__init__.py"
+expect_no_file /opt/jetlink/litert/.new
+expect_no_file /opt/jetlink/tensorrt
+expect_ran "jetlink-server backends --backend litert --litert-libs $LITERT_DIR"
+expect_out "The server can use the GPU: LiteRT 2.2.0 on gpu-AMD_Radeon_RX_7800_XT"
+expect_in /etc/jetlink/server.env "JETLINK_BACKEND=litert"
+expect_in /etc/jetlink/server.env "JETLINK_LITERT=\"--litert-libs $LITERT_DIR\""
+expect_in /etc/jetlink/server.env 'JETLINK_TENSORRT=""'
+# the server waits for this card's driver at boot
+expect_in "$UNITS/jetlink-server.service.d/20-gpu.conf" "/sys/bus/pci/devices/0000:03:00.0/drm"
+expect_no_file "$UNITS/jetlink-server.service.d/20-jetson-gpu.conf"
+jetlink status >/tmp/status.txt 2>&1
+expect_in /tmp/status.txt "server         0.10.0 (LiteRT $LITERT)"
+jetlink run >/dev/null 2>&1
+expect_ran "jetlink-server --usb --backend litert --cache /var/lib/jetlink --sleep-after 0 --status-port 5600 --web-auth /etc/jetlink/web-auth.json --litert-libs $LITERT_DIR"
+jetlink models prepare some-model >/dev/null 2>&1
+expect_ran "jetlink-server models prepare --cache /var/lib/jetlink --litert-libs $LITERT_DIR some-model"
+systemctl start jetlink-server
+# an update downloads nothing it has; a LiteRT from before this one goes
+mkdir -p /opt/jetlink/litert/2.1.0 && echo old >/opt/jetlink/litert/2.1.0/libLiteRt.so
+: >"$FAKE_LOG"
+cli update
+expect_rc 0
+expect_not_ran "files.pythonhosted.org"
+expect_not_ran "mesa-vulkan-drivers"
+expect_file "$LITERT_DIR/libLiteRt.so"
+expect_no_file /opt/jetlink/litert/2.1.0
+# uninstall takes LiteRT with the rest
+run_installer checkout 'y\nn\n' --uninstall
+expect_rc 0
+expect_no_file /opt/jetlink
+
+scenario "An Intel Arc beside Intel's integrated GPU: the card, on xe, with the Vulkan driver it has"
+reset_box; intel_pc
+run_installer curl '' --yes
+expect_rc 0
+expect_out "Intel GPU (8086:e20b)"
+expect_out "Kernel driver xe"
+expect_no_out "Install the Vulkan driver"
+expect_not_ran "mesa-vulkan-drivers"
+expect_file "$LITERT_DIR/libLiteRt.so"
+expect_in "$UNITS/jetlink-server.service.d/20-gpu.conf" "/sys/bus/pci/devices/0000:03:00.0/drm"
+expect_in /etc/jetlink/install.conf "8086:e20b"
+
+scenario "A GPU no kernel driver has taken: Ubuntu's newer kernel on a yes; elsewhere the way there"
+reset_box; amd_pc ''
+run_installer curl 'y\n'
+expect_rc 0
+expect_out "No kernel driver for it"
+expect_out "Install Ubuntu's newer kernel (linux-generic-hwe-24.04) now?"
+expect_ran "apt-get -o DPkg::Lock::Timeout=900 -y install --install-recommends linux-generic-hwe-24.04"
+expect_out "Restart the computer, then run the installer again"
+expect_no_file /etc/jetlink/server.env
+reset_box; amd_pc ''; distro fedora
+run_installer curl '' --yes
+expect_rc 1
+expect_out "Update to a newer kernel"
+expect_no_file /etc/jetlink/server.env
+reset_box; amd_pc radeon
+run_installer curl '' --yes
+expect_rc 1
+expect_out "runs on the radeon kernel driver, which has no Vulkan"
+
+scenario "LiteRT that cannot see the GPU fails with Mesa advice, before anything changes"
+reset_box; amd_pc
+FAKE_LITERT_BROKEN=1 run_installer curl '' --yes
+expect_rc 1
+expect_out "The Jetlink server cannot use the GPU: Vulkan lists only llvmpipe"
+expect_out "vulkaninfo --summary"
+expect_out "ppa:kisak/kisak-mesa"
+expect_no_file "$UNITS/jetlink-server.service"
+expect_no_file /opt/jetlink/current
+
+scenario "a damaged LiteRT download is refused, and nothing of it is left"
+reset_box; amd_pc
+FAKE_BAD_LITERT_WHEEL=1 run_installer curl '' --yes
+expect_rc 1
+expect_out "The LiteRT download is damaged: its checksum does not match."
+expect_no_file /opt/jetlink/litert/.new
+expect_no_file "$LITERT_DIR"
+
+scenario "a server from before LiteRT ran on Linux GPUs is refused on an AMD GPU"
+reset_box; amd_pc
+old=/tmp/old-unit/jetlink-server-0.11.0
+rm -rf /tmp/old-unit && mkdir -p "$old/bin" "$old/share/jetlink/systemd" "$old/share/jetlink/udev"
+ln -s "$SRC/tests/installer/fake.sh" "$old/bin/jetlink-server"
+echo 0.11.0 >"$old/VERSION"
+# shellcheck disable=SC2016  # the unit's variable, not the shell's
+sed 's/ \$JETLINK_LITERT//; /JETLINK_LITERT/d' "$SRC/scripts/jetlink-server.service" >"$old/share/jetlink/systemd/jetlink-server.service"
+tar -czf /tmp/old-unit/jetlink-server-0.11.0-linux-x86_64.tar.gz -C /tmp/old-unit jetlink-server-0.11.0
+run_installer checkout '' --yes --binary /tmp/old-unit/jetlink-server-0.11.0-linux-x86_64.tar.gz
+expect_rc 1
+expect_out "The Jetlink server 0.11.0 runs on NVIDIA GPUs only."
+expect_no_file /opt/jetlink/current
+
+scenario "Arch and openSUSE with an AMD GPU: the Vulkan driver by their own names"
+reset_box; amd_pc; distro arch
+run_installer curl '' --yes
+expect_rc 0
+expect_ran "pacman -S --needed --noconfirm vulkan-icd-loader vulkan-radeon"
+expect_in /etc/jetlink/server.env "JETLINK_BACKEND=litert"
+reset_box; amd_pc; distro tumbleweed
+run_installer curl '' --yes
+expect_rc 0
+expect_ran "zypper --non-interactive install libvulkan1 libvulkan_radeon"
+
+scenario "No GPU at all, or only an AMD one in WSL, is refused"
+reset_box; export FAKE_ARCH=x86_64
+run_installer curl '' --yes
+expect_rc 1
+expect_out "No NVIDIA, AMD or Intel GPU found."
+reset_box; amd_pc; wsl
+run_installer curl '' --yes
+expect_rc 1
+expect_out "In Windows (WSL), Jetlink needs an NVIDIA GPU"
+
 scenario "Fedora: base packages from dnf, and the driver's steps printed"
 reset_box; pc 575.64.03; distro fedora
 run_installer curl '' --yes
@@ -1481,13 +1817,89 @@ expect_rc 0
 expect_in /etc/jetlink/install.conf "JETLINK_POWER=switched"
 expect_in /etc/jetlink/server.env "JETLINK_SLEEP_AFTER=0"
 
+scenario "an 8 GB Jetson gets the 3 GB of swap the largest model's build needs, even on a 64 GB card"
+reset_box; jetson 39 2.1
+# the free space a 64 GB SD card had left
+JETLINK_TEST_FREE_GB=23 run_installer curl '' --yes
+expect_rc 0
+expect_out "Add 3 GB of swap, so the 1.7 GB models can be built"
+expect_ran "fallocate -l 3G /mnt/data/jetlink-swapfile"
+expect_in /etc/fstab "/mnt/data/jetlink-swapfile none swap sw 0 0"
+expect_in /etc/jetlink/install.conf "JETLINK_SWAP=on"
+expect_in /etc/jetlink/install.conf "JETLINK_SWAP_GB=3"
+expect_in /etc/jetlink/install.conf "JETLINK_SWAP_NEED_GB=3"
+expect_in /etc/jetlink/install.conf "JETLINK_SWAP_SHORT_GB=0"
+
 scenario "no swap on a disk too small for it, said plainly"
 reset_box; jetson 39 2.1
-JETLINK_TEST_FREE_GB=20 run_installer curl '' --yes
+JETLINK_TEST_FREE_GB=17 run_installer curl '' --yes
 expect_rc 0
-expect_out "Not enough disk space for 8 GB of swap"
+expect_out "Not enough disk space for 3 GB of swap, so the 1.7 GB models may fail to build."
+expect_out "Free 1 GB, then add it with: jetlink setup --set swap=on"
+expect_in /etc/jetlink/install.conf "JETLINK_SWAP_SHORT_GB=3"
 refute "no swap should be added" grep -q swapfile /etc/fstab
+expect_not_ran "fallocate"
 expect_ran "nvpmodel -m 2"
+
+scenario "swap the Jetson has counts, and only the rest is added"
+reset_box; jetson 39 2.1
+printf 'Filename\tType\tSize\tUsed\tPriority\n/swapfile file 2097148 0 -2\n' >/tmp/swaps-2g
+JETLINK_TEST_SWAPS=/tmp/swaps-2g run_installer curl '' --yes
+expect_rc 0
+expect_out "Add 1 GB of swap, so the 1.7 GB models can be built"
+expect_ran "fallocate -l 1G /mnt/data/jetlink-swapfile"
+# enough of its own: nothing added
+reset_box; jetson 39 2.1
+printf 'Filename\tType\tSize\tUsed\tPriority\n/swapfile file 4194300 0 -2\n' >/tmp/swaps-4g
+JETLINK_TEST_SWAPS=/tmp/swaps-4g run_installer curl '' --yes
+expect_rc 0
+expect_no_out "of swap, so the 1.7 GB models"
+expect_not_ran "fallocate"
+expect_in /etc/jetlink/install.conf "JETLINK_SWAP=on"
+expect_in /etc/jetlink/install.conf "JETLINK_SWAP_GB=0"
+
+scenario "a 16 GB Jetson builds the largest model without swap"
+reset_box; jetson 39 2.1
+printf 'MemTotal:       15655000 kB\n' >/tmp/meminfo-16g
+JETLINK_TEST_MEMINFO=/tmp/meminfo-16g run_installer curl '' --yes
+expect_rc 0
+expect_not_ran "fallocate"
+expect_in /etc/jetlink/install.conf "JETLINK_SWAP_NEED_GB=0"
+
+scenario "jetlink setup --set swap turns Jetlink's swap off and on"
+reset_box; jetson 39 2.1
+run_installer curl '' --yes
+expect_in /etc/fstab "/mnt/data/jetlink-swapfile none swap sw 0 0"
+: >"$FAKE_LOG"
+cli setup --set swap=off </dev/null
+expect_rc 0
+expect_out "Remove Jetlink's swap file"
+expect_not_in /etc/fstab "jetlink-swapfile"
+expect_in /etc/jetlink/install.conf "JETLINK_SWAP=off"
+expect_in /etc/jetlink/install.conf "JETLINK_SWAP_FILE="
+expect_in /etc/jetlink/install.conf "JETLINK_SWAP_GB=0"
+# an update keeps it off
+: >"$FAKE_LOG"
+run_installer curl '' --update
+expect_rc 0
+expect_not_ran "fallocate"
+expect_in /etc/jetlink/install.conf "JETLINK_SWAP=off"
+: >"$FAKE_LOG"
+cli setup --set swap=on </dev/null
+expect_rc 0
+expect_ran "fallocate -l 3G /mnt/data/jetlink-swapfile"
+expect_in /etc/fstab "/mnt/data/jetlink-swapfile none swap sw 0 0"
+expect_in /etc/jetlink/install.conf "JETLINK_SWAP=on"
+# asked for with too little room: refused, saying why, and nothing changes
+cli setup --set swap=off </dev/null
+cp /etc/jetlink/install.conf /tmp/install.conf.before
+: >"$FAKE_LOG"
+JETLINK_TEST_FREE_GB=8 cli setup --set swap=on </dev/null
+expect_rc 1
+expect_out "Not enough free disk space for 3 GB of swap: 8 GB is free, and Jetlink keeps 6 GB free besides."
+expect_out "Free 1 GB and try again."
+expect_not_ran "fallocate"
+check "the answers changed" cmp -s /tmp/install.conf.before /etc/jetlink/install.conf
 
 scenario "no terminal and no --yes"
 reset_box; jetson 39 2.1
@@ -1504,6 +1916,17 @@ expect_out "From a checkout, the installer installs a server you built"
 run_installer checkout '' --yes --binary /tmp/releases/v0.10.0/jetlink-server-0.10.0-linux-x86_64.tar.gz
 expect_rc 1
 expect_out "is for another kind of computer; this one needs a linux-aarch64 build"
+# a JetPack 7.2.2 Jetson takes the TensorRT 11 build, and no other
+reset_box; jetson 39 2.2
+run_installer checkout '' --yes --binary /tmp/releases/v0.10.0/jetlink-server-0.10.0-linux-aarch64.tar.gz
+expect_rc 1
+expect_out "this one needs a linux-aarch64-trt11 build"
+run_installer checkout '' --yes --binary /tmp/releases/v0.10.0/jetlink-server-0.10.0-linux-aarch64-trt11.tar.gz
+expect_rc 0
+reset_box; jetson 39 2.1
+run_installer checkout '' --yes --binary /tmp/releases/v0.10.0/jetlink-server-0.10.0-linux-aarch64-trt11.tar.gz
+expect_rc 1
+expect_out "this one needs a linux-aarch64 build"
 run_installer checkout '' --yes --binary /tmp/releases/v0.10.0/jetlink-server-0.10.0-linux-aarch64.tar.gz
 expect_rc 0
 expect_out "Install the Jetlink server from /tmp/releases/v0.10.0/jetlink-server-0.10.0-linux-aarch64.tar.gz"
@@ -1701,7 +2124,7 @@ expect_no_file "$UNITS/jetlink-server.service.d/50-pull.conf"
 expect_file "$UNITS/jetlink-server.service.d/60-nice.conf"
 expect_in "$UNITS/jetlink-server.service.d/10-cache.conf" "RequiresMountsFor=/mnt/data/jetlink"
 expect_no_file "$UNITS/jetlink-server.service.d/20-jetson-clocks.conf"
-expect_file "$UNITS/jetlink-clocks.service"
+expect_no_file "$UNITS/jetlink-clocks.service"
 expect_in "$UNITS/jetlink-server.service" "/opt/jetlink/current/bin/jetlink-server"
 expect_no_file /usr/local/lib/jetlink
 expect_no_file "$UNITS/jetlink-poweroff.path"

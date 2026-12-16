@@ -40,7 +40,8 @@ jobs:
           # Everything rebuilds the apps and the servers except the comma's
           # side, which the comma takes as a git pin and nothing builds: the
           # comma and openpilot packages, their tests, the root script and
-          # the bench tools, the installer and the host CLI, and the docs.
+          # the bench tools, the installer and the host CLI, the upstream-paths
+          # checks (their own workflow), and the docs.
           # jetlink/transport and protocol.py are the wire and stay in.
           filters: |
             apps:
@@ -48,6 +49,8 @@ jobs:
               - '!jetlink/comma/**'
               - '!jetlink/openpilot/**'
               - '!scripts/comma/**'
+              - '!scripts/upstream/**'
+              - '!.github/workflows/upstream.yml'
               - '!scripts/deploy_to_comma.sh'
               - '!scripts/jetlink'
               - '!install.sh'
@@ -91,7 +94,7 @@ jobs:
         run: |
           # what the installer runs or installs, and what the comma runs as
           # root; the bench scripts are not held to it yet
-          shellcheck install.sh scripts/jetlink scripts/comma/jetlink-root.sh tests/installer/*.sh
+          shellcheck install.sh scripts/jetlink jetlink/comma/jetlink-root.sh scripts/comma/jetlink-root.sh tests/installer/*.sh
 
       - name: Run the installer scenarios
         run: tests/installer/run.sh
@@ -152,7 +155,9 @@ jobs:
         run: make -C macos project
 
       - name: Check the committed project is fresh
-        run: git diff --exit-code macos/Jetlink.xcodeproj
+        # Not the scheme's buildArchitectures line: xcodegen 2.48 began
+        # writing it, and the runners do not all have the same xcodegen.
+        run: git diff --exit-code -I buildArchitectures macos/Jetlink.xcodeproj
         # project.yml is the source of truth; the generated project is
         # committed so `open` works without xcodegen. Run `make -C macos
         # project` and commit the result when this fails.
@@ -169,7 +174,7 @@ jobs:
       - name: Check the committed iPhone project is fresh
         run: |
           make -C ios project
-          git diff --exit-code ios/Jetlink.xcodeproj
+          git diff --exit-code -I buildArchitectures ios/Jetlink.xcodeproj
 
       - name: Compile the iPhone app for iOS
         run: make -C ios typecheck
@@ -201,9 +206,10 @@ jobs:
             JetlinkKit/.build
           key: swift-linux-${{ matrix.arch }}-${{ hashFiles('scripts/build-linux.sh', 'JetlinkKit/Package.resolved') }}
 
-      - name: Install curl
-        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl
-        # The swift image has no curl, which build-linux.sh fetches with.
+      - name: Install curl and unzip
+        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip
+        # The swift image has neither: build-linux.sh fetches with curl, and
+        # LiteRT comes as a wheel, a zip.
 
       - name: Fetch onnxruntime
         run: |
@@ -224,6 +230,18 @@ jobs:
         # macOS. The golden frames are held to a 0.999 correlation here, as on
         # Android: onnxruntime's Linux build computes fp16 MatMul in fp16.
 
+      - name: Run LiteRT's GPU on Mesa's software Vulkan
+        if: matrix.arch == 'x86_64'
+        run: |
+          apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers
+          litert=$(scripts/build-linux.sh linux-x86_64 litert)
+          export JETLINK_LITERT_DIR="$litert" JETLINK_LITERT_SOFTWARE_VULKAN=1 LD_LIBRARY_PATH="$ORT/lib"
+          swift test --package-path JetlinkKit -Xcc -I"$ORT/include" --filter 'LiteRt|VulkanGPU'
+          JetlinkKit/.build/debug/jetlink-server backends --backend litert --litert-libs "$litert"
+        # What an AMD or Intel PC runs, LiteRT's WebGPU accelerator (Dawn) on
+        # Vulkan, from the wheel install.sh unpacks, on llvmpipe: the runner
+        # has no GPU, so the server's llvmpipe refusal is lifted for the job.
+
       - name: Install numpy and pytest
         run: |
           apt-get install -y --no-install-recommends python3-pip
@@ -243,6 +261,7 @@ jobs:
       matrix:
         include:
           - {flavor: linux-aarch64, runner: ubuntu-22.04-arm}
+          - {flavor: linux-aarch64-trt11, runner: ubuntu-22.04-arm}
           - {flavor: linux-x86_64, runner: ubuntu-22.04}
     runs-on: ${{ matrix.runner }}
     steps:

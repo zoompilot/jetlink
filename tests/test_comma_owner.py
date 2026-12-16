@@ -18,7 +18,6 @@ import socket
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from pathlib import Path
@@ -68,6 +67,14 @@ class OwnerTest(unittest.TestCase):
     p = mock.patch.object(owner.port, 'Port', mock.Mock())
     self.addCleanup(p.stop)
     p.start()
+    # no policy engine, as off a comma; TestDraw sets what is on the port
+    p = mock.patch.object(owner.port, 'power_role', mock.Mock(return_value=None))
+    self.addCleanup(p.stop)
+    self.power_role = p.start()
+    # no chestnut on the port; the tests that want one say so
+    p = mock.patch.object(owner.port, 'chestnut_attached', mock.Mock(return_value=False))
+    self.addCleanup(p.stop)
+    self.chestnut = p.start()
 
   def write(self, key: str, value: bytes) -> None:
     path = self.params / key
@@ -83,6 +90,12 @@ class OwnerTest(unittest.TestCase):
     kwargs.setdefault('settings', Settings(FileParams(self.params), KEYS))
     kwargs.setdefault('chestnut_ids', CHESTNUT_IDS)
     return owner.Owner(*(args or ((),)), **kwargs)
+
+  def stopped(self, o) -> None:
+    """manager stops the owner, without another step: it reads the same
+    setting, and finds a chestnut on its own."""
+    o.stop = True
+    o.run()
 
   def root_calls(self, command: str) -> list[str]:
     """What the owner asked jetlink-root.sh `command` to do, in order."""
@@ -209,10 +222,8 @@ class TestParked(OwnerTest):
     self.assertTrue(o.dormant)
 
   def test_a_run_that_wakes_the_jetson_gets_the_hold_before_letting_go(self):
-    # bench 2026-09-10: a run finished 2.5 s after the wake, the owner released
-    # the gadget 1 ms later, and the jetson was still enumerating. The hold used
-    # to run from process start, which expires once and never applies again now
-    # that this is not restarted at ignition
+    # a run can finish seconds after the wake, with the Jetson still
+    # enumerating; the hold runs from the wake, not from process start
     o = self.owner()
     o.idle_since = time.monotonic() - owner.DORMANT_HOLD
     o.worker = mock.Mock(**{'poll.return_value': 0, 'returncode': 0})
@@ -330,15 +341,156 @@ class TestTheRunThatFinishes(OwnerTest):
     o.spawn_worker.assert_called_once()   # ...and a later pick still starts one
 
 
+class TestTheFetchRun(OwnerTest):
+  """The comma's own download (jetlink.openpilot.fetch): started when what it
+  decides on could have changed, left running through a drive, and stopped
+  only by a provisioning run parked, which has the model in hand."""
+
+  def setUp(self):
+    super().setUp()
+    from jetlink.comma import network
+    self.routes = self.tmp / 'route'
+    self.route('wlan0')
+    p = mock.patch.object(network, 'ROUTES', self.routes)
+    self.addCleanup(p.stop)
+    p.start()
+
+  def route(self, iface: str) -> None:
+    self.routes.write_text('Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n'
+                           f'{iface}\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\n')
+
+  def fetching(self):
+    o = self.owner()
+    o.fetch_argv = ['fetch']
+    spawned = []
+
+    def spawn(why, offroad):
+      spawned.append(why)
+      # what spawn_fetch notes before it starts the run
+      o.fetch_seen, o.fetch_offroad = o.settings.marks(), offroad
+      o.fetch_route, o.fetch_poke = owner.network.route_mark(), False
+      o.fetcher = mock.Mock(**{'poll.return_value': None})
+    p = mock.patch.object(o, 'spawn_fetch', side_effect=spawn)
+    self.addCleanup(p.stop)
+    p.start()
+    return o, spawned
+
+  def exit(self, o, code: int) -> None:
+    o.fetcher.poll.return_value = o.fetcher.returncode = code
+
+  def test_the_first_look_of_the_boot_starts_one(self):
+    o, spawned = self.fetching()
+    o.step()
+    self.assertEqual(spawned, ['nothing has been checked since boot'])
+    o.step()
+    self.assertEqual(len(spawned), 1, 'one at a time')
+
+  def test_it_runs_through_a_drive(self):
+    o, spawned = self.fetching()
+    o.step()
+    self.write('IsOffroad', b'0')
+    o.step()
+    o.fetcher.terminate.assert_not_called()
+
+  def test_parked_a_provisioning_run_has_the_model_in_hand(self):
+    o, spawned = self.fetching()
+    o.worker = mock.Mock(**{'poll.return_value': None})
+    o.step()
+    self.assertEqual(spawned, [])
+
+  def test_a_provisioning_run_stops_it(self):
+    o = self.make(['provision'], fetcher=['fetch'])
+    fetcher = o.fetcher = mock.Mock(**{'wait.return_value': 1})
+    with mock.patch.object(owner.subprocess, 'Popen'):
+      o.spawn_worker('a jetson turned up')
+    fetcher.terminate.assert_called_once()
+    self.assertIsNone(o.fetcher)
+
+  def test_a_fetched_model_is_a_reason_for_a_provisioning_run(self):
+    o, _ = self.fetching()
+    o.step()
+    self.exit(o, 2)
+    o.step()
+    o.spawn_worker.assert_called_once_with('the comma downloaded the model')
+
+  def test_waiting_for_a_network_starts_again_when_it_changes(self):
+    o, spawned = self.fetching()
+    o.step()
+    self.exit(o, 3)
+    o.step()
+    o.step()
+    self.assertEqual(len(spawned), 1, 'nothing changed')
+    self.route('wlan1')
+    o.step()
+    self.assertEqual(spawned[-1], 'the network changed')
+
+  def test_an_unfinished_one_is_tried_again_on_its_timer(self):
+    o, spawned = self.fetching()
+    o.step()
+    self.exit(o, 1)
+    o.step()
+    self.assertEqual(len(spawned), 1)
+    o.next_fetch = 0.0
+    o.step()
+    self.assertEqual(spawned[-1], 'the last download left something to do')
+
+  def test_nothing_to_do_waits_for_a_change(self):
+    o, spawned = self.fetching()
+    o.step()
+    self.exit(o, 0)
+    o.step()
+    self.write('IsOffroad', b'0')
+    o.step()
+    self.assertEqual(len(spawned), 1, 'a drive starting changes nothing for a model that is here or built')
+    self.write('ModelManager_ActiveBundleChestnut', b'{"ref": "c"}')
+    o.step()
+    self.assertEqual(spawned[-1], 'ModelManager_ActiveBundleChestnut changed')
+
+  def test_a_drive_starting_carries_on_one_that_was_stopped(self):
+    o, spawned = self.fetching()
+    o.step()
+    o.fetch_state = 'unfinished'
+    o.next_fetch = time.monotonic() + 60
+    o.fetcher = None
+    self.write('IsOffroad', b'0')
+    o.step()
+    self.assertEqual(spawned[-1], 'the drive started')
+
+  def test_a_provisioning_run_that_left_the_model_undone_hands_it_back(self):
+    o, spawned = self.fetching()
+    o.step()
+    self.exit(o, 0)
+    o.step()
+    o.worker = mock.Mock(**{'poll.return_value': 1, 'returncode': 1})
+    o.step()   # the run is reaped in the link's half of the step...
+    o.step()   # ...and the fetch run started at the next
+    self.assertEqual(spawned[-1], 'a provisioning run left the model undone')
+
+  def test_not_for_a_phone(self):
+    # a phone downloads its own model
+    o, spawned = self.fetching()
+    o.step()
+    fetcher = o.fetcher
+    fetcher.wait.return_value = 0
+    o.fetch_step('ios', True)
+    fetcher.terminate.assert_called_once()
+    o.fetch_step('ios', True)
+    self.assertEqual(len(spawned), 1)
+
+  def test_the_record_says_whether_one_runs(self):
+    o, _ = self.fetching()
+    o.step()
+    self.assertTrue(o.status_record()['fetching'])
+
+
 class TestWhatItIsTold(OwnerTest):
   """What the owner never speaks the protocol to learn: the server's hello, as
   every borrower passes it on after every hello, and whether a run left work,
   which is the run's exit status."""
 
   def test_every_hello_passed_on_refreshes_the_far_end(self):
-    # memory reinstalled-jetson-not-reprovisioned: the record was refreshed
-    # only by a run that had work, so a Jetson moved to always-on power was
-    # still let go, drive after drive
+    # a run with no work never refreshes the record, so without this a Jetson
+    # moved to always-on power would still be let go every drive
     o = self.owner()
     self.heard(o, sleep_after=0.0)
     o.idle_since = time.monotonic() - owner.DORMANT_HOLD
@@ -373,8 +525,7 @@ class TestWhatItIsTold(OwnerTest):
       first = self.owner()
       self.heard(first, sleep_after=0.0)
       if clean:
-        first.stop = True
-        first.run()
+        self.stopped(first)
         self.assertFalse(gadget.STATUS.exists())
       second = self.make()   # not self.owner(), which passes on a hello of its own
       self.addCleanup(second.cable.close)
@@ -455,8 +606,8 @@ class TestShutdown(OwnerTest):
     assert 'shut down' in o.spawn_worker.call_args.args[0]
 
   def test_the_run_it_starts_is_left_to_ask(self):
-    # the run asking the jetson was stopped and started again every step, half
-    # a second, less than it takes to start: on the bench nothing ever asked
+    # a step is half a second, less than a run takes to start: restarting it
+    # every step would mean nothing ever asks
     o = self.owner()
     self.request()
     o.step()
@@ -542,8 +693,7 @@ class TestNobodyCanBorrow(OwnerTest):
     # a chestnut turning up stops the owner with the link still on
     o = self.owner()
     o.step()
-    o.stop = True
-    o.run()
+    self.stopped(o)
     self.assertIsNone(gadget.gadget_error())
 
   def test_parked_it_still_provisions(self):
@@ -574,25 +724,62 @@ class TestTheToggle(OwnerTest):
     o = self.owner(presented=False)
     with mock.patch.object(gadget, 'link_configured', return_value=False):
       o.step()
-    self.assertEqual([c.args[0] for c in self.root_run.call_args_list], ['gadget', 'vm', 'udc'])
+    self.assertEqual([c.args[0] for c in self.root_run.call_args_list], ['draw', 'gadget', 'vm', 'udc'])
 
   def test_the_port_is_kept_a_device_while_the_link_is_on(self):
     o = self.owner()
     o.step()
-    o.port.update.assert_called_once_with(configured=False)
+    o.port.update.assert_called_once_with(configured=False, charge=False)
+
+  def test_on_ios_the_phone_is_not_charged_without_its_param(self):
+    self.write('JetlinkLink', b'2')
+    o = self.owner()
+    o.step()
+    o.port.update.assert_called_once_with(configured=False, charge=False)
+
+  def test_charging_the_phone_waits_for_its_param(self):
+    self.write('JetlinkLink', b'2')
+    self.write('JetlinkChargePhone', b'1')
+    o = self.owner()
+    o.step()
+    o.port.update.assert_called_once_with(configured=False, charge=True)
+
+  def test_charging_is_only_for_ios(self):
+    self.write('JetlinkChargePhone', b'1')
+    o = self.owner()
+    o.step()
+    o.port.update.assert_called_once_with(configured=False, charge=False)
 
   def test_turning_it_off_gives_the_port_back(self):
     o = self.owner()
     self.write('JetlinkLink', b'0')
     o.step()
     o.port.off.assert_called_once()
+
+  def test_on_wifi_the_port_and_the_gadget_are_let_go(self):
+    # modeld dials the phone itself: nothing of the owner's is on the link
+    o = self.owner()
+    worker = o.worker = mock.Mock(**{'poll.return_value': None})
+    self.write('JetlinkLink', b'3')
+    o.step()
+    o.close_link.assert_called_once()
+    worker.terminate.assert_called_once()
+    o.port.off.assert_called_once()
+    o.port.update.assert_not_called()
+    self.assertNotIn('gadget', [c.args[0] for c in self.root_run.call_args_list])
+
+  def test_on_wifi_the_tuning_is_not_wanted_at_a_stop(self):
+    o = self.owner()
+    self.write('JetlinkLink', b'3')
+    self.assertFalse(o.link_wanted())
+    self.write('JetlinkLink', b'2')
+    self.assertTrue(o.link_wanted())
     o.port.update.assert_not_called()
 
   def test_stopping_gives_the_port_back(self):
     o = self.owner()
     o.lender.start.return_value = True
-    o.stop = True
-    o.run()
+    self.stopped(o)
     o.port.off.assert_called_once()
 
 
@@ -600,12 +787,16 @@ class TestVmTuning(OwnerTest):
   """When the owner applies and restores the VM tuning, against the real
   jetlink-root.sh vm on a fake /proc/sys, and the USB device side's knobs
   (udc) with it. A device with the link off runs stock values, one that turns
-  it off gets them back, and a plain exit keeps them for the drive that
-  follows. The values and the ratio-mode restore are test_comma_root.py's."""
+  it off or has a chestnut take the port gets them back, at a step or at the
+  stop manager makes of it, and any other exit keeps them for the owner that
+  comes next. The values and the ratio-mode restore are test_comma_root.py's."""
 
   def setUp(self):
     super().setUp()
     comma_fakes.proc_sys(self.tmp, comma_fakes.STOCK)
+    # udc's knobs, so a restore that ran reads as one that worked
+    comma_fakes.pe_params(self.tmp).mkdir()
+    comma_fakes.udc_glue(self.tmp).mkdir()
     self.root_run.side_effect = self.run_script
 
   def run_script(self, *args: str, timeout: float = root.TIMEOUT) -> bool:
@@ -615,13 +806,18 @@ class TestVmTuning(OwnerTest):
   def tuned(self) -> bool:
     return comma_fakes.read_all(self.tmp, comma_fakes.TUNED) == comma_fakes.TUNED
 
+  def assertRestored(self, vm: list[str], udc: list[str] | None = None) -> None:
+    self.assertEqual(self.root_calls('vm'), vm)
+    self.assertEqual(self.root_calls('udc'), vm if udc is None else udc)
+    self.assertFalse(self.tuned())
+    self.assertFalse(comma_fakes.record(self.tmp).exists(), 'the restore never ran')
+
   def test_applied_once_on_start_and_kept_on_exit(self):
     o = self.owner()
     o.step()
     o.step()
-    o.stop = True
-    o.run()
-    self.assertEqual(self.root_calls('vm'), ['apply'], "an exit is the ignition handoff; restoring there strips the drive of them")
+    self.stopped(o)
+    self.assertEqual(self.root_calls('vm'), ['apply'], "an exit with the link on is a restart; the next owner keeps them")
     self.assertEqual(self.root_calls('udc'), ['apply'])
     self.assertTrue(self.tuned())
     self.assertTrue(comma_fakes.record(self.tmp).exists(), "the record is what a later disable restores to")
@@ -633,30 +829,216 @@ class TestVmTuning(OwnerTest):
     self.assertEqual(self.root_calls('vm'), ['apply', 'apply'])
     self.assertEqual(comma_fakes.record(self.tmp).read_text(), stock)
 
-  def test_nothing_happens_when_disabled(self):
+  def test_disabled_nothing_is_applied_and_the_restore_runs_once(self):
+    # for a tuning an owner before this one left; without its record a no-op
     self.write('JetlinkLink', b'0')
-    self.owner().step()
-    self.assertEqual(self.root_calls('vm') + self.root_calls('udc'), [])
-    self.assertFalse(comma_fakes.record(self.tmp).exists())
+    o = self.owner()
+    o.step()
+    o.step()
+    self.assertRestored(['restore'])
 
   def test_disabling_mid_run_restores(self):
     o = self.owner()
     o.step()
     self.write('JetlinkLink', b'0')
     o.step()
-    self.assertEqual(self.root_calls('vm'), ['apply', 'restore'])
-    self.assertEqual(self.root_calls('udc'), ['apply', 'restore'])
-    self.assertFalse(comma_fakes.record(self.tmp).exists(), 'the restore never ran')
+    self.assertRestored(['apply', 'restore'])
+
+  def test_turned_off_it_is_restored_once_not_every_step(self):
+    o = self.owner()
+    o.step()
+    self.write('JetlinkLink', b'0')
+    o.step()
+    o.step()
+    self.stopped(o)
+    self.assertRestored(['apply', 'restore'])
+
+  def test_a_failed_restore_is_tried_again_at_the_stop(self):
+    o = self.owner()
+    o.step()
+    self.root_run.side_effect = lambda *a, **k: a != ('vm', 'restore') and self.run_script(*a, **k)
+    self.write('JetlinkLink', b'0')
+    o.step()
+    o.step()
+    self.assertEqual(self.root_calls('vm'), ['apply', 'restore'], 'a failure is not retried every step')
+    self.root_run.side_effect = self.run_script
+    self.stopped(o)
+    self.assertRestored(['apply', 'restore', 'restore'])
+
+  def test_a_stop_after_turning_it_off_restores(self):
+    o = self.owner()
+    o.step()
+    self.write('JetlinkLink', b'0')
+    self.stopped(o)
+    self.assertRestored(['apply', 'restore'])
+
+  def test_a_stop_restores_what_an_owner_before_applied(self):
+    # restarted with the link on, which keeps it; turned off before the next
+    # owner has stepped, so this one never applied it
+    first = self.owner()
+    first.step()
+    self.stopped(first)
+    self.assertTrue(self.tuned())
+    second = self.owner()
+    self.write('JetlinkLink', b'0')
+    self.stopped(second)
+    self.assertRestored(['apply', 'restore'])
+
+  def test_a_stop_for_a_chestnut_restores(self):
+    # the link stays on, but manager stops the owner and the comma hosts the chestnut
+    o = self.owner()
+    o.step()
+    self.chestnut.return_value = True
+    self.stopped(o)
+    self.assertRestored(['apply', 'restore'])
+    o.port.off.assert_called_once()
+
+  def test_a_stop_that_cannot_tell_keeps_them(self):
+    o = self.owner()
+    o.step()
+    self.chestnut.side_effect = Exception('a bug')
+    with mock.patch.object(gadget.log, 'exception') as log:
+      self.stopped(o)
+    log.assert_called_once()
+    self.assertEqual(self.root_calls('vm'), ['apply'])
+    self.assertTrue(self.tuned())
+
+
+class TestDraw(OwnerTest):
+  """No current drawn from the port while the link is on: cut at once, given
+  back only on an empty port. A stop with the link still wanted keeps it, like
+  the tuning; one with the link turned off or a chestnut on the port gives it
+  back, on an empty port."""
+
+  def empty(self, empty: bool = True) -> None:
+    self.power_role.return_value = 'none' if empty else 'sink'
+
+  def test_an_exit_with_the_link_on_keeps_it(self):
+    o = self.owner()
+    o.step()
+    o.step()
+    self.stopped(o)
+    self.assertEqual(self.root_calls('draw'), ['off'])
+
+  def test_a_stop_after_turning_it_off_gives_it_back_on_an_empty_port(self):
+    self.empty()
+    o = self.owner()
+    o.step()
+    self.write('JetlinkLink', b'0')
+    self.stopped(o)
+    self.assertEqual(self.root_calls('draw'), ['off', 'on'])
+
+  def test_a_stop_after_turning_it_off_keeps_it_with_a_host_in(self):
+    self.empty()
+    o = self.owner()
+    o.step()
+    self.empty(False)
+    self.write('JetlinkLink', b'0')
+    with mock.patch.object(gadget.log, 'warning') as log:
+      self.stopped(o)
+    self.assertEqual(self.root_calls('draw'), ['off'])
+    said = [c for c in log.call_args_list if 'draws nothing' in c.args[0]]
+    self.assertEqual(len(said), 1, 'no later step gives it back, so it is said once')
+
+  def test_the_draw_is_judged_before_the_hold_goes(self):
+    # letting go of a hold can drop the far end for a DRP toggle; the port
+    # reading empty for that moment must not give the draw back
+    self.empty()
+    o = self.owner()
+    o.step()
+    self.empty(False)
+    o.port.off.side_effect = self.empty
+    self.write('JetlinkLink', b'0')
+    self.stopped(o)
+    self.assertEqual(self.root_calls('draw'), ['off'])
+
+  def test_usb_and_ios_cut_it_at_once_with_a_host_in(self):
+    # the comma runs off its own power port, never this one
+    for link in (b'1', b'2'):
+      with self.subTest(link):
+        self.root_run.reset_mock()
+        self.empty(False)
+        self.write('JetlinkLink', link)
+        o = self.owner()
+        o.step()
+        o.step()
+        self.assertEqual(self.root_calls('draw'), ['off'])
+
+  def test_without_a_policy_engine_it_is_cut_and_never_given_back(self):
+    o = self.owner()
+    o.step()
+    self.write('JetlinkLink', b'0')
+    self.stopped(o)
+    self.assertEqual(self.root_calls('draw'), ['off'])
+
+  def test_turning_the_link_off_gives_it_back_once_the_port_is_empty(self):
+    self.empty()
+    o = self.owner()
+    o.step()
+    self.empty(False)
+    self.write('JetlinkLink', b'0')
+    o.step()
+    o.step()
+    self.assertEqual(self.root_calls('draw'), ['off'])
+    self.empty()
+    o.step()
+    o.step()
+    self.assertEqual(self.root_calls('draw'), ['off', 'on'])
+
+  def test_turned_back_on_before_the_port_empties_nothing_moves(self):
+    self.empty()
+    o = self.owner()
+    o.step()
+    self.empty(False)
+    self.write('JetlinkLink', b'0')
+    o.step()
+    self.write('JetlinkLink', b'1')
+    o.step()
+    self.empty()
+    o.step()
+    self.assertEqual(self.root_calls('draw'), ['off'])
+
+  def test_disabled_from_the_start_it_is_given_back_once(self):
+    # for a cut an owner before this one left; letting go of the voter is safe to repeat
+    self.empty()
+    self.write('JetlinkLink', b'0')
+    o = self.owner()
+    o.step()
+    o.step()
+    self.assertEqual(self.root_calls('draw'), ['on'])
+
+  def test_a_stop_for_a_chestnut_keeps_it(self):
+    # the comma powers the chestnut, so the cut does nothing; giving it back
+    # needs an empty port
+    self.empty()
+    o = self.owner()
+    o.step()
+    self.power_role.return_value = 'source'
+    self.chestnut.return_value = True
+    with mock.patch.object(gadget.log, 'warning') as warning, mock.patch.object(gadget.log, 'info') as info:
+      self.stopped(o)
+    self.assertEqual(self.root_calls('draw'), ['off'])
+    o.port.off.assert_called_once()
+    self.assertFalse([c for c in warning.call_args_list if 'USB-C' in c.args[0]], 'a chestnut is not a host')
+    self.assertEqual(len([c for c in info.call_args_list if 'powers what is on' in c.args[0]]), 1)
+
+  def test_a_failure_is_not_retried_every_step(self):
+    self.empty()
+    self.root_run.return_value = False
+    o = self.owner()
+    o.step()
+    o.step()
+    self.assertEqual(self.root_calls('draw'), ['off'])
 
 
 class TestUsb(OwnerTest):
-  """Accelerator Link USB: a Jetson or a Mac. The plain gadget, lent at once;
+  """Jetlink USB: a Jetson or a Mac. The plain gadget, lent at once;
   nothing waits for a phone and nothing of the phone's runs."""
 
-  def test_borrowers_are_never_held_off(self):
+  def test_borrowers_are_lent_the_endpoint_files(self):
     o = self.owner()
     o.step()
-    self.assertFalse(o.holding())
+    self.assertFalse(o.cable_mode())
     self.assertEqual(gadget.link_kind(), 'usb')
 
   def test_no_network_and_no_listener(self):
@@ -668,7 +1050,7 @@ class TestUsb(OwnerTest):
 
 
 class IosTest(OwnerTest):
-  """Accelerator Link iOS: an iPhone on the gadget's network interface."""
+  """Jetlink iOS: an iPhone on the gadget's network interface."""
 
   def setUp(self):
     super().setUp()
@@ -684,14 +1066,37 @@ class IosTest(OwnerTest):
 
 
 class TestCable(IosTest):
-  """The phone dials the owner, and a borrower gets its socket; nothing is
-  ever lent the endpoint files, which a phone does not read."""
+  """The phone dials the comma: the owner while nobody holds the loan, the
+  borrower while it does; nothing is ever lent the endpoint files, which a
+  phone does not read."""
 
-  def test_borrowers_wait_for_the_phone(self):
+  def test_borrowers_listen_for_the_phone_themselves(self):
     o = self.owner()
     o.step()
-    self.assertTrue(o.holding())
+    self.assertTrue(o.cable_mode())
     self.assertEqual(gadget.link_kind(), 'cable')
+
+  def test_a_borrower_takes_the_port_and_the_owner_listens_again_after(self):
+    o = self.owner()
+    o.step()
+    phone = self.dial(o)
+    o.step()
+    self.assertTrue(o.cable.held)
+    # the lender, on a borrow: the owner's listener and the dial it holds go
+    o.cable.vacate()
+    o.lender.lent = True
+    phone.settimeout(3.0)
+    self.assertEqual(phone.recv(1), b'')
+    o.step()
+    self.assertFalse(o.cable.listening, 'listened while the borrower held the port')
+    # the loan ends: the owner listens again, and the phone coming back is not news
+    o.lender.lent = False
+    o.spawn_worker.reset_mock()
+    o.step()
+    self.assertTrue(o.cable.listening)
+    self.dial(o)
+    o.step()
+    o.spawn_worker.assert_not_called()
 
   def test_a_dial_is_the_link(self):
     o = self.owner()
@@ -749,7 +1154,7 @@ class TestCable(IosTest):
     o.step()
     self.assertFalse(o.cable.held)
     self.assertIsNone(gadget.link_peer())
-    self.assertTrue(o.holding(), 'lent the endpoint files to a phone between its dials')
+    self.assertTrue(o.cable_mode(), 'lent the endpoint files to a phone between its dials')
 
   def test_a_phone_that_hung_up_does_not_send_the_owner_dormant(self):
     # the record says the far end sleeps (a run with nothing to do never
@@ -831,6 +1236,50 @@ class TestTheGadgetNetwork(IosTest):
     o.step()
     self.assertEqual(gadget.net_up.call_count, 2)
     self.assertTrue(o.cable.listening)
+
+  def steers(self) -> int:
+    return sum(1 for c in self.root_run.call_args_list if c.args == ('rps',))
+
+  def test_the_receive_work_is_steered_once_the_drive_starts(self):
+    # net's own steer at the bind reads 00 while the big cores are parked
+    o = self.owner()
+    o.step()
+    self.assertEqual(self.steers(), 0)
+    self.write('IsOffroad', b'0')
+    for _ in range(3):
+      o.step()
+    self.assertEqual(self.steers(), 1)
+
+  def test_a_steer_that_does_not_read_back_is_retried_after_a_backoff(self):
+    self.root_run.side_effect = lambda *args, **kw: args != ('rps',)
+    o = self.owner()
+    self.write('IsOffroad', b'0')
+    for _ in range(3):
+      o.step()
+    self.assertEqual(self.steers(), 1)
+    self.root_run.side_effect = None
+    o.next_steer = 0.0
+    o.step()
+    o.step()
+    self.assertEqual(self.steers(), 2)
+
+  def test_a_steer_that_never_reads_back_is_given_up_until_the_next_bind(self):
+    self.root_run.side_effect = lambda *args, **kw: args != ('rps',)
+    o = self.owner()
+    self.write('IsOffroad', b'0')
+    for _ in range(owner.STEER_TRIES + 3):
+      o.next_steer = 0.0
+      o.step()
+    self.assertEqual(self.steers(), owner.STEER_TRIES)
+
+  def test_a_new_bind_is_steered_again(self):
+    o = self.owner()
+    self.write('IsOffroad', b'0')
+    o.step()
+    o.transport.rebind.return_value = True
+    self.assertTrue(o.bounce_gadget())
+    o.step()
+    self.assertEqual(self.steers(), 2)
 
   def test_nothing_presented_brings_nothing_up(self):
     o = self.owner(presented=False)
@@ -935,13 +1384,12 @@ class TestSwitchingMode(OwnerTest):
     with mock.patch.object(gadget, 'built_for_ios', return_value=True):
       o.step()
     self.assertTrue(o.built_ios)
-    self.assertTrue(o.holding())
+    self.assertTrue(o.cable_mode())
     self.assertEqual(gadget.link_kind(), 'cable')
     self.setup_gadget.assert_not_called()
 
   def test_a_switch_just_after_a_build_is_not_held_back(self):
-    # the bench: a switch a minute after the last one waited out a backoff
-    # that only a failed build should set, and logged every step meanwhile
+    # only a failed build sets the backoff
     o = self.switched()
     o.step()
     self.assertTrue(o.built_ios)
@@ -962,6 +1410,19 @@ class TestSwitchingMode(OwnerTest):
     o.step()
     self.assertEqual(self.setup_gadget.call_count, 2)
     self.assertTrue(o.built_ios)
+
+  def test_a_controller_another_gadget_holds_is_tried_again_in_seconds(self):
+    # ADB on: AGNOS's gadget holds the controller until openpilot turns it off
+    self.setup_gadget.return_value = False
+    o = self.switched()
+    with mock.patch.object(owner, 'GADGET_SETUP_BACKOFF', 1e9):
+      with mock.patch.object(gadget, 'other_gadget', return_value='g1'):
+        o.step()
+      self.assertLessEqual(o.next_gadget_attempt - time.monotonic(), owner.GADGET_HELD_RETRY)
+      with mock.patch.object(gadget, 'other_gadget', return_value=None):
+        o.next_gadget_attempt = 0.0
+        o.step()
+      self.assertGreater(o.next_gadget_attempt - time.monotonic(), owner.GADGET_HELD_RETRY)
 
   def test_entering_ios_parked_a_run_of_ours_is_stopped_not_waited_for(self):
     # a run can sit in a build for half an hour; it is ours to stop, and its
@@ -989,9 +1450,8 @@ class TestSwitchingMode(OwnerTest):
 class TestLeavingIos(IosTest):
   """Out of iOS, parked, nothing on the comma's side holds the switch back: an
   iOS gadget lends nobody the endpoint files, so the rebuild pulls nothing out
-  from under a borrower. A borrower waiting for a phone that never dials, and
-  a run stuck with a silent one, used to keep the comma on iOS until a power
-  cycle."""
+  from under a borrower, even one waiting for a phone that never dials or a
+  run stuck with a silent one."""
 
   def setUp(self):
     super().setUp()
@@ -1002,7 +1462,7 @@ class TestLeavingIos(IosTest):
   def assert_usb(self, o):
     self.setup_gadget.assert_called_once_with(False)
     self.assertFalse(o.built_ios)
-    self.assertFalse(o.holding())
+    self.assertFalse(o.cable_mode())
     self.assertEqual(gadget.link_kind(), 'usb')
 
   def test_no_phone_and_a_borrower_waiting_for_one(self):
@@ -1014,10 +1474,13 @@ class TestLeavingIos(IosTest):
     o.close_link.assert_called_once()
     self.assert_usb(o)
 
-  def test_a_real_borrower_waiting_for_a_dial_is_lent_the_usb_gadget(self):
+  def test_a_real_borrower_is_told_the_cable_at_once_and_the_usb_gadget_after_the_switch(self):
+    # nobody waits at the lender for a phone: a borrower in iOS is
+    # told the cable and listens for the dial itself, so a switch out of iOS
+    # finds nothing of a borrower's under the rebuild
     o = self.make()
     sock = self.tmp / 'lend.sock'
-    o.lender = lending.Lender(o.lendable, o.bounce_gadget, path=sock, holding=o.holding, cable=o.cable,
+    o.lender = lending.Lender(o.lendable, o.bounce_gadget, path=sock, cable=o.cable_mode, vacate=o.cable.vacate,
                               server=o.note_server)
     self.addCleanup(o.lender.stop)
     self.addCleanup(o.cable.close)
@@ -1030,28 +1493,24 @@ class TestLeavingIos(IosTest):
     o.seen = o.settings.marks()
     o.had_host = True
     self.assertTrue(o.lender.start())
-    got = {}
-
-    def borrow():
-      got['loan'] = lending.borrow('modeld', timeout=5.0, path=sock)
-
-    t = threading.Thread(target=borrow, daemon=True)
-    t.start()
+    loan = lending.borrow('modeld', timeout=5.0, path=sock)
+    self.assertIsNotNone(loan, 'a borrower in iOS was kept waiting')
+    self.assertTrue(loan.cable)
+    loan.close()
     deadline = time.monotonic() + 2.0
-    while not o.lender.lent and time.monotonic() < deadline:
+    while o.lender.lent and time.monotonic() < deadline:
       time.sleep(0.01)
-    self.assertTrue(o.lender.lent, 'the borrower never asked')
+    self.assertFalse(o.lender.lent)
     self.write('JetlinkLink', b'1')
     with mock.patch.object(gadget, 'bound_udc', return_value='a600000.dwc3'):
       o.step()
       self.assert_usb(o)
       # the USB gadget presented, as open_link does on the next step
       o.transport = mock.Mock(lendable=True)
-      t.join(5.0)
-    loan = got.get('loan')
-    self.assertIsNotNone(loan, 'the waiting borrower was never lent the USB gadget')
+      loan = lending.borrow('modeld', timeout=5.0, path=sock)
+    self.assertIsNotNone(loan, 'the next borrower was not lent the USB gadget')
     self.addCleanup(loan.close)
-    self.assertIsNone(loan.sock)   # the endpoint files, not a phone's socket
+    self.assertFalse(loan.cable)   # the endpoint files, not a phone's dial
     self.assertEqual(loan.udc, 'a600000.dwc3')
 
   def test_a_silent_phone_with_a_stuck_run_is_left_inside_the_grace(self):
@@ -1111,7 +1570,7 @@ class TestLeavingIos(IosTest):
     o.step()
     self.assertEqual(self.setup_gadget.call_args_list, [mock.call(False)] * 2)
     self.assertFalse(o.built_ios)
-    self.assertFalse(o.holding())
+    self.assertFalse(o.cable_mode())
 
   def test_off_lets_everything_go(self):
     o = self.owner()
@@ -1296,8 +1755,7 @@ class TestTheStatusRecord(OwnerTest):
     # only an owner that died leaves a heartbeat behind to go stale
     o = self.owner()
     self.record(o)
-    o.stop = True
-    o.run()
+    self.stopped(o)
     self.assertIsNone(gadget.owner_status())
     self.assertFalse(gadget.STATUS.exists())
 
@@ -1367,7 +1825,7 @@ class TestTheStatusRecord(OwnerTest):
     worker.kill.assert_called_once()
 
   def test_a_record_that_cannot_be_written_is_said_once_and_not_left_stale(self):
-    # a stale record under a live owner reads as "accelerator service stopped"
+    # a stale record under a live owner reads as "service stopped"
     o = self.owner()
     o.publish_status()
     published = o.published
@@ -1393,10 +1851,13 @@ class TestTheStatusRecord(OwnerTest):
     gadget.STATUS.parent.mkdir(parents=True, exist_ok=True)
     (gadget.STATUS.parent / '.status.json.4242').write_text('{"half')
     (gadget.STATUS.parent / '.server.json.4242').write_text('{')
+    # a live modeld's runtime record, mid-write, is not a leftover
+    (gadget.STATUS.parent / f'.modeld.json.{os.getpid()}').write_text('{')
     o = self.make()
     self.addCleanup(o.cable.close)
-    o.adopt()
-    self.assertEqual([n for n in os.listdir(gadget.STATUS.parent) if n.startswith('.')], [])
+    with mock.patch.object(gadget, 'pid_alive', side_effect=lambda pid: pid == os.getpid()):
+      o.adopt()
+    self.assertEqual([n for n in os.listdir(gadget.STATUS.parent) if n.startswith('.')], [f'.modeld.json.{os.getpid()}'])
 
 
 class TestACrashLoop(OwnerTest):
@@ -1429,7 +1890,7 @@ class TestACrashLoop(OwnerTest):
     self.assertEqual(len(steps), 2)
 
   def test_owners_that_stop_cleanly_never_wait(self):
-    # the bench turns the link off and on again as often as it likes
+    # turning the link off and on again any number of times never counts
     for _ in range(owner.CRASH_FREE + 3):
       self.run_two_steps()
       self.assertEqual(owner._starts(), [], 'a clean stop was counted as a death')
@@ -1587,8 +2048,7 @@ class TestOneOwnerAtATime(OwnerTest):
 
   def test_the_lock_goes_with_the_owner(self):
     first = self.owner()
-    first.stop = True
-    first.run()
+    self.stopped(first)
     self.assertIsNone(first.lock_fd)
     second = self.owner()
     second.stop = True
@@ -1681,7 +2141,7 @@ class TestABusyEp0(OwnerTest):
 
 class TestSetup(OwnerTest):
   def test_the_owner_creates_the_gadget_when_there_is_none(self):
-    # nothing sets it up at boot any more
+    # nothing sets it up at boot
     o = self.owner(presented=False)
     with mock.patch.object(gadget, 'link_configured', return_value=False), \
          mock.patch.object(gadget, 'setup_gadget', return_value=True) as setup:

@@ -5,6 +5,106 @@ import Testing
 
 @Suite("Staging")
 struct StagingTests {
+  @Test("A frame in parts is whole when every byte came once, in any order")
+  func arrivingWhole() {
+    var arriving = Arriving(size: 100)
+    // #expect takes no mutating call
+    func add(_ range: Range<Int>) -> Bool { (try? arriving.add(offset: range.lowerBound, count: range.count)) != nil }
+    #expect(!arriving.complete(7))
+    arriving.begin(frame: 7, total: 100, restart: false)
+    #expect(add(60..<100))
+    #expect(add(0..<20))
+    #expect(!arriving.complete(7) && arriving.staged == 60)
+    #expect(add(20..<60))
+    #expect(arriving.complete(7) && !arriving.complete(8) && arriving.staged == 100)
+    // a piece that brings nothing changes nothing
+    #expect(add(50..<50))
+    #expect(arriving.complete(7))
+    arriving.clear()
+    #expect(!arriving.complete(7))
+    // and nothing adds to a frame that was taken
+    #expect(!add(0..<10))
+    arriving.begin(frame: 7, total: 100, restart: false)
+    #expect(arriving.staged == 0 && !arriving.complete(7))
+  }
+
+  @Test("Bytes sent twice, a total that is not the frame's, or parts of no frame never make a frame whole")
+  func arrivingRefuses() {
+    var arriving = Arriving(size: 100)
+    // #expect takes no mutating call
+    func add(_ range: Range<Int>) -> Bool { (try? arriving.add(offset: range.lowerBound, count: range.count)) != nil }
+    // no frame is arriving
+    #expect(!add(0..<100))
+    // the first half twice is 100 bytes, and half a frame
+    arriving.begin(frame: 1, total: 100, restart: false)
+    #expect(add(0..<50))
+    #expect(!add(0..<50))
+    #expect(arriving.broken && !arriving.complete(1))
+    // and stays short whatever comes after, until it starts over
+    #expect(!add(50..<100))
+    arriving.begin(frame: 1, total: 100, restart: true)
+    #expect(add(0..<100) && arriving.complete(1))
+    // an overlap from either side
+    arriving.begin(frame: 2, total: 100, restart: false)
+    #expect(add(40..<60))
+    #expect(!add(59..<70))
+    arriving.begin(frame: 3, total: 100, restart: false)
+    #expect(add(40..<60))
+    #expect(!add(30..<41))
+    // a total that is not the frame's size
+    for total in [10, 99, 101, 0] {
+      arriving.begin(frame: 4, total: total, restart: true)
+      #expect(!add(0..<min(total, 100)))
+      #expect(!arriving.complete(4))
+    }
+    // outside the frame
+    arriving.begin(frame: 5, total: 100, restart: true)
+    #expect(!add(90..<101))
+    // another frame's first part starts the count over
+    arriving.begin(frame: 6, total: 100, restart: false)
+    #expect(add(0..<100) && arriving.complete(6) && !arriving.complete(5))
+  }
+
+  @Test("Parts scattered without end break the frame rather than grow the record")
+  func arrivingBounded() {
+    var arriving = Arriving(size: 1000)
+    arriving.begin(frame: 1, total: 1000, restart: false)
+    var accepted = 0
+    for i in 0..<400 where (try? arriving.add(offset: i * 2, count: 1)) != nil {
+      accepted += 1
+    }
+    #expect(accepted == Arriving.maxRanges && arriving.broken)
+  }
+
+  @Test("A whole frame, or the request that takes it, leaves no frame arriving")
+  func arrivingTaken() throws {
+    let fixture = try StagingCase(frameSkip: 4)
+    // the queues write into the engine's buffers and do not keep the engine
+    let engine = StagingEngine(fixture.inputs)
+    defer { withExtendedLifetime(engine) {} }
+    let staging: any FrameStaging = try PolicyQueues(spec: fixture.spec, engine: engine)
+    let size = staging.layout.warpedBytes
+    let image = [UInt8](repeating: 3, count: size)
+    let packed = [Float](repeating: 0, count: fixture.spec.packedCount)
+    func bring(_ frame: UInt32) throws {
+      staging.arriving.begin(frame: frame, total: size, restart: false)
+      try image.withUnsafeBytes { try staging.stage(part: $0.baseAddress!, offset: 0, count: size) }
+    }
+    try bring(1)
+    #expect(staging.arriving.complete(1))
+    // a whole frame written over it
+    try image.withUnsafeBytes { w in try packed.withUnsafeBytes { try staging.stage(warped: w.baseAddress!, packed: $0.baseAddress!) } }
+    #expect(!staging.arriving.complete(1))
+    // the request that takes it
+    try bring(2)
+    try packed.withUnsafeBytes { try staging.stage(packed: $0.baseAddress!) }
+    #expect(!staging.arriving.complete(2))
+    // a piece that came already is refused, and says so
+    try bring(3)
+    #expect(throws: StagingError.self) { try image.withUnsafeBytes { try staging.stage(part: $0.baseAddress!, offset: 0, count: 8) } }
+    #expect(!staging.arriving.complete(3))
+  }
+
   /// A queued graph cannot run without the hidden state to feed back.
   @Test("A queued graph with no hidden_state of the feature size is refused at load")
   func needsHiddenState() throws {

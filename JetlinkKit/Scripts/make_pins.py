@@ -45,7 +45,7 @@ def values() -> list[tuple[str, str, str, str]]:
   """(swift name, swift type, swift literal, where it is kept)."""
   from jetlink import __version__
   from jetlink import protocol as P
-  from jetlink.spec import CHUNK, DEFAULT_FRAME_SKIP, MODEL_CONTEXT_FREQ, MODEL_RUN_FREQ
+  from jetlink.spec import CHUNK, DEFAULT_FRAME_SKIP, MAX_EXTRA_ELEMENTS, MODEL_CONTEXT_FREQ, MODEL_RUN_FREQ, QUEUED_INPUTS, STATEFUL_INPUTS
   from jetlink.transport import base, tcp
 
   def hex32(v: int) -> str:
@@ -66,6 +66,13 @@ def values() -> list[tuple[str, str, str, str]]:
     ('inferReqSize', 'Int', str(P.INFER_REQ_SIZE), 'jetlink.protocol.INFER_REQ_SIZE'),
     ('inferRespSize', 'Int', str(P.INFER_RESP_SIZE), 'jetlink.protocol.INFER_RESP_SIZE'),
     ('maxMessage', 'Int', str(base.MAX_MESSAGE), 'jetlink.transport.base.MAX_MESSAGE'),
+    ('datagramMagic', 'UInt32', hex32(P.DATAGRAM_MAGIC), 'jetlink.protocol.DATAGRAM_MAGIC'),
+    ('datagramHeaderSize', 'Int', str(P.DATAGRAM_HEADER_SIZE), 'jetlink.protocol.DATAGRAM_HEADER_SIZE'),
+    ('datagramPayload', 'Int', str(P.DATAGRAM_PAYLOAD), 'jetlink.protocol.DATAGRAM_PAYLOAD'),
+    ('framePartSize', 'Int', str(P.FRAME_PART_SIZE), 'jetlink.protocol.FRAME_PART_SIZE'),
+    ('framePieceSize', 'Int', str(P.FRAME_PIECE_SIZE), 'jetlink.protocol.FRAME_PIECE_SIZE'),
+    ('framePartMaxPieces', 'Int', str(P.FRAME_PART_MAX_PIECES), 'jetlink.protocol.FRAME_PART_MAX_PIECES'),
+    ('framePartRestart', 'UInt32', str(P.FRAME_PART_RESTART), 'jetlink.protocol.FRAME_PART_RESTART'),
     ('defaultPort', 'UInt16', str(tcp.DEFAULT_PORT), 'jetlink.transport.tcp.DEFAULT_PORT'),
     ('messageTypes', '[(name: String, value: UInt16)]', pairs(P.Msg), 'jetlink.protocol.Msg'),
     ('flags', '[(name: String, value: UInt32)]', pairs(P.Flag), 'jetlink.protocol.Flag'),
@@ -78,10 +85,14 @@ def values() -> list[tuple[str, str, str, str]]:
     ('usbSpeedMedia', '[String: String]',
      '[\n' + ''.join(f'    "{k}": "{v}",\n' for k, v in base.USB_MEDIA.items()) + '  ]', 'jetlink.transport.base.USB_MEDIA'),
     ('cableAddress', 'String', f'"{tcp.CABLE_ADDRESS}"', 'jetlink.transport.tcp.CABLE_ADDRESS'),
+    ('leaveReasons', '[String]', '[' + ', '.join(f'"{r}"' for r in P.LEAVE_REASONS) + ']', 'jetlink.protocol.LEAVE_REASONS'),
     ('modelRunFrequency', 'Int', str(MODEL_RUN_FREQ), 'jetlink.spec.MODEL_RUN_FREQ'),
     ('modelContextFrequency', 'Int', str(MODEL_CONTEXT_FREQ), 'jetlink.spec.MODEL_CONTEXT_FREQ'),
     ('defaultFrameSkip', 'Int', str(DEFAULT_FRAME_SKIP), 'jetlink.spec.DEFAULT_FRAME_SKIP'),
     ('uploadChunk', 'Int', str(CHUNK), 'jetlink.spec.CHUNK'),
+    ('statefulInputs', '[String]', '[' + ', '.join(f'"{n}"' for n in sorted(STATEFUL_INPUTS)) + ']', 'jetlink.spec.STATEFUL_INPUTS'),
+    ('queuedInputs', '[String]', '[' + ', '.join(f'"{n}"' for n in sorted(QUEUED_INPUTS)) + ']', 'jetlink.spec.QUEUED_INPUTS'),
+    ('maxExtraElements', 'Int', str(MAX_EXTRA_ELEMENTS), 'jetlink.spec.MAX_EXTRA_ELEMENTS'),
     ('onnxruntimeVersion', 'String', f'"{fixture_pins()["onnxruntime"]}"',
      f'{FIXTURE_PINS.relative_to(ROOT)}: onnxruntime'),
   ]

@@ -49,7 +49,11 @@ class ServerService : LifecycleService() {
             graph.scope.launch(Dispatchers.IO) {
                 try {
                     when (intent.action) {
-                        UsbManager.ACTION_USB_DEVICE_ATTACHED, CommaUsb.ACTION_PERMISSION -> graph.usb.connect()
+                        UsbManager.ACTION_USB_DEVICE_ATTACHED -> graph.usb.connect()
+                        CommaUsb.ACTION_PERMISSION -> {
+                            val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                            graph.usb.permissionResult(granted)
+                        }
                         UsbManager.ACTION_USB_DEVICE_DETACHED ->
                             graph.usb.detached(IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_DEVICE, UsbDevice::class.java))
                     }
@@ -105,8 +109,7 @@ class ServerService : LifecycleService() {
         unregisterReceiver(usbEvents)
         holdWakeLock(false)
         graph.scope.launch(Dispatchers.IO) {
-            graph.usb.disconnect()
-            graph.server.stop()
+            graph.server.stop(graph.usb)
         }
         super.onDestroy()
     }

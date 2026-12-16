@@ -79,11 +79,17 @@ struct ServerHooksTests {
   func hello() throws {
     let python: Set = [
       "protocol", "backend", "runtime_version", "device", "engine_state", "loaded", "frames_served", "cached_models", "telemetry", "sleep_after",
+      "pick", "fetches", "frame_parts",
     ]
     try serve(hooks: ServerHooks()) { _, client in
       let hello = try client.hello()
       #expect(Set(hello.keys) == python)
       #expect(hello["sleep_after"] as? Double == 0)
+      // nothing picked yet, and no control layer to download for the comma
+      #expect(hello["pick"] is NSNull)
+      #expect(hello["fetches"] as? Bool == false)
+      // frames may come in parts, ahead of their request
+      #expect(hello["frame_parts"] as? Bool == true)
     }
     let trt = FlakyBackend(describing: ["trt_version": "10.3.0"])
     try serve(hooks: ServerHooks(sleepAfter: 900), backend: trt) { _, client in
@@ -134,6 +140,29 @@ struct ServerHooksTests {
       let report = try server.host.benchmark(seconds: 1, run: BenchmarkRun())
       #expect(report.thermalAtStart == "serious" && report.thermalAtEnd == "serious")
       #expect(report.windows.allSatisfy { $0.thermal == "serious" })
+    }
+  }
+
+  @Test("A probe's frames are the same every run, from a reset, and it waits for the comma to go")
+  func probe() throws {
+    let golden = try Golden("tiny_stateful")
+    try serve(hooks: ServerHooks()) { server, client in
+      _ = try client.ensureEngine(model: golden.model, sha256: golden.sha256)
+      #expect(throws: (any Error).self) { try server.host.probe() }
+      client.close()
+      #expect(eventually(timeout: 10) { server.host.lock.withLock { server.host.session == nil } })
+      let first = try server.host.probe(frames: 6)
+      let again = try server.host.probe(frames: 6)
+      #expect(first.outputs.count == 6)
+      #expect(first.outputs == again.outputs)
+      // frames differ, and the history carries: the same frame gives another answer later
+      #expect(first.outputs[0] != first.outputs[1])
+      let spec = try ModelSpec.from(golden.spec)
+      #expect(first.outputs.allSatisfy { $0.count == spec.outputCount })
+      #expect(Set(first.slices.map(\.name)) == Set(spec.outputSlices.map(\.name)))
+      let same = OutputParity.compare(candidate: again.outputs, reference: first.outputs, slices: first.slices)
+      #expect(same.passed, "\(same.text)")
+      #expect(!server.host.lock.withLock { server.host.benchmarking })
     }
   }
 

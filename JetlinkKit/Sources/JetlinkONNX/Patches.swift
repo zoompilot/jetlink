@@ -156,6 +156,20 @@ enum Patches {
     retype(&g.outputs, retyped)
   }
 
+  /// After `patchUint8Inputs`: `name` goes back to a uint8 input with a Cast
+  /// right behind it, so the host stages the camera's bytes as they came and
+  /// the device makes the fp16 the rest of the graph reads. Half the bytes to
+  /// copy to the device, and no cast on the host's CPU.
+  static func castFrameInput(_ g: inout Graph, _ name: String) -> Bool {
+    guard let k = g.inputs.firstIndex(where: { $0.key == name }), g.inputs[k].elemType == DataType.float16 else { return false }
+    let cast = "\(name)__f16"
+    rename(&g, inputs: name, to: cast)
+    g.nodes.insert(
+      Node(inputs: [name], outputs: [cast], name: "\(name)__cast", opType: "Cast", attributes: [.int("to", Int64(DataType.float16))]), at: 0)
+    g.inputs[k].type?.tensor?.elemType = DataType.uint8
+    return true
+  }
+
   private static func retype(_ values: inout [ValueInfo], _ names: Set<String>) {
     for i in values.indices where names.contains(values[i].key) {
       var type = values[i].type ?? TypeInfo()
@@ -635,6 +649,415 @@ enum Patches {
       elements = .typed(weight)
     }
     return Tensor(name: name, dims: weight.dims, dataType: DataType.float, raw: .widened(Widen(elements: elements, count: count)))
+  }
+
+  // MARK: Neural Engine policy rewrites
+
+  /// The most runs of consecutive indices `constantGathersAsSlices` writes a
+  /// Gather as: past a few, the Slices cost more than the Gather on the CPU.
+  static let maxGatherRuns = 32
+
+  /// What a masked position adds to its attention score: far enough below
+  /// any score that its softmax weight is 0, and small enough that the sum
+  /// stays finite in fp16.
+  static let additiveMask: Float = -10_000
+
+  /// Rewrites `Softmax(Where(mask, fill, x))` with a constant mask and a
+  /// constant fill of `additiveMask` or lower as `Softmax(x + m)`, m being 0
+  /// where x is kept and `additiveMask` where it was filled.
+  ///
+  /// The Neural Engine's compiler on macOS 27 takes no `select`, which is
+  /// what CoreML makes of the Where, and the attention around each one falls
+  /// to the CPU with it. A masked score's weight is 0 either way. A mask that
+  /// fills a whole row is left alone: that row's weights depend on the fill.
+  ///
+  /// Not in the Python: this pass is Swift's alone.
+  static func maskedFillAsAdd(_ g: inout Graph, _ src: Source) throws -> Int {
+    let initializers = lastIndexByName(g.initializers)
+    var producers: [String: Int] = [:]
+    var consumers: [String: [Int]] = [:]
+    for (k, node) in g.nodes.enumerated() {
+      for name in node.outputs { producers[name] = k }
+      for name in node.inputs { consumers[name, default: []].append(k) }
+    }
+    let outputs = Set(g.outputs.map(\.key))
+    let dims = staticDims(g)
+
+    var done = 0
+    for k in g.nodes.indices {
+      let n = g.nodes[k]
+      guard n.op == "Where", n.inputs.count == 3, n.outputs.count == 1, !outputs.contains(n.outputs[0]) else { continue }
+      // The mask: a constant, or the Not of one.
+      var filledWhere = true
+      var maskName = n.inputs[0]
+      if initializers[maskName] == nil, let p = producers[maskName], g.nodes[p].op == "Not", g.nodes[p].inputs.count == 1 {
+        maskName = g.nodes[p].inputs[0]
+        filledWhere = false
+      }
+      guard let maskIndex = initializers[maskName], let fillIndex = initializers[n.inputs[1]] else { continue }
+      let mask = g.initializers[maskIndex]
+      let fill = g.initializers[fillIndex]
+      guard mask.elementType == DataType.bool, !mask.dims.isEmpty, !mask.dims.contains(where: { $0 <= 0 }),
+        fill.elementType == DataType.float16 || fill.elementType == DataType.float, fill.elementCount == 1
+      else { continue }
+      let fillValue = try Elements.floats(Elements.littleEndian(fill, src), as: fill.elementType, for: fill.key)[0]
+      guard fillValue <= additiveMask else { continue }
+      // Only a softmax over the mask's last axis reads it.
+      let readers = consumers[n.outputs[0]] ?? []
+      guard readers.count == 1, g.nodes[readers[0]].op == "Softmax", let shape = dims[n.inputs[2]],
+        shape.count >= mask.dims.count, !shape.contains(where: { $0 <= 0 })
+      else { continue }
+      let axis = g.nodes[readers[0]].attribute("axis")?.i ?? -1
+      guard axis == -1 || axis == Int64(shape.count - 1) else { continue }
+
+      let filled = try Elements.littleEndian(mask, src).map { ($0 != 0) == filledWhere }
+      let row = Int(mask.dims.last!)
+      guard row == Int(shape.last!) else { continue }
+      let wholeRow = stride(from: 0, to: filled.count, by: row).contains { start in
+        filled[start..<(start + row)].allSatisfy { $0 }
+      }
+      guard !wholeRow else { continue }
+
+      let name = "\(n.outputs[0])__mask"
+      g.initializers.append(
+        Tensor(
+          name: name, dims: mask.dims, dataType: fill.elementType,
+          raw: .owned(Elements.encode(filled.map { $0 ? additiveMask : 0 }, as: fill.elementType))))
+      g.nodes[k] = Node(inputs: [n.inputs[2], name], outputs: n.outputs, name: n.name, opType: "Add")
+      done += 1
+    }
+    guard done > 0 else { return 0 }
+
+    // The Nots nothing reads now, then the masks and fills only they and the Wheres read.
+    var read = Set(g.outputs.map(\.key))
+    for node in g.nodes { read.formUnion(node.inputs) }
+    var gone = Set<String>()
+    g.nodes.removeAll { node in
+      guard node.op == "Not", node.outputs.allSatisfy({ !read.contains($0) }) else { return false }
+      gone.formUnion(node.outputs)
+      return true
+    }
+    g.valueInfo.removeAll { gone.contains($0.key) }
+    dropUnusedInitializers(&g)
+    return done
+  }
+
+  /// Rewrites a `MatMul(x, W)` of a four-axis x by a constant matrix, which
+  /// `gemmWithTransposedWeight` left because no bias follows it, as the same
+  /// MatMul on x with its two middle axes folded into one, a Reshape either
+  /// side.
+  ///
+  /// The Neural Engine's compiler on macOS 27 takes the three-axis product
+  /// and not the four-axis one.
+  ///
+  /// Not in the Python: this pass is Swift's alone.
+  static func foldMatMulAxes(_ g: inout Graph) -> Int {
+    let initializers = lastIndexByName(g.initializers)
+    let dims = staticDims(g)
+    var rebuilt: [Node] = []
+    rebuilt.reserveCapacity(g.nodes.count)
+    var done = 0
+    for n in g.nodes {
+      guard n.op == "MatMul", n.inputs.count == 2, n.outputs.count == 1, let w = initializers[n.inputs[1]],
+        g.initializers[w].dims.count == 2, let shape = dims[n.inputs[0]], shape.count == 4,
+        !shape.contains(where: { $0 <= 0 }), shape[3] == g.initializers[w].dims[0]
+      else {
+        rebuilt.append(n)
+        continue
+      }
+      let stem = n.outputs[0]
+      let folded = "\(stem)__folded_shape"
+      let back = "\(stem)__out_shape"
+      g.initializers.append(int64Tensor([shape[0], shape[1] * shape[2], shape[3]], folded))
+      g.initializers.append(int64Tensor(Array(shape.dropLast()) + [g.initializers[w].dims[1]], back))
+      rebuilt.append(Node(inputs: [n.inputs[0], folded], outputs: ["\(stem)__folded"], name: "\(stem)__fold", opType: "Reshape"))
+      rebuilt.append(
+        Node(inputs: ["\(stem)__folded", n.inputs[1]], outputs: ["\(stem)__product"], name: n.name, opType: "MatMul", attributes: n.attributes))
+      rebuilt.append(Node(inputs: ["\(stem)__product", back], outputs: [stem], name: "\(stem)__unfold", opType: "Reshape"))
+      done += 1
+    }
+    if done > 0 { g.nodes = rebuilt }
+    return done
+  }
+
+  /// Rewrites a Gather or GatherND by constant indices that pick one entry,
+  /// or a run of consecutive ones, along a single axis as the same Slice: a
+  /// scalar index as a Slice of one and a Reshape to the Gather's shape, a
+  /// run as a Slice alone. GatherND counts when its indices are `[k, 1]`
+  /// (rows of the first axis) with no batch axes.
+  ///
+  /// The Neural Engine's compiler takes neither gather and does take the
+  /// slice, so each one left splits the policy into Neural Engine and CPU
+  /// segments. Lebowski's policy has three: the last 9 of its 25 history
+  /// features (GatherND) and the last of 9 tokens, twice (Gather).
+  ///
+  /// Indices in a few runs of consecutive ones become a Slice for each run
+  /// and a Concat: Cinque Terre V3's policy reads its desire history as 9
+  /// windows of 25 rows this way, one Gather by 225 indices, and it was the
+  /// last operation of that policy the Neural Engine did not take.
+  ///
+  /// Not in the Python: this pass is Swift's alone.
+  static func constantGathersAsSlices(_ g: inout Graph, _ src: Source) throws -> Int {
+    let initializers = lastIndexByName(g.initializers)
+    let dims = staticDims(g)
+    var rebuilt: [Node] = []
+    rebuilt.reserveCapacity(g.nodes.count)
+    var done = 0
+    for n in g.nodes {
+      guard n.op == "Gather" || n.op == "GatherND", n.inputs.count == 2, n.outputs.count == 1,
+        let at = initializers[n.inputs[1]], DataType.isInteger(g.initializers[at].elementType),
+        let shape = dims[n.inputs[0]], !shape.contains(where: { $0 <= 0 })
+      else {
+        rebuilt.append(n)
+        continue
+      }
+      let index = g.initializers[at]
+      var axis: Int
+      var scalar: Bool
+      if n.op == "Gather" {
+        let a = Int(n.attribute("axis")?.i ?? 0)
+        axis = a < 0 ? a + shape.count : a
+        scalar = index.dims.isEmpty
+        guard index.dims.count <= 1 else {
+          rebuilt.append(n)
+          continue
+        }
+      } else {
+        // GatherND: indices [k, 1] index the first axis, batch_dims 0
+        axis = 0
+        scalar = false
+        guard (n.attribute("batch_dims")?.i ?? 0) == 0, index.dims.count == 2, index.dims[1] == 1 else {
+          rebuilt.append(n)
+          continue
+        }
+      }
+      guard axis >= 0, axis < shape.count else {
+        rebuilt.append(n)
+        continue
+      }
+      let size = shape[axis]
+      let values = try Elements.integers(index, src).map { $0 < 0 ? $0 + size : $0 }
+      guard let first = values.first, values.allSatisfy({ $0 >= 0 && $0 < size }) else {
+        rebuilt.append(n)
+        continue
+      }
+      let stem = n.outputs[0]
+      // The runs of consecutive indices: one is a Slice, a few are a Slice
+      // each and a Concat of them.
+      var runs: [(start: Int64, count: Int64)] = [(first, 1)]
+      for value in values.dropFirst() {
+        if value == runs[runs.count - 1].start + runs[runs.count - 1].count {
+          runs[runs.count - 1].count += 1
+        } else {
+          runs.append((value, 1))
+        }
+      }
+      if runs.count > 1 {
+        guard n.op == "Gather", !scalar, runs.count <= maxGatherRuns else {
+          rebuilt.append(n)
+          continue
+        }
+        var pieces: [String] = []
+        for (r, run) in runs.enumerated() {
+          let piece = "\(stem)__run\(r)"
+          g.initializers.append(int64Tensor([run.start], "\(piece)__starts"))
+          g.initializers.append(int64Tensor([run.start + run.count], "\(piece)__ends"))
+          g.initializers.append(int64Tensor([Int64(axis)], "\(piece)__axes"))
+          rebuilt.append(
+            Node(
+              inputs: [n.inputs[0], "\(piece)__starts", "\(piece)__ends", "\(piece)__axes"], outputs: [piece], name: "\(piece)__slice",
+              opType: "Slice"))
+          pieces.append(piece)
+        }
+        rebuilt.append(Node(inputs: pieces, outputs: [stem], name: n.name, opType: "Concat", attributes: [.int("axis", Int64(axis))]))
+        done += 1
+        continue
+      }
+      let target = dims[stem]
+      if scalar, target == nil || target!.contains(where: { $0 <= 0 }) {
+        rebuilt.append(n)
+        continue
+      }
+      g.initializers.append(int64Tensor([first], "\(stem)__starts"))
+      g.initializers.append(int64Tensor([first + Int64(values.count)], "\(stem)__ends"))
+      g.initializers.append(int64Tensor([Int64(axis)], "\(stem)__axes"))
+      let sliced = scalar ? "\(stem)__slice" : stem
+      rebuilt.append(
+        Node(
+          inputs: [n.inputs[0], "\(stem)__starts", "\(stem)__ends", "\(stem)__axes"], outputs: [sliced], name: n.name,
+          opType: "Slice"))
+      if scalar {
+        g.initializers.append(int64Tensor(target!, "\(stem)__shape"))
+        rebuilt.append(Node(inputs: [sliced, "\(stem)__shape"], outputs: [stem], name: "\(stem)__squeeze", opType: "Reshape"))
+      }
+      done += 1
+    }
+    if done > 0 { g.nodes = rebuilt }
+    return done
+  }
+
+  /// Rewrites a Slice that takes exactly one input of a Concat back out of
+  /// it, through a Cast or not, as that input: `Slice(Cast(Concat(a, b, c)))`
+  /// over b's columns is `Cast(b)`, value for value.
+  ///
+  /// A stateful policy reads its next hidden state this way, columns 2066 to
+  /// 18450 of the 18452 wide `outputs`. The Neural Engine takes no tensor
+  /// wider than 16384, so with that Slice reading it the Concat and every
+  /// head that feeds it ran on the CPU, 59 of Cinque Terre V3's 463 policy
+  /// operations on an M5 Max. Worse, on that Mac the last-token Gather before
+  /// those heads written as a Slice (`constantGathersAsSlices`) then sent the
+  /// whole policy to the CPU, 80 ms a frame against 13. With the hidden state
+  /// read from where it is made, 447 of 462 run on the Neural Engine and what
+  /// is left is the fp32 queues.
+  ///
+  /// Not in the Python: this pass is Swift's alone.
+  static func sliceOfConcatAsInput(_ g: inout Graph, _ src: Source) throws -> Int {
+    let initializers = lastIndexByName(g.initializers)
+    var dims = staticDims(g)
+    for t in g.initializers where dims[t.key] == nil {
+      dims[t.key] = t.dims
+    }
+    var producers: [String: Int] = [:]
+    for (k, node) in g.nodes.enumerated() {
+      for name in node.outputs { producers[name] = k }
+    }
+    let outputs = Set(g.outputs.map(\.key))
+    func constant(_ name: String) throws -> [Int64]? {
+      guard let at = initializers[name], DataType.isInteger(g.initializers[at].elementType) else { return nil }
+      return try Elements.integers(g.initializers[at], src)
+    }
+
+    var replaced: [Int: Node] = [:]
+    var removed: [Int: String] = [:]
+    for (k, n) in g.nodes.enumerated() {
+      guard n.op == "Slice", (3...5).contains(n.inputs.count), n.outputs.count == 1,
+        let starts = try constant(n.inputs[1]), let ends = try constant(n.inputs[2]), starts.count == 1, ends.count == 1
+      else { continue }
+      if n.inputs.count == 5 {
+        guard let steps = try constant(n.inputs[4]), steps == [1] else { continue }
+      }
+      // The Concat, or the Cast of it.
+      guard var at = producers[n.inputs[0]] else { continue }
+      var cast: Node?
+      if g.nodes[at].op == "Cast", g.nodes[at].inputs.count == 1, let below = producers[g.nodes[at].inputs[0]] {
+        cast = g.nodes[at]
+        at = below
+      }
+      let concat = g.nodes[at]
+      guard concat.op == "Concat", concat.outputs.count == 1, let axisAttribute = concat.attribute("axis")?.i else { continue }
+      let widths = concat.inputs.map { dims[$0] }
+      guard let rank = widths.first??.count, rank > 0, widths.allSatisfy({ $0?.count == rank }) else { continue }
+      let axis = Int(axisAttribute < 0 ? axisAttribute + Int64(rank) : axisAttribute)
+      guard axis >= 0, axis < rank else { continue }
+      var sliceAxis = 0
+      if n.inputs.count >= 4 {
+        guard let axes = try constant(n.inputs[3]), axes.count == 1 else { continue }
+        sliceAxis = Int(axes[0] < 0 ? axes[0] + Int64(rank) : axes[0])
+      }
+      guard sliceAxis == axis else { continue }
+      let sizes = widths.map { $0![axis] }
+      guard sizes.allSatisfy({ $0 > 0 }) else { continue }
+      let total = sizes.reduce(0, +)
+      let start = starts[0] < 0 ? starts[0] + total : starts[0]
+      let end = min(ends[0] < 0 ? ends[0] + total : ends[0], total)
+      var offset: Int64 = 0
+      var taken: String?
+      for (name, size) in zip(concat.inputs, sizes) {
+        if offset == start, offset + size == end { taken = name }
+        offset += size
+      }
+      guard let taken else { continue }
+      if let cast {
+        replaced[k] = Node(inputs: [taken], outputs: n.outputs, name: n.name, opType: "Cast", attributes: cast.attributes)
+      } else if !outputs.contains(n.outputs[0]) {
+        removed[k] = taken
+      }
+    }
+    guard !replaced.isEmpty || !removed.isEmpty else { return 0 }
+    for (k, node) in replaced {
+      g.nodes[k] = node
+    }
+    for (k, taken) in removed {
+      rename(&g, inputs: g.nodes[k].outputs[0], to: taken)
+    }
+    if !removed.isEmpty {
+      g.nodes = g.nodes.enumerated().filter { removed[$0.offset] == nil }.map(\.element)
+    }
+    return replaced.count + removed.count
+  }
+
+  /// Retypes a part's fp32 inputs and outputs to fp16, and its Casts to
+  /// fp32 to Casts to fp16, so nothing in it computes in fp32. Returns how
+  /// many inputs and outputs it retyped, 0 for a part it leaves alone.
+  ///
+  /// The Neural Engine computes in fp16 and takes no fp32 tensor but at its
+  /// edges. A stateful policy shifts its queues in fp32 (`state_feat_q`, 8 MB
+  /// sliced and concatenated every frame) around a body that is fp16
+  /// already, so those shifts ran on the CPU: 15 of Cinque Terre V3's 461
+  /// policy operations, in three pieces that cut the Neural Engine's work
+  /// into four. The values lose nothing: every one of them is cast to fp16
+  /// before the policy uses it and was fp16 before it was cast to fp32 on
+  /// the way out. The host stages and reads fp16 as it does fp32
+  /// (`Stage.store`, `Session`), and the engine loops the state in whatever
+  /// type it is declared.
+  ///
+  /// Left alone: a part with an fp32 weight, or a node that makes fp32 some
+  /// other way than a Cast, since retyping its edges would not make it fp16.
+  ///
+  /// Not in the Python: this pass is Swift's alone.
+  static func floatEdgesAsFP16(_ g: inout Graph) -> Int {
+    let edges = (g.inputs + g.outputs).filter { $0.elemType == DataType.float }.map(\.key)
+    guard !edges.isEmpty, !g.initializers.contains(where: { $0.elementType == DataType.float }) else { return 0 }
+    let makers: Set<String> = ["Constant", "ConstantOfShape", "RandomNormal", "RandomUniform", "RandomNormalLike", "RandomUniformLike", "EyeLike"]
+    guard !g.nodes.contains(where: { makers.contains($0.op) }) else { return 0 }
+    for k in g.nodes.indices where g.nodes[k].op == "Cast" {
+      let n = g.nodes[k]
+      guard n.attribute("to")?.i == Int64(DataType.float) else { continue }
+      g.nodes[k] = Node(
+        inputs: n.inputs, outputs: n.outputs, name: n.name, opType: "Cast", domain: n.domain,
+        attributes: n.attributes.map { $0.name == "to" ? .int("to", Int64(DataType.float16)) : $0 })
+    }
+    let floats = Set((g.inputs + g.valueInfo + g.outputs).filter { $0.elemType == DataType.float }.map(\.key))
+    retype(&g.inputs, floats)
+    retype(&g.valueInfo, floats)
+    retype(&g.outputs, floats)
+    dropCastsToSameType(&g)
+    return edges.count
+  }
+
+  /// Drops each Cast to fp16 of a tensor the file says is fp16 already, which
+  /// is what `floatEdgesAsFP16` leaves where fp32 met fp16. CoreML makes an
+  /// identity of one, and an M1 Pro's Neural Engine does not take an identity.
+  /// A Cast that makes a graph output gives its name to the tensor it read,
+  /// unless that tensor is an input, a weight or an output itself.
+  private static func dropCastsToSameType(_ g: inout Graph) {
+    var types = staticTypes(g)
+    for t in g.initializers { types[t.key] = t.elementType }
+    let outputs = Set(g.outputs.map(\.key))
+    let fixed = Set(g.inputs.map(\.key) + g.initializers.map(\.key)).union(outputs)
+    var k = 0
+    while k < g.nodes.count {
+      let n = g.nodes[k]
+      guard n.op == "Cast", n.inputs.count == 1, n.outputs.count == 1, n.attribute("to")?.i == Int64(DataType.float16),
+        types[n.inputs[0]] == DataType.float16
+      else {
+        if n.op == "Cast", let to = n.attribute("to")?.i, let out = n.outputs.first { types[out] = Int32(to) }
+        k += 1
+        continue
+      }
+      let (source, made) = (n.inputs[0], n.outputs[0])
+      if !outputs.contains(made) {
+        g.nodes.remove(at: k)
+        rename(&g, inputs: made, to: source)
+      } else if !fixed.contains(source) {
+        g.nodes.remove(at: k)
+        rename(&g, outputs: source, to: made)
+        rename(&g, inputs: source, to: made)
+        g.valueInfo.removeAll { $0.key == source }
+      } else {
+        k += 1
+      }
+    }
   }
 
   // MARK: helpers
