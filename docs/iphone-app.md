@@ -1,99 +1,134 @@
-# Jetlink for iPhone and iPad
+# Set up Jetlink on iPhone or iPad
 
-**Experimental.** Runs the Jetlink server in an iOS app, connected to the comma
-by one USB cable. Install it from
-[TestFlight](https://testflight.apple.com/join/DAsYk5sP). Run the
-[Benchmark](#benchmark) before you drive to see if your phone keeps up.
+**Experimental.** Set up offroad with the comma and phone online.
 
-On an iPad with USB-C, read iPad wherever this page says iPhone or phone.
+<a id="requirements"></a>
 
-Mac: [Jetlink for Mac](macos-app.md). Jetson or PC: [README](../README.md#quick-start).
+## What you need
 
-## Requirements
+- A USB-C iPhone on iOS 26.1 or later, or USB-C iPad on iPadOS 26.1 or later.
+  Use a USB 3 model; see [compatible devices](#usb-3-matters).
+- Free space: about 5 times the model's size plus 3 GB to download and
+  prepare it (7 GB for a 766 MB model, 12 GB for Lebowski), and the model's
+  size plus 3 GB kept free while it runs. See [storage](#storage).
+- A comma 3X or comma 4, powered separately.
+- A USB 3 USB-C data cable. The comma does not charge the phone over it; a
+  powered USB 3 hub keeps the phone charging.
 
-- An iPhone with USB-C on iOS 26.1 or later, or an iPad with USB-C on iPadOS
-  26.1 or later. iPads with Lightning are not supported.
-- Ideally a USB 3 model: see [USB 3 matters](#usb-3-matters).
-- A USB 3 USB-C cable.
-- A powered USB-C hub between them keeps the phone charging (it runs the model
-  20 times a second).
-- About 3 GB free per model.
-- A comma running a zoompilot build with Jetlink, set up per the
-  [README](../README.md#comma-setup-all-platforms), with **Accelerator Link**
-  on **iOS**.
+<a id="install"></a>
 
-## Install
+## 1. Install Jetlink
 
 <a href="https://testflight.apple.com/join/DAsYk5sP"><img src="images/testflight-badge.svg" alt="Available on TestFlight" height="40"></a>
 
-1. On the iPhone, open **[the Jetlink beta](https://testflight.apple.com/join/DAsYk5sP)**.
-2. Install **TestFlight** from the App Store if it asks, then tap **Accept** and
-   **Install**.
+1. Open **[the Jetlink beta](https://testflight.apple.com/join/DAsYk5sP)** on the phone.
+2. Install **TestFlight** if prompted, then tap **Accept** and **Install**.
 
-TestFlight installs new builds as they come out. A build expires 90 days after
-it was released; by then there is a newer one.
+<a id="connect-the-comma"></a>
 
-### Build from source
+## 2. Connect the comma
 
-Needs a Mac with Xcode 26 and the iOS 26 platform. A free Apple account is
-enough.
+The comma runs an openpilot fork with Jetlink support (zoompilot, StarPilot).
+The comma's steps and its home-button icon below are zoompilot's; on another
+fork, follow its own docs.
 
-1. In Xcode, open **Settings > Components** and install the **iOS 26**
-   platform if it is missing.
-2. Under **Settings > Accounts**, add your Apple ID. A free account shows as a
-   **Personal Team**, with the ten-character team ID beside it.
-3. In a checkout, copy `ios/Config/Local.xcconfig.example` to
-   `ios/Config/Local.xcconfig` and set your team ID and your own bundle
-   identifier. Git ignores the file. Do not set them under Signing &
-   Capabilities (that writes them into the project file).
-4. On the iPhone, turn on **Settings > Privacy & Security > Developer Mode** and
-   restart. The switch appears once the phone has been plugged into a Mac with
-   Xcode open.
-5. Install xcodegen (`brew install xcodegen`) and run `make -C ios open`.
-   Connect the iPhone, select it as the run destination and click **Run**. The
-   first build fetches onnxruntime.
-6. Trust the developer before the first launch: on the iPhone,
-   **Settings > General > VPN & Device Management**, your Apple ID, **Trust**.
+1. **Install zoompilot.** After resetting the comma, enter
+   **`zoompilot/main`** as the install URL. Already on zoompilot? Select
+   **main** in **Settings > Software > Target Branch**.
+   Wait for installation and the reboot to finish.
+2. Set **Settings > Models > Jetlink** to **iOS**.
+   Leave **Big Model** at its default.
+3. Open Jetlink on the phone and allow **Local Network** access.
+4. Connect the phone to the comma with the cable.
+5. Keep Jetlink on screen and wait for **Connected over USB 3**.
 
-A free account's install stops opening after **7 days**. Click **Run** again to
-renew it; models and settings are kept. A paid membership's install lasts a year.
+Stay offroad and online until the comma's home-button icon turns **green**.
+It pulses while the model downloads and prepares.
 
-Building and testing without a phone: [iPhone development](../ios/README.md).
+<a id="status"></a>
 
-## Connect the comma
+Check for a rate near **20 frames per second** and **zero slow frames**.
+Run the benchmark below before use. Read [daily use](using-jetlink.md) before driving.
 
-1. On the comma, while offroad, set **Accelerator Link** to **iOS** in the
-   models settings. **USB** is for a Jetson, Linux PC or Mac.
-2. Open Jetlink. The first time, allow **Local Network** access.
-3. Connect the phone to the comma with a USB 3 USB-C cable. A powered USB-C
-   hub between them keeps it charging.
-4. The title reads **Connected over USB 3**. **USB 2** (orange title, and on the
-   Link tile) means the phone, hub or cable is not USB 3. See
-   [USB 3 matters](#usb-3-matters).
+<a id="benchmark"></a>
 
-- There is nothing to type: the app finds the comma itself.
-- Open the app before plugging in. Opened later, it still connects, just later.
-- On a direct USB-C cable both ends can be the host, and the comma has to keep
-  its USB device side on for the phone. It sorts both out by itself in up to
-  about 15 seconds. If the title never reaches **Connected**,
-  or the comma restarts when you plug in, use a powered USB-C hub, or a USB-C
-  to USB-A adapter and a USB-A to USB-C cable; then
-  [send the comma's report](#if-a-direct-cable-does-not-connect).
-- The app has these steps under Settings > **Help > Connecting the Comma**.
+## 3. Check performance
 
-How the link works: [what the comma presents](transport.md#what-the-comma-presents).
+1. Leave the model loaded and disconnect the comma.
+2. Put the phone in its car mount with charging connected.
+3. Open **Benchmark** and tap **1 Minute**.
 
-### If a direct cable does not connect
+**Fast Enough** leaves time for the cable and comma. **Tight** leaves little
+margin; **Too Slow** cannot sustain 20 frames per second. Run **10 Minutes**
+to check for slowdowns as the phone heats up. Repeat after changing the model
+or processor.
 
-Over SSH on the comma, with the phone plugged straight in for 30 seconds:
+The benchmark excludes cable latency. Passing does not validate operation
+with the comma connected.
 
-```bash
-sudo /data/openpilot/jetlink_repo/scripts/comma/jetlink-root.sh check
-grep 'USB-C' /data/log/jetlink-owner.log | tail -n 40
-sudo dmesg | grep -iE 'usbpd|type-?c|swap|weak charger|reverse boost' | tail -n 60
-```
+<a id="limits"></a>
+<a id="heat"></a>
 
-Send the output with your phone model, and say whether the comma restarted.
+## While using Jetlink
+
+Keep the app on screen and the phone unlocked. Switching apps or locking the
+phone drops the link. Keep the phone out of direct sun and thick cases to
+reduce overheating.
+
+<a id="prepare-a-model-before-you-drive"></a>
+
+To download a model ahead of time, see [Models](models.md#pick-on-the-jetson-or-in-the-app).
+
+<a id="storage"></a>
+## Storage
+
+A model takes about three times its size once prepared: the download, the
+prepared copy, and the Neural Engine's own compiled copy in the app's caches.
+Preparing it needs about as much again for a while, and the system needs room
+to spare: on a nearly full device it clears the Neural Engine's copies, the
+Neural Engine has no room to make them again, and models run on the CPU at
+hundreds of milliseconds a frame, so the comma stays on its small model.
+
+- **Models** says how much a download or a preparation needs when the device
+  has less, before it starts. One whose files cannot fit is refused rather
+  than fill the device; one that fits with too little left over asks first,
+  as does a prepared model with too little room to keep running well.
+- **Status** shows **Low Storage** while the model in use is short of room,
+  and **Big Model Running Slowly** when frames take more than twice the
+  50 ms budget.
+- **Settings > Storage** shows what the downloads, the prepared copies and
+  the Neural Engine's copies take, and what is free.
+- Deleting a model removes its download, its prepared copies and the Neural
+  Engine copies made for it. Prepared copies the app can no longer load, from
+  an older version, go by themselves, and so do the Neural Engine copies made
+  before the app kept track of them: each model compiles once more after the
+  update.
+
+The system's own storage screen counts the app's files under Jetlink; what
+it counts as System Data is the system's, and only freeing space or restarting
+the device gives it back.
+
+<a id="if-a-direct-cable-does-not-connect"></a>
+<a id="if-the-big-model-comes-and-goes"></a>
+
+## Troubleshooting
+
+| Problem | First step |
+| --- | --- |
+| Build expired | Install the newest available build in TestFlight. Builds expire after 90 days. |
+| App cannot find the comma | Allow **Local Network** access and check the comma's **Jetlink** setting is **iOS**. |
+| Direct cable fails or comma restarts | Update the comma, or use a powered USB 3 hub. |
+| Connection says **USB 2** | Check that the phone, cable, and hub all support USB 3. |
+| Slow frames or repeated fallbacks | Let the phone cool, repeat the 10-minute benchmark, and save the logs. |
+| Frames take hundreds of milliseconds | The Neural Engine is not running the model, usually for want of free space: see [storage](#storage). Free space, or restart the device if there is plenty. |
+
+<a id="logs"></a>
+
+Logs: **Settings > Help > Logs**. Use the share button when
+[asking for help](troubleshooting.md#get-help).
+
+<details>
+<summary>USB 3 devices</summary>
 
 ### USB 3 matters
 
@@ -107,99 +142,51 @@ Every hop must be USB 3: the phone, the cable and any hub.
 Sources: [Apple, iPhone](https://support.apple.com/en-us/105099),
 [Identify your iPad model](https://support.apple.com/en-us/108043).
 
-- USB 2 adds an estimated 4 to 6 ms a frame (not yet measured).
-- To check the speed on the comma, run `sudo scripts/comma/jetlink-root.sh check`:
-  `super-speed` is USB 3, `high-speed` is USB 2.
+</details>
 
-## Prepare a model before you drive
-
-Open **Models** and tap **Get** on your comma's model. It downloads, prepares
-and loads in one step.
-
-- The download needs Wi-Fi or cellular data.
-- Keep Jetlink open until it finishes: iOS suspends background downloads.
-- If you skip this, the comma sends its model on connect and drives on its small
-  model until the phone has it ready.
-- You can also copy a model file in from the Finder or Files app, or use **Add
-  Model File**.
-
-## Benchmark
-
-Run it before the first drive, and after a new model or a **Processor** change.
-
-1. Load a model and leave the comma disconnected.
-2. Set the phone up as in the car (charging, in its mount).
-3. Open **Benchmark** and tap **1 Minute**.
-
-It runs the model 20 times a second on made-up frames and times the phone's
-share of each frame (not the cable).
-
-- **Verdict:** **Fast Enough** (green) is a P99 at or under 35 ms with nothing
-  over 50. **Tight** (orange) is a P99 under 50 ms. **Too Slow** (red) misses
-  20 frames a second, or did not finish a frame in the whole run.
-- **Totals:** frames, frames over 50 ms (and over 35), the phone's temperature
-  at start and end, and the model alone.
-- **Over Time:** P99 and temperature per 10 seconds. A phone that slows as it
-  heats shows here.
-- **10 Minutes** heats the phone: compare the first and last windows.
-- The share button copies the report or puts it in a note.
-
-For the frame times the car will see, cable included, run
-`jetlink_repo/scripts/comma/jetlink_live_bench.sh 180` on the comma over SSH,
-offroad, with **Accelerator Link** on **iOS** and the phone connected. Frames
-over 50 ms should be 0.
-
-## Status
-
-Mount the phone where you can see it, in either orientation. The screen stays on
-while Jetlink is open. The subtitle shows the state: **Connected over USB 3** (or
-**USB 2**, or **Wi-Fi**), **Waiting for Comma**, **Preparing Model**,
-**Disconnected**, or what is wrong.
-
-| Tile | Shows |
-| --- | --- |
-| **Headroom** | Room left in the 50 ms frame budget at P99 over the last 10 seconds. Green **Good**, orange **Tight** (under 10 ms left), red **Over Budget**. The comma's time and the cable come out of the same 50 ms. |
-| **Latency** | The average frame: Input, Model, Other and Send. |
-| **History** | The slowest frames of every 5 seconds, over the last 2 minutes. |
-| **Link** | Frame rate (the comma sends 20 a second), slow frames, and USB 3, USB 2, or Wi-Fi for a bench tool. |
-| **iPhone** (**iPad**) | Temperature, battery, memory and link. A hot phone slows down, and it shows here first. Memory turns orange under 1 GB, where preparing a model may not fit. |
-
-- An orange banner means the app left the screen while serving: iOS suspends it.
-- On other tabs, tap the bar at the bottom to return.
-
-## Logs
-
-**Settings > Help > Logs**, or the document button on Status. Warnings are orange
-and errors red. The share button sends the whole text; **Clear** empties the view.
-
-## Heat
-
-A hot phone slows down and frames miss 50 ms.
-
-- Keep the phone out of the sun and out of a thick case.
-- The 10-minute benchmark shows how your phone and mount fare.
-- On the road, the Temperature tile and the logs show throttling.
-
-## Limits
-
-- **Keep Jetlink on screen.** iOS suspends it in the background or when the
-  phone locks. The comma then drives on its small model and, if engaged, asks
-  you to take over. Do not use other apps on the phone while driving.
-- **Heat.** See [Heat](#heat).
-- **The comma cannot power the phone off.** The app refuses and tells you the
-  comma asked.
-- **One comma at a time.** A new connection replaces the current one.
-- **A build from Xcode with a free account expires after 7 days.** Run it again from Xcode.
+<details>
+<summary>Optional settings</summary>
 
 ## Settings
 
-| Setting | What it does |
+Keep **Processor** on **Automatic**. It runs a model on **Neural Engine Only**
+unless **Compare Processors** on the Benchmark tab has found another best for
+it. The others are there to choose by hand:
+
+| Processor | Runs the model on |
 | --- | --- |
-| Link | USB 3 or USB 2 while connected (Wi-Fi for a bench tool), Connecting while it dials the comma |
-| Port | The TCP port for `verify_parity.py` from a Mac, 5599 by default |
-| Wi-Fi | The phone's Wi-Fi address and port, for a Mac's bench tools |
-| Processor | **Neural Engine + GPU** (default): the vision layers on the Neural Engine, the rest on the GPU, as a Mac runs it (14 ms a frame on an iPhone 18 Pro). **GPU**: when another app keeps the Neural Engine busy. **CPU**: the Simulator only. Changing it prepares the model again |
-| Keep CPU Awake | On by default. Keeps a CPU core busy between frames so the next frame starts sooner. Uses some power |
-| Keep GPU Awake | Keeps the GPU from slowing down between frames. Uses some power |
-| Keep Screen On | On by default. Off, auto-lock suspends Jetlink |
-| Help | How to connect the comma, and the logs |
+| **Neural Engine Only** | the Neural Engine, in lower precision. The coolest, and what Automatic uses. Only Compare Processors checks a model's outputs on it. |
+| **Neural Engine + GPU** | the camera half on the Neural Engine, the rest on the GPU |
+| **GPU Only** | the GPU, for when another app keeps the Neural Engine busy |
+
+Changing it prepares the model again.
+
+<a id="compare-processors"></a>
+**Compare Processors** runs the loaded model on each processor for 20 seconds,
+waiting between runs until the device is no warmer than when it started, and
+sets Automatic to the first of Neural Engine Only,
+Neural Engine + GPU and GPU Only whose median frame is within 2 ms of the fastest with
+no more frames over the 50 ms budget. Neural Engine Only is taken only if its
+outputs match Neural Engine + GPU's on 32 fixed frames, by the rules of
+`scripts/verify_parity.py`. The pick is kept per model. The runs take a
+minute; preparing the model for each processor takes minutes more, and the
+app says how much space that takes before it starts, and refuses it when the
+copies cannot fit. Twenty seconds does not show how a processor holds
+up once the device is hot; run **10 Minutes** on the pick for that. Run it with the
+comma unplugged, charging, in the mount, and share the result from the
+toolbar if you can: it tells us what to make the default on your device.
+
+Keep **Keep Screen On** enabled. **Keep CPU Awake** can reduce delays between
+frames but uses more power. **Keep GPU Awake** is off by default: on an iPad
+Air (M1) it made frames slower and less steady. Try it if frames run late.
+
+Tap **Version** under **About** seven times to show **Developer** settings: a
+port that bench tools on a Mac can reach the phone on over Wi-Fi. Driving does
+not use it; the phone dials the comma over the cable. Tap **Version** seven
+times again to hide it and close the port.
+
+</details>
+
+<a id="build-from-source"></a>
+
+Building your own app: [iPhone development](../ios/README.md#install-on-a-device-from-source).

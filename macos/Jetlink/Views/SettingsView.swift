@@ -19,10 +19,12 @@ struct SettingsView: View {
 struct GeneralSettingsView: View {
   @Environment(AppSettings.self) private var settings
   @Environment(ServerStore.self) private var server
+  @Environment(UpdateStore.self) private var updates
   @State private var loginItem = LoginItem()
 
   var body: some View {
     @Bindable var settings = settings
+    @Bindable var updates = updates
     Form {
       Section {
         Toggle("Start server when Jetlink opens", isOn: $settings.startServerOnLaunch)
@@ -36,14 +38,21 @@ struct GeneralSettingsView: View {
           }
         }
         VStack(alignment: .leading, spacing: 4) {
-          Toggle("Keep the Mac awake while serving", isOn: $settings.keepAwakeWhileServing)
-          Text("Only when connected to power. On battery, keep the lid open.")
-            .font(.callout)
-            .foregroundStyle(.secondary)
+          Toggle("Prevent sleep while server is running", isOn: $settings.keepAwakeWhileServing)
+          Toggle("Prevent sleep with the lid closed", isOn: $settings.keepAwakeLidClosed)
+            .disabled(!settings.keepAwakeWhileServing)
+          Text(
+            settings.keepAwakeLidClosed
+              ? "On power or battery, with the lid open or closed. Normal sleep returns when the server stops."
+              : "By default, sleep prevention applies only on power. Closing the lid may still put the Mac to sleep."
+          )
+          .font(.callout)
+          .foregroundStyle(.secondary)
         }
+        .onChange(of: [settings.keepAwakeWhileServing, settings.keepAwakeLidClosed]) { server.keepAwakeSettingChanged() }
       }
 
-      Section("Cache Folder") {
+      Section("Cache folder") {
         VStack(alignment: .leading, spacing: 8) {
           Text(settings.cacheDirectory.path(percentEncoded: false))
             .font(.system(.callout, design: .monospaced))
@@ -62,6 +71,30 @@ struct GeneralSettingsView: View {
             .font(.callout)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+
+      Section("Updates") {
+        if updates.isAvailable {
+          Toggle("Check for updates automatically", isOn: $updates.automaticallyChecks)
+          VStack(alignment: .leading, spacing: 4) {
+            Toggle("Download and install automatically", isOn: $updates.automaticallyDownloads)
+              .disabled(!updates.automaticallyChecks)
+            Text("Downloads in the background and installs when Jetlink quits.")
+              .font(.callout)
+              .foregroundStyle(.secondary)
+          }
+          LabeledContent("Jetlink \(ServerStore.appVersion)") {
+            Button("Check Now") { updates.checkForUpdates() }
+              .disabled(!updates.canCheckForUpdates)
+          }
+        } else {
+          VStack(alignment: .leading, spacing: 4) {
+            Text("Jetlink \(ServerStore.appVersion)")
+            Text("This build does not update itself. Releases are on [GitHub](https://github.com/zoompilot/jetlink/releases).")
+              .font(.callout)
+              .foregroundStyle(.secondary)
+          }
         }
       }
     }
@@ -93,6 +126,18 @@ struct ServerSettingsView: View {
   @Environment(AppSettings.self) private var settings
   @Environment(ServerStore.self) private var server
 
+  /// The server is still on the settings chosen before.
+  private var pending: Bool {
+    guard server.runState == .serving, let info = server.info else { return false }
+    return info.choice != settings.backend || info.keepGPUAwake != settings.keepGPUAwake || info.keepCPUWarm != settings.keepCPUWarm
+  }
+
+  /// Restarts the server onto the settings chosen. A comma's frames come
+  /// first: with one connected the change waits for Restart Server.
+  private func applyBackend() {
+    if pending, server.link.state != .connected { server.restart() }
+  }
+
   var body: some View {
     @Bindable var settings = settings
     Form {
@@ -103,23 +148,24 @@ struct ServerSettingsView: View {
               Text(choice == .auto ? "Automatic (\(choice.title))" : choice.title).tag(choice)
             }
           }
+          // Also once a restart lands, for a second change made during it.
+          .onChange(of: pending) { applyBackend() }
           Text(ServerSettingsView.backendCaption(settings.backend))
             .font(.callout)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
         }
-        Picker("Connection", selection: $settings.transport) {
-          Text("USB (the comma)").tag(TransportChoice.usb)
-          Text("TCP (bench client)").tag(TransportChoice.tcp)
-        }
-        if settings.transport == .tcp {
-          TextField("Port", value: $settings.tcpPort, format: .number.grouping(.never))
-        }
+        Toggle("Keep CPU Awake", isOn: $settings.keepCPUWarm)
+        Toggle("Keep GPU Awake", isOn: $settings.keepGPUAwake)
       } footer: {
         HStack {
-          Text("Changes apply when the server restarts.")
-            .font(.callout)
-            .foregroundStyle(.secondary)
+          Text(
+            pending
+              ? "A comma is connected, so this applies when the server restarts."
+              : "Changing these restarts the server, unless a comma is connected."
+          )
+          .font(.callout)
+          .foregroundStyle(.secondary)
           Spacer()
           Button("Restart Server") { server.restart() }
             .disabled(server.runState != .serving)
@@ -132,9 +178,13 @@ struct ServerSettingsView: View {
   static func backendCaption(_ backend: BackendChoice) -> String {
     switch backend {
     case .auto:
-      "Recommended: the fastest on Apple silicon. Preparing takes about 20 seconds the first time."
+      "Recommended: Neural Engine Only, the fastest and the coolest."
+    case .aneBoth:
+      "Nothing on the GPU: the least power and heat. Runs part of the model in lower precision, and nothing checks its outputs. If frames are slow, try Neural Engine + GPU."
+    case .ane:
+      "The camera half of the model on the Neural Engine, the rest on the GPU."
     case .coreml:
-      "Slower. Use it if another app keeps the Neural Engine busy."
+      "Less efficient than the Neural Engine. Use it if another app keeps the Neural Engine busy."
     }
   }
 }
@@ -142,6 +192,7 @@ struct ServerSettingsView: View {
 #Preview("General") {
   GeneralSettingsView()
     .environment(AppSettings.preview())
+    .environment(UpdateStore(isCommaConnected: { false }))
     .environment(ServerStore.preview(runState: .serving, info: PreviewData.serverInfo, link: PreviewData.linkWaiting, engine: PreviewData.engineReady))
     .frame(width: 540, height: 420)
 }

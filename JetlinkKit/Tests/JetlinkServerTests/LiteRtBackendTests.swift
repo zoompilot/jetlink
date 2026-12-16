@@ -115,7 +115,7 @@ struct LiteRtBackendTests {
       let meta = try LiteRtArtifact.open(artifact)
       #expect(meta["backend"] as? String == "litert")
       #expect(meta["litert"] as? String == LiteRtRuntime.version)
-      #expect(meta["accelerator"] as? String == profile.label)
+      #expect(meta["accelerator"] as? String == profile.label(chip: HostChip.name()))
       #expect(meta["prepare"] as? Int == LiteRtBackend.conversionVersion)
       #expect(((meta["artifact_bytes"] as? NSNumber)?.int64Value ?? 0) > 0)
     }
@@ -201,13 +201,103 @@ struct LiteRtBackendTests {
 struct LiteRtProfileTests {
   @Test("The profiles are the apps' device names, and the tag names the chip")
   func profiles() {
-    #expect(LiteRtProfile.allCases.map(\.rawValue) == ["gpu", "cpu"])
+    #expect(LiteRtProfile.allCases.map(\.rawValue) == ["gpu", "cpu", "npu"])
     let backend = LiteRtBackend(profile: .gpu, preparer: ONNXPreparer(), chip: "Tensor G5")
     #expect(backend.name == "litert" && backend.suffix == ".litertcache")
     #expect(backend.deviceTag() == "gpu-Tensor_G5")
     #expect(backend.tag() == "litert2.2.0.gpu-Tensor_G5")
     #expect(LiteRtBackend(profile: .cpu, preparer: ONNXPreparer()).deviceTag() == sanitize("cpu-\(HostChip.name())"))
     #expect(LiteRtBackend(profile: .gpu, preparer: ONNXPreparer(), chip: "").deviceTag() == "gpu-unknown")
+    #expect(LiteRtBackend(profile: .npu, preparer: ONNXPreparer(), chip: "Tensor G5").deviceTag() == "npu-Tensor_G5")
+  }
+
+  @Test("The NPU's artifacts are for one system build, the GPU's for any")
+  func npuTagNamesTheSystemBuild() {
+    let before = "google/rango/rango:17/CP3A.260905.009/14256703:user/release-keys"
+    let after = "google/rango/rango:17/CP3A.261005.001/14398812:user/release-keys"
+    let tag = LiteRtBackend(profile: .npu, preparer: ONNXPreparer(), chip: "Tensor G5", firmware: before).deviceTag()
+    #expect(tag.hasPrefix("npu-Tensor_G5-") && tag.count == "npu-Tensor_G5-".count + 8)
+    #expect(tag != LiteRtBackend(profile: .npu, preparer: ONNXPreparer(), chip: "Tensor G5", firmware: after).deviceTag())
+    #expect(LiteRtBackend(profile: .gpu, preparer: ONNXPreparer(), chip: "Tensor G5", firmware: before).deviceTag() == "gpu-Tensor_G5")
+  }
+
+  @Test("The NPU's options keep its compiled model where the GPU's and the CPU's do not look")
+  func npuOptions() {
+    let compiled = URL(fileURLWithPath: "/tmp/\(LiteRtArtifact.npuCache)")
+    guard case .npu(let directory, let gpu) = LiteRtProfile.npu.options(compiled: compiled) else {
+      Issue.record("not the NPU's options")
+      return
+    }
+    #expect(directory == compiled && gpu == nil)
+    guard case .gpu = LiteRtProfile.gpu.options(compiled: compiled) else {
+      Issue.record("not the GPU's options")
+      return
+    }
+  }
+
+  @Test("LiteRT's copy of the model compiled for the NPU is found where its cache files it")
+  func keptNPUModel() throws {
+    let temp = try TemporaryDirectory()
+    #expect(!LiteRtArtifact.keptNPUModel(temp.url))
+    // litert/core/cache/compilation_cache.cc: <dir>/<model name>/<content hash>/<config hash>.tflite
+    let filed = temp.url.appending(path: "\(LiteRtArtifact.npuCache)/model/1234", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: filed, withIntermediateDirectories: true)
+    #expect(!LiteRtArtifact.keptNPUModel(temp.url))
+    try Data([0]).write(to: filed.appending(path: "5678.tflite"))
+    #expect(LiteRtArtifact.keptNPUModel(temp.url))
+  }
+
+  @Test("An NPU attempt's lines come out of logcat's, newest last, jetlink's own left out")
+  func logLines() {
+    // `logcat -v epoch` from a Pixel that refused the NPU
+    let text = """
+      1791043558.844  3544  5944 I litert  : [compiler_plugin.cc:433] Loading Google Tensor Compiler Adapter
+      1791043559.501  3544  5944 E libedgetpu_client: Compile failed, error code 16, message: Current application should not be allowed to access EdgeTPU.
+      1791043559.616  3544  5944 E litert  : [compiler_plugin.cc:876] Failed to compile model: Compile failed, error code 16
+      1791043566.223  3544  5944 W jetlink : the NPU's compiler could not take 404a18cfd86d2963.onnx
+      --------- beginning of main
+      """
+    let lines = LiteRtLog.select(text, since: 1_791_043_559)
+    #expect(
+      lines == [
+        "E libedgetpu_client: Compile failed, error code 16, message: Current application should not be allowed to access EdgeTPU.",
+        "E litert: [compiler_plugin.cc:876] Failed to compile model: Compile failed, error code 16",
+      ])
+    #expect(LiteRtLog.select(text, since: 0, limit: 1) == ["E litert: [compiler_plugin.cc:876] Failed to compile model: Compile failed, error code 16"])
+    #expect(LiteRtLog.refusal(lines)?.contains("allowlist") == true)
+    #expect(LiteRtLog.refusal(["I litert: [compiler_plugin.cc:433] Loading Google Tensor Compiler Adapter"]) == nil)
+  }
+
+  @Test("What runs the model names the chip for the NPU")
+  func labels() {
+    #expect(LiteRtProfile.npu.label(chip: "Tensor G4") == "NPU(Tensor G4)")
+    #expect(LiteRtProfile.gpu.label(chip: "Tensor G4") == "GPU(fp16)")
+    #expect(LiteRtProfile.npu.name == "NPU")
+  }
+
+  @Test("The NPU's profile says where it runs, and that a Mac is not it")
+  func npuOpens() {
+    #if !os(Android)
+      #expect(throws: LiteRtError.self) { try LiteRtBackend(profile: .npu, preparer: ONNXPreparer()).open() }
+    #endif
+  }
+
+  @Test("A compile for the NPU that never returned is remembered beside the artifact")
+  func npuAttempt() throws {
+    let temp = try TemporaryDirectory()
+    let artifact = temp.url.appending(path: "abc.litert2.2.0.npu-Tensor_G5-1a2b3c4d.litertcache")
+    let attempt = NPUAttempt(artifact: artifact, stage: .compile)
+    #expect(attempt.url.lastPathComponent == "abc.litert2.2.0.npu-Tensor_G5-1a2b3c4d.npu-compiling")
+    #expect(!attempt.diedBefore)
+    // a compile that returns leaves no mark, even one that throws
+    #expect(try attempt.during { attempt.diedBefore })
+    #expect(!attempt.diedBefore)
+    #expect(throws: LiteRtError.self) { try attempt.during { throw LiteRtError("no") } }
+    #expect(!attempt.diedBefore)
+    // one that killed the app leaves it; a load's mark is its own
+    try Data().write(to: attempt.url)
+    #expect(attempt.diedBefore)
+    #expect(!NPUAttempt(artifact: artifact, stage: .load).diedBefore)
   }
 }
 
@@ -229,8 +319,11 @@ struct LiteRtBenchTests {
     let profile = LiteRtProfile(rawValue: environment["JETLINK_LITERT_BENCH_DEVICE"] ?? "") ?? .gpu
     let total = Int(environment["JETLINK_LITERT_BENCH_FRAMES"] ?? "") ?? 200
     try LiteRtRuntime.load()
+    let compiled = directory.appending(path: LiteRtArtifact.npuCache, directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: compiled, withIntermediateDirectories: true)
     let compileStarted = DispatchTime.now()
-    let engine = try LiteRtEngine(model: directory.appending(path: "model.tflite"), options: profile.options(), device: "bench", label: profile.label)
+    let engine = try LiteRtEngine(
+      model: directory.appending(path: "model.tflite"), options: profile.options(compiled: compiled), device: "bench", label: { $0.rawValue })
     defer { engine.close() }
     let compileMs = Double(DispatchTime.now().uptimeNanoseconds - compileStarted.uptimeNanoseconds) / 1e6
     #expect(engine.fullyAccelerated || profile == .cpu)

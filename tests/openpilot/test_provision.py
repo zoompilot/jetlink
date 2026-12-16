@@ -107,21 +107,21 @@ class TestProvisionCost(OpenpilotTest):
     assert self.op.log.has('provisioning Fake (0 MB, sha deadbeef)')
     assert self.op.log.has('engine ready for deadbeef')
 
-  def test_a_model_asked_for_the_first_time_has_its_pointer_looked_up(self):
+  def test_a_model_the_comma_s_index_does_not_know_is_looked_up(self):
     d = self.run_with()
     with mock.patch.object(self.parts.models, 'selected_model', return_value={**self.ENTRY, 'oid': None, 'size': None}), \
-         mock.patch.object(self.parts.models, 'resolve_pointer', return_value=('deadbeef', 4096)) as resolve:
+         mock.patch.object(self.parts.models, 'resolve', return_value=('deadbeef', 4096)) as resolve:
       assert d.provision() is True
-    resolve.assert_called_once_with('f' * 40)
+    resolve.assert_called_once_with('f' * 40, None)
     args = d.client.ensure_engine.call_args.args
     assert args[0] == 'deadbeef' and args[1] == 4096
-    self.progress.report.assert_any_call('connect', 0.0, 'looking up the model')
+    self.progress.report.assert_any_call('connect', 0.0, 'finding model', code='finding_model')
 
-  def test_a_pointer_that_cannot_be_looked_up_is_a_failed_provision(self):
+  def test_a_model_that_cannot_be_looked_up_is_a_failed_provision(self):
     # the ordinary failure path: logged, backed off, tried again next poll
     d = self.run_with()
     with mock.patch.object(self.parts.models, 'selected_model', return_value={**self.ENTRY, 'oid': None, 'size': None}), \
-         mock.patch.object(self.parts.models, 'resolve_pointer', side_effect=OSError('offline')), \
+         mock.patch.object(self.parts.models, 'resolve', side_effect=OSError('offline')), \
          self.assertRaises(OSError):
       d.provision()
     d.client.ensure_engine.assert_not_called()
@@ -152,6 +152,42 @@ class TestProvisionCost(OpenpilotTest):
     fetch.assert_called_once()
     assert [c.args[4] for c in ensure.call_args_list] == [None, self.model]
     assert d.client.hello.call_count == 2, "a new session after the download"
+
+  def test_the_server_is_asked_to_download_what_neither_end_has(self):
+    # only the Jetson needs the model: it fetches it itself, and the comma
+    # fetches it only once the server has said it cannot
+    d = self.run_with()
+    d.client.ensure_engine.side_effect = [EngineMissing('no internet'), EngineMissing('need upload'), FakeSpec()]
+    with mock.patch.object(self.parts.models, 'shipped_model_path', return_value=None), \
+         mock.patch.object(d, 'fetch_model', return_value=self.model) as fetch:
+      assert d.provision() is True
+    asked, again, uploaded = d.client.ensure_engine.call_args_list
+    assert asked.kwargs['fetch'] is True and asked.kwargs['onnx_path'] is None
+    assert asked.kwargs['ref'] == self.ENTRY['ref']
+    # with the file here, the server is not asked to download it again
+    assert again.kwargs['fetch'] is False and again.kwargs['onnx_path'] is None
+    assert uploaded.kwargs['onnx_path'] == self.model
+    fetch.assert_called_once()
+
+  def test_a_server_that_downloads_it_needs_nothing_from_the_comma(self):
+    d = self.run_with()
+    with mock.patch.object(self.parts.models, 'shipped_model_path', return_value=None), \
+         mock.patch.object(d, 'fetch_model') as fetch:
+      assert d.provision() is True
+    fetch.assert_not_called()
+    assert d.client.ensure_engine.call_args.kwargs['fetch'] is True
+
+  def test_the_hello_carries_our_pick_and_a_newer_one_on_the_server_is_provisioned(self):
+    d = self.run_with()
+    theirs = {**self.ENTRY, 'name': 'Picked on the Jetson', 'ref': 'e' * 40, 'oid': 'e' * 64}
+    with mock.patch.object(self.parts.models, 'hello_pick', return_value={'ref': 'f' * 40, 'age_s': 9.0}), \
+         mock.patch.object(self.parts.models, 'adopt') as adopt, \
+         mock.patch.object(self.parts.models, 'selected_model', return_value=theirs):
+      assert d.provision() is True
+    d.client.hello.assert_called_once_with(timeout=10.0, pick={'ref': 'f' * 40, 'age_s': 9.0})
+    adopt.assert_called_once_with()
+    assert d.client.ensure_engine.call_args.args[0] == 'e' * 64
+    assert self.op.log.has('provisioning Picked on the Jetson')
 
   def test_a_download_that_fails_leaves_the_engine_missing(self):
     d = self.run_with()
@@ -256,7 +292,9 @@ class TestProvisionCost(OpenpilotTest):
       assert d.provision() is False
     assert self.cache.ready is False
     self.progress.clear.assert_called_once_with()
-    d.client.hello.assert_not_called()
+    # the hello came first, in case the server had a model picked on it
+    d.client.hello.assert_called_once()
+    d.client.ensure_engine.assert_not_called()
 
 
 class TestFetching(OpenpilotTest):
@@ -265,8 +303,9 @@ class TestFetching(OpenpilotTest):
     progress = self.patch(self.parts, 'progress', mock.Mock())
     with mock.patch.object(self.parts.models, 'fetch_shipped_model', return_value=Path('/x')) as fetch:
       self.assertEqual(d.fetch_model(), Path('/x'))
-    fetch.call_args.kwargs['progress'](0.5)
-    progress.report.assert_called_once_with('download', 0.5, 'downloading the large model')
+    fetch.call_args.kwargs['transfer']('downloading', 50 << 20, 100 << 20, 3e6)
+    progress.report.assert_called_once_with('download', 0.5, 'downloading 50 of 100 MB', code='downloading',
+                                            args={'got_mb': 50, 'total_mb': 100, 'speed': 3000000})
     self.assertFalse(fetch.call_args.kwargs['should_stop']())
     d.request_stop()
     self.assertTrue(fetch.call_args.kwargs['should_stop']())
@@ -279,7 +318,19 @@ class TestFetching(OpenpilotTest):
       self.assertIsNone(d.fetch_model())
       self.assertIsNone(d.fetch_model())
     fetch.assert_called_once()
-    progress.report.assert_called_once_with('failed', 1.0, 'could not download the large model')
+    progress.report.assert_called_once_with('failed', 1.0, 'download failed, retrying later',
+                                            code='download_failed')
+
+
+class TestTheNetwork(OpenpilotTest):
+  def test_parked_offline_it_leaves_the_download_to_the_fetch_run(self):
+    from jetlink.openpilot.fetch import NotAllowed
+    d = provision.ProvisioningRun(self.parts)
+    progress = self.patch(self.parts, 'progress', mock.Mock())
+    with mock.patch.object(self.parts.models, 'fetch_shipped_model', side_effect=NotAllowed('offline')) as fetch:
+      self.assertIsNone(d.fetch_model())
+    self.assertIsNotNone(fetch.call_args.kwargs['block'])
+    progress.report.assert_called_once_with('waiting', 0.0, 'offline', code='offline')
 
 
 class TestTheLoan(OpenpilotTest):
@@ -294,9 +345,22 @@ class TestTheLoan(OpenpilotTest):
     assert client.method_calls == []
     assert d.client is None
 
+  def test_closing_the_link_says_the_run_is_done_while_it_can(self):
+    d = provision.ProvisioningRun(self.parts)
+    d.client = mock.Mock(dead=False)
+    client = d.client
+    d.close_link()
+    client.leave.assert_called_once_with('provisioned')
+    client.close.assert_called_once()
+    d.client = mock.Mock(dead=True)
+    client = d.client
+    d.close_link()
+    client.leave.assert_called_once_with('provisioned')   # and the client says nothing over a dead link
+    client.close.assert_called_once()
+
   def test_a_loan_is_opened_over(self):
     d = provision.ProvisioningRun(self.parts)
-    loan = mock.Mock(sock=None, mount='/dev/ffs-jetlink', udc='udc0')
+    loan = mock.Mock(cable=False, mount='/dev/ffs-jetlink', udc='udc0')
     with mock.patch.object(lending, 'borrow', return_value=loan) as borrow, \
          mock.patch.object(link, 'connect') as connect:
       assert d.open_link() is True
@@ -326,8 +390,9 @@ class TestTheRun(OpenpilotTest):
     d = provision.ProvisioningRun(self.parts)
     for name, value in (('has_work', work), ('open_link', True), ('provision', True)):
       self.patch(d, name, mock.Mock(return_value=value))
+    # no host on the cable until a test puts one there
     for target, name, value in ((gadget, 'pending_shutdown', None), (gadget, 'wait_for_host', True),
-                                (self.parts.warps, 'built', True)):
+                                (gadget, 'host_attached', False), (self.parts.warps, 'built', True)):
       self.patch(target, name, mock.Mock(return_value=value))
     return d
 
@@ -347,7 +412,7 @@ class TestTheRun(OpenpilotTest):
     d = self.worker()
     d.provision.side_effect = RuntimeError('the jetson went away')
     assert d.run() is False
-    self.parts.progress.report.assert_called_with('failed', 1.0, 'see the log')
+    self.parts.progress.report.assert_called_with('failed', 1.0, 'see the log', code='failed')
 
   def test_no_loan_is_left_for_the_next_run(self):
     d = self.worker()
@@ -360,6 +425,84 @@ class TestTheRun(OpenpilotTest):
     gadget.wait_for_host.return_value = False
     assert d.run() is False
     d.provision.assert_not_called()
+
+  def test_the_jetson_is_asked_before_any_download(self):
+    # only the Jetson needs the model, and one that has it, or can download
+    # it, needs nothing from the comma: a sleeping one wakes to the bind
+    d = self.worker()
+    order = []
+    self.patch(d, 'needs_download', mock.Mock(return_value=True))
+    self.patch(d, 'fetch_model', mock.Mock(side_effect=lambda: order.append('fetch') or Path('/m.onnx')))
+    d.open_link.side_effect = lambda: order.append('borrow') or True
+    d.provision.side_effect = lambda: order.append('provision') or True
+    assert d.run() is True
+    self.assertEqual(order, ['borrow', 'provision'])
+
+  def test_with_no_jetson_the_fetch_run_downloads_it(self):
+    # a car whose Jetson is switched with the ignition has none while parked:
+    # the comma's fetch run, which the owner starts once this run is over, gets
+    # the model whatever the server said last, and this run holds no download
+    for heard in ({'fetches': True}, {'fetches': False}, {}, None):
+      with self.subTest(heard=heard):
+        d = self.worker()
+        self.patch(d, 'needs_download', mock.Mock(return_value=True))
+        self.patch(d, 'fetch_model', mock.Mock(return_value=Path('/m.onnx')))
+        gadget.wait_for_host.return_value = False
+        if heard is None:
+          gadget.SERVER.unlink(missing_ok=True)
+        else:
+          gadget.write_record(gadget.SERVER, heard)
+        assert d.run() is False
+        d.fetch_model.assert_not_called()
+        d.provision.assert_not_called()
+        self.parts.progress.report.assert_called_with('waiting', 0.0, 'the comma downloads it, builds when the device is on',
+                                                      code='waiting_for_host')
+
+  def test_the_link_is_let_go_before_saying_so(self):
+    d = self.worker()
+    order = []
+    self.patch(d, 'needs_download', mock.Mock(return_value=True))
+    self.patch(d, 'close_link', mock.Mock(side_effect=lambda: order.append('close')))
+    self.parts.progress.report.side_effect = lambda *a, **k: order.append('report')
+    gadget.wait_for_host.return_value = False
+    assert d.run() is False
+    self.assertEqual(order[:2], ['close', 'report'])
+
+  def test_downloaded_with_no_jetson_says_it_builds_when_one_is_on(self):
+    d = self.worker()
+    self.patch(d, 'needs_download', mock.Mock(return_value=False))
+    self.patch(d, 'fetch_model', mock.Mock(return_value=Path('/m.onnx')))
+    gadget.wait_for_host.return_value = False
+    assert d.run() is False
+    d.fetch_model.assert_not_called()
+    self.parts.progress.report.assert_called_with('waiting', 0.0, 'downloaded, builds when the device is on',
+                                                  code='downloaded_waiting_host')
+
+  def test_a_jetson_awake_on_the_bus_is_asked_for_its_pick(self):
+    # nothing to build here, but a model picked on the server since is the
+    # comma's now: a hello says, and needs no wake
+    d = self.worker(work=False)
+    gadget.host_attached.return_value = True
+    assert d.run() is True
+    d.provision.assert_called_once_with()
+
+  def test_a_phone_on_the_cable_is_not_waited_for_with_nothing_to_do(self):
+    # the cable is there only once the app dials in
+    self.op.set_mode('ios')
+    d = self.worker(work=False)
+    gadget.host_attached.return_value = True
+    assert d.run() is True
+    d.open_link.assert_not_called()
+
+  def test_only_a_pick_neither_built_nor_here_is_downloaded(self):
+    d = provision.ProvisioningRun(self.parts)
+    entry = {'name': 'ResAction', 'ref': 'r' * 40, 'oid': 'a' * 64, 'size': 10}
+    self.patch(self.parts.models, 'selected_model', return_value=entry)
+    for built, here, want in ((False, None, True), (True, None, False), (False, Path('/m.onnx'), False)):
+      with self.subTest(built=built, here=here):
+        with mock.patch.object(self.parts.spec, 'engine_ready_for', return_value=built), \
+             mock.patch.object(self.parts.models, 'shipped_model_path', return_value=here):
+          self.assertIs(d.needs_download(), want)
 
   def test_nothing_is_left_behind_in_dev_shm(self):
     # what the owner needs goes over the loan and in the exit status
@@ -451,7 +594,7 @@ class TestShuttingTheJetsonDown(OpenpilotTest):
     from jetlink.transport.tcp import TcpTransport
     srv = TcpTransport.listen('127.0.0.1', 0)
     ours = TcpTransport.connect('127.0.0.1', srv.getsockname()[1])
-    theirs, _ = TcpTransport.accept(srv)
+    theirs = TcpTransport(srv.accept()[0])
     srv.close()
     server = ReplayDroppingServer(theirs, last_seq=40)
     self.addCleanup(ours.close)

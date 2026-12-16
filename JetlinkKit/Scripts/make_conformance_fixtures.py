@@ -51,7 +51,6 @@ REGISTRY = Path('tests/fixtures/conformance/registry.json')
 
 SHA_A = 'a086d5249fc308bb73993d1e64630c669d4c7df5bde85f42ad61902543648525'
 REF_A = 'f877d7a0ccc3cce943c76e285214c020cd65c899'
-CATALOG_FILE = 'catalog_chestnut_v25.json'
 
 
 def dump(value) -> str:
@@ -89,31 +88,14 @@ WIRE_MESSAGES = [
   ('PROGRESS', 0, 0, '{"stage":"build","frac":0.5,"msg":"half"}'),
 ]
 
-FRAMING = ('packet_size', 'read_chunk', 'tx_align', 'rx_align', 'write_chunk', 'read_slack')
-
-
-def _framing(cls) -> dict:
-  return {a: getattr(cls, a) for a in FRAMING}
-
-
-def _usb_host() -> dict:
-  """The USB host's framing, as the comma's gadget expects it: whole-packet
-  reads with a packet of slack, the gadget's 16 KB bursts stripped, and the
-  PADDED byte on what it sends. The server is the only USB host now; this is
-  the framing it is held to."""
-  from jetlink import protocol as P
-  from jetlink.transport.base import StreamTransport
-  return {**_framing(StreamTransport), 'packet_size': P.USB_MAX_PACKET, 'rx_align': P.GADGET_TX_ALIGN,
-          'read_slack': P.USB_MAX_PACKET}
-
-
-def _memory(framing: dict, rx_size: int = 1 << 20):
-  """A transport over bytes in memory that frames as `framing` says."""
+def _memory(tx_align: int = 0):
+  """A transport over bytes in memory that pads what it sends to `tx_align`
+  (0: the PADDED byte) and reads what it is given whole, as the comma does."""
   from jetlink.transport.base import LinkError, StreamTransport
 
   class Memory(StreamTransport):
     def __init__(self, incoming: bytes = b''):
-      super().__init__(rx_size)
+      super().__init__()
       self.sent = bytearray()
       self.incoming = memoryview(incoming)
       self.pos = 0
@@ -126,12 +108,10 @@ def _memory(framing: dict, rx_size: int = 1 << 20):
       return n
 
     def _read_into(self, dest, timeout) -> int:
-      # a USB host clamps to whole packets before it reads, TCP does not
-      n = self._clamp_read(dest) if self.packet_size else dest.nbytes
       left = self.incoming.nbytes - self.pos
       if left <= 0:
         raise LinkError('end of the fixture stream')
-      n = min(n, left)
+      n = min(dest.nbytes, left)
       dest[:n] = self.incoming[self.pos:self.pos + n]
       self.pos += n
       return n
@@ -139,9 +119,27 @@ def _memory(framing: dict, rx_size: int = 1 << 20):
     def close(self) -> None:
       pass
 
-  for name, value in framing.items():
-    setattr(Memory, name, value)
+  Memory.tx_align = tx_align
   return Memory
+
+
+class _UsbHostReader:
+  """How the USB host reads the gadget's stream: each message padded to the
+  gadget's 16 KB burst, so every one ends on a whole packet. No Python reads
+  as a USB host any more; the Swift server is held to this."""
+
+  def __init__(self, stream: bytes):
+    self.stream, self.pos = memoryview(stream), 0
+
+  def recv(self, timeout=None):
+    from jetlink import protocol as P
+    from jetlink.transport.base import Message
+    start = self.pos
+    _, _, msg_type, seq, flags, length, _ = P.unpack_header(self.stream[start:start + P.HEADER_SIZE])
+    end = start + P.HEADER_SIZE + length
+    self.pos = end + -(end - start) % P.GADGET_TX_ALIGN
+    assert self.pos <= len(self.stream) and self.pos % P.USB_MAX_PACKET == 0
+    return Message(msg_type, seq, flags, self.stream[start + P.HEADER_SIZE:end])
 
 
 def _message_bytes(spec) -> tuple[list[bytes], bytes]:
@@ -161,8 +159,7 @@ def wire(root: Path) -> None:
   from jetlink.transport.ffs import FfsTransport
   from jetlink.transport.tcp import TcpTransport
 
-  # the host reads into a 2 MB buffer, as the server does
-  host, gadget, tcp = _memory(_usb_host(), 2 << 20), _memory(_framing(FfsTransport)), _memory(_framing(TcpTransport))
+  host, gadget, tcp = _memory(0), _memory(FfsTransport.tx_align), _memory(TcpTransport.tx_align)
   out = root / SERVER
   out.mkdir(parents=True, exist_ok=True)
 
@@ -181,7 +178,7 @@ def wire(root: Path) -> None:
 
   # usb_host: what a USB host sends and the gadget reads; usb_gadget: the
   # other way, in whole bursts; tcp: both ways over a socket
-  senders = {'tcp': (tcp, tcp), 'usb_host': (host, gadget), 'usb_gadget': (gadget, host)}
+  senders = {'tcp': (tcp, tcp), 'usb_host': (host, gadget), 'usb_gadget': (gadget, _UsbHostReader)}
   streams = {}
   for name, (sender_cls, receiver_cls) in senders.items():
     sender = sender_cls()
@@ -192,7 +189,7 @@ def wire(root: Path) -> None:
     (out / f'wire.{name}.bin').write_bytes(stream)
 
     # read it back the way the other end does: the fixture must be a stream
-    # the receiving side of the Python takes in whole
+    # the receiving side takes in whole
     receiver = receiver_cls(stream)
     offsets = []
     for spec in WIRE_MESSAGES:
@@ -209,8 +206,35 @@ def wire(root: Path) -> None:
   (out / 'wire.json').write_text(dump({
     'payload': 'byte i of a binary payload is (seq * 31 + i * 7) % 251',
     'headers': headers, 'infer_req': infer_req, 'infer_resp': infer_resp,
-    'messages': messages, 'streams': streams,
+    'messages': messages, 'streams': streams, 'datagrams': _datagrams(out),
   }))
+
+
+# A frame the comma sends as datagrams: three pieces, the last message padded
+DATAGRAM_FRAME = ('INFER_REQ', 21, 1, [8, 140000, 184])
+DATAGRAM_TOKEN = 0xC0FFEE11
+
+
+def _datagrams(out: Path) -> dict:
+  """Datagram headers, how messages are cut, and the datagrams
+  TcpTransport.send_datagrams sends for DATAGRAM_FRAME, in wire.datagrams.bin
+  one after another."""
+  from jetlink import protocol as P
+  from jetlink.transport.tcp import TcpTransport, datagrams
+
+  headers = [{'token': t, 'seq': q, 'offset': o, 'total': n, 'hex': P.pack_datagram_header(t, q, o, n).hex()}
+             for t, q, o, n in ((1, 1, 0, 32), (DATAGRAM_TOKEN, 2 ** 32 - 1, 65000, 398376), (2 ** 32 - 1, 7, 7, 16 << 20))]
+  pieces = [{'total': n, 'pieces': [list(p) for p in P.datagram_pieces(n)]} for n in (32, 65000, 65001, 130001, 398376)]
+
+  parts, _ = _message_bytes(DATAGRAM_FRAME)
+  stream = _memory(TcpTransport.tx_align)()
+  bufs = stream._frame(P.Msg[DATAGRAM_FRAME[0]], DATAGRAM_FRAME[1], parts, DATAGRAM_FRAME[2])
+  sent = [b''.join(bytes(b) for b in d) for d in datagrams(bufs, DATAGRAM_TOKEN, DATAGRAM_FRAME[1])]
+  (out / 'wire.datagrams.bin').write_bytes(b''.join(sent))
+  name, seq, flags, lengths = DATAGRAM_FRAME
+  return {'headers': headers, 'pieces': pieces,
+          'frame': {'name': name, 'type': P.Msg[name].value, 'seq': seq, 'flags': flags, 'parts': lengths,
+                    'token': DATAGRAM_TOKEN, 'file': 'wire.datagrams.bin', 'sizes': [len(d) for d in sent]}}
 
 
 # -- staging ------------------------------------------------------------------
@@ -343,85 +367,83 @@ def layout(root: Path) -> None:
 
 # -- registry -----------------------------------------------------------------
 
-POINTER_TEXTS = [
-  'version https://git-lfs.github.com/spec/v1\noid sha256:' + SHA_A + '\nsize 765953504\n',
-  'version x\r\noid sha256:' + SHA_A + '\r\nsize 765_953_504\r\n',
-  'oid sha256:' + SHA_A + '\n',
-  'oid sha256:nothex\nsize 12\n',
-  'oid sha256:' + SHA_A + '\nsize twelve\n',
-  'oid sha256:' + SHA_A + '\nsize 0\n',
-  'oid sha256:' + SHA_A + '\nsize -4\n',
-  'oid sha256:' + SHA_A.upper() + '\nsize 12\n',
-  'oid ' + SHA_A + '\nsize 12\n',
-  'size 12\noid sha256:' + SHA_A + '\n',
-  'oid sha256:' + SHA_A + '\nsize  12\n',
-  'oid sha256:' + SHA_A + '\nsize 12\nsize 13\n',
-  'x' * 5000,
-  'not a pointer at all',
-  '',
-]
+INDEX_FILE = 'model_index_v1.json'
+SHA_B = 'b' * 64
+REF_B, REF_C = 'b' * 40, 'c' * 40
 
 
-def _catalog_cases(catalog: dict) -> list[tuple[str, object]]:
-  bundles = catalog['bundles']
-  first = dict(bundles[0])
+def _index_cases() -> list[tuple[str, object]]:
+  ok = {'ref': REF_A, 'oid': SHA_A, 'size': 765953504}
 
-  def with_first(**change):
-    return {**catalog, 'bundles': [{**first, **change}, *bundles[1:]]}
+  def models(*more):
+    return {'schema': 1, 'models': [ok, *more]}
 
   return [
-    ('first_three', catalog),
-    ('selector_18', with_first(minimum_selector_version='18')),
-    ('selector_int', with_first(minimum_selector_version=19)),
-    ('selector_text', with_first(minimum_selector_version=' 19 ')),
-    ('selector_rubbish', with_first(minimum_selector_version='nineteen')),
-    ('not_big', with_first(is_big=False)),
-    ('bad_ref', with_first(ref='not-a-commit')),
-    ('index_text', with_first(index='42')),
-    ('index_float', with_first(index=4.7)),
-    ('index_rubbish', with_first(index='x')),
-    ('no_name', with_first(display_name='', short_name=None, build_time=None)),
-    ('duplicate', {**catalog, 'bundles': [*bundles, {**first, 'display_name': 'the second one'}]}),
-    ('rubbish_bundles', {**catalog, 'bundles': [1, 'two', None, [], first]}),
-    ('no_bundles', {'version': 1}),
-    ('not_a_list', {'bundles': {'a': 1}}),
-    ('not_an_object', ['bundles']),
+    ('fields', {'schema': 1, 'models': [
+      {'ref': REF_B, 'oid': SHA_B, 'size': 20, 'name': 'Beta (October 29, 2026)', 'folder': '2026 Deep RL Models', 'short_name': 'B',
+       'build_time': '2026-10-29T00:00:00Z', 'index': 20, 'is_20hz': True},
+      {**ok, 'pr': 39235}]}),
+    ('missing_fields', models({'ref': REF_B, 'oid': SHA_B, 'size': 2, 'name': 7, 'folder': '', 'short_name': None, 'build_time': 1})),
+    ('catalog_fields', models({'ref': REF_B, 'oid': SHA_B, 'size': 2, 'is_20hz': False, 'generation': '13', 'environment': 'release',
+                               'runner': 'tinygrad'},
+                              {'ref': REF_C, 'oid': SHA_B, 'size': 2, 'is_20hz': 'yes', 'generation': 13, 'environment': '', 'runner': None})),
+    ('default_listed', {**models({'ref': REF_B, 'oid': SHA_B, 'size': 2}), 'default': REF_B}),
+    ('default_not_listed', {**models(), 'default': REF_B, 'refs': {REF_B: {'oid': SHA_B, 'size': 2}}}),
+    ('default_rubbish', {**models(), 'default': 7}),
+    ('pr_values', models(*({'ref': c * 40, 'oid': SHA_B, 'size': 2, 'pr': pr} for c, pr in zip('bcde', (True, 0, '5', -1), strict=True)))),
+    ('no_ref', models({'oid': SHA_B, 'size': 1})),
+    ('bad_ref', models({'ref': REF_A.upper(), 'oid': SHA_B, 'size': 1})),
+    ('bad_oid', models({'ref': REF_B, 'oid': SHA_B[:63], 'size': 1})),
+    ('size_zero', models({'ref': REF_B, 'oid': SHA_B, 'size': 0})),
+    ('size_text', models({'ref': REF_B, 'oid': SHA_B, 'size': '1'})),
+    ('size_bool', models({'ref': REF_B, 'oid': SHA_B, 'size': True})),
+    ('size_fraction', models({'ref': REF_B, 'oid': SHA_B, 'size': 1.5})),
+    ('size_big', models({'ref': REF_B, 'oid': SHA_B, 'size': 1 << 40})),
+    ('duplicate', models({**ok, 'oid': SHA_B, 'name': 'the second one'})),
+    ('rubbish_models', models(1, 'two', None, [])),
+    ('refs_and_onnx', {**models(), 'refs': {REF_B: {'oid': SHA_B, 'size': 2, 'method': 'weights'}, REF_C: {'oid': 'x', 'size': 2},
+                                           'short': {'oid': SHA_B, 'size': 2}, 'd' * 40: 'junk'},
+                       'onnx': {'c' * 64: {'size': 3, 'export': 'e/1/big_driving_supercombo.onnx'}, 'd' * 64: {'size': -1},
+                                'e' * 64: 'junk', 'nothex': {'size': 4}}}),
+    ('a_listed_ref_wins_over_refs', {**models(), 'refs': {REF_A: {'oid': SHA_B, 'size': 9}}}),
+    ('refs_not_an_object', {**models(), 'refs': [REF_B], 'onnx': 'x'}),
+    ('schema_2', {**models(), 'schema': 2}),
+    ('schema_text', {**models(), 'schema': '1'}),
+    ('no_schema', {'models': [ok]}),
+    ('nothing_listed', {'schema': 1, 'models': [], 'refs': {REF_B: {'oid': SHA_B, 'size': 2}}}),
+    ('models_not_a_list', {'schema': 1, 'models': {'a': ok}}),
+    ('not_an_object', ['models']),
   ]
 
 
-def registry(root: Path) -> None:
-  from jetlink.registry.catalog import is_ref, is_sha256, merge_catalogs, parse_catalog
-  from jetlink.registry.lfs import parse_pointer_text
+def _parsed(index) -> dict:
+  return {'default': index.default, 'models': [vars(m) for m in index.models], 'refs': {r: vars(p) for r, p in sorted(index.refs.items())},
+          'sizes': dict(sorted(index.sizes.items()))}
 
-  # frozen: the Python server's registry wrote it, and nothing here makes it now
+
+def registry(root: Path) -> None:
+  from jetlink.registry.index import IndexInvalid, is_ref, is_sha256, parse_index
+  from jetlink.registry.lfs import LFS_ENDPOINTS
+
+  # frozen: the server's own cache layout, which the Swift side writes
   frozen = json.loads((ROOT / REGISTRY).read_text())['cache']
   out = root / REGISTRY
   out.parent.mkdir(parents=True, exist_ok=True)
-  published = json.loads((ROOT / 'tests/fixtures' / CATALOG_FILE).read_text())
-  catalog = {**published, 'bundles': published['bundles'][:3]}
 
-  pointers = []
-  for text in POINTER_TEXTS:
-    p = parse_pointer_text(text)
-    pointers.append({'text': text, 'expected': None if p is None else {'oid': p.oid, 'size': p.size}})
+  def parse(data):
+    try:
+      return _parsed(parse_index(data))
+    except IndexInvalid:
+      return None
+
   identities = [{'value': v, 'is_ref': is_ref(v), 'is_sha256': is_sha256(v)}
                 for v in (REF_A, SHA_A, REF_A.upper(), SHA_A[:63], SHA_A + '0', '', 'g' * 40, 'g' * 64)]
-  parses = [{'name': 'published', 'catalog_file': CATALOG_FILE, 'expected': [vars(m) for m in parse_catalog(published)]}]
-  parses += [{'name': name, 'catalog': data,
-              'expected': [vars(m) for m in parse_catalog(data)]} for name, data in _catalog_cases(catalog)]
+  published = json.loads((ROOT / 'tests/fixtures' / INDEX_FILE).read_text())
+  # null for an index refused whole: the caller keeps the last one that parsed
+  parses = [{'name': 'published', 'index_file': INDEX_FILE, 'expected': parse(published)}]
+  parses += [{'name': name, 'index': data, 'expected': parse(data)} for name, data in _index_cases()]
 
-  newer = {'bundles': [
-    {**catalog['bundles'][0], 'minimum_selector_version': '20', 'display_name': 'moved on'},
-    {'ref': 'e' * 40, 'is_big': True, 'minimum_selector_version': '20', 'display_name': 'only newer',
-     'short_name': 'ON', 'index': 99, 'build_time': '2026-09-20T00:00:00Z', 'models': [{'x': 1}]},
-    {'ref': 'd' * 40, 'is_big': False, 'minimum_selector_version': '20', 'index': 98},
-  ]}
-  merges = [{'name': name, 'catalogs': cats, 'expected': merge_catalogs(cats)}
-            for name, cats in (('one', [catalog]), ('with_newer', [catalog, newer]), ('none', []))]
-
-  out.write_text(dump({
-    'pointers': pointers, 'identities': identities, 'parses': parses, 'merges': merges, 'cache': frozen,
-  }))
+  out.write_text(dump({'identities': identities, 'parses': parses, 'endpoints': list(LFS_ENDPOINTS), 'cache': frozen}))
 
 
 # -----------------------------------------------------------------------------

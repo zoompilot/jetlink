@@ -178,16 +178,14 @@ struct InventoryTests {
     #expect(models.first?.name == nil && models.first?.ref == nil)
   }
 
-  @Test func aDownloadedModelIsNamedFromTheCatalog() async throws {
+  @Test func aDownloadedModelIsNamedFromTheIndex() async throws {
     let tmp = try TemporaryDirectory()
-    let net = MockNet(RegistryFixture.catalogRoutes([LFS.pointerURL(ref: RegistryFixture.ref): .body(RegistryFixture.data("pointer_f877d7a0.txt"))]))
-    let registry = Registry(layout: tmp.layout, session: net.session)
+    let registry = Registry(layout: tmp.layout, session: MockNet(RegistryFixture.indexRoutes()).session)
     _ = await registry.catalog()
-    _ = try await registry.resolve(ref: RegistryFixture.ref)
     try Data("x".utf8).write(to: registry.modelPath(sha256: RegistryFixture.oid))
     let model = registry.inventory(artifactTag: nil, artifactSuffix: ".ortcache", loaded: nil).models.first
     #expect(model?.sha256 == RegistryFixture.oid)
-    #expect(model?.name == "BMRLNAP Model v4 (August 30, 2026)")
+    #expect(model?.name == RegistryFixture.name)
     #expect(model?.ref == RegistryFixture.ref)
   }
 
@@ -232,6 +230,44 @@ struct RemoveTests {
     #expect(!Files.exists(try tmp.layout.modelPath(sha256: fakeSHA)))
     #expect(!Files.exists(tmp.layout.lastLoadedURL))
     try registry.remove(sha256: fakeSHA, artifacts: true, model: true)  // nothing left to remove is not an error
+  }
+
+  /// An artifact's Neural Engine copies, as its sidecar lists them, go with
+  /// it; another model's stay, so it is not compiled again.
+  @Test func takesOnlyTheModelsNeuralEngineCopies() throws {
+    let tmp = try TemporaryDirectory()
+    let (fakeSHA, _) = try buildCache(tmp)
+    let directory = tmp.url.appending(path: "Caches/app/com.apple.e5rt.e5bundlecache")
+    let registry = Registry(layout: tmp.layout, neuralEngineCaches: [directory])
+    for hash in ["ours", "theirs"] {
+      let bundle = directory.appending(path: "24A5390f/\(hash)/model.bundle")
+      try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+      try Data(count: 4096).write(to: bundle.appending(path: "weights.bin"))
+    }
+    #expect(NeuralEngineCache.bundles(in: [directory]) == ["24A5390f/ours", "24A5390f/theirs"])
+    let sidecar = try EngineCache(layout: tmp.layout, tag: "fake0.1.test", suffix: ".fake", backend: "fake").entry(fakeSHA).metaPath
+    var meta = try #require(Files.readJSON(sidecar)?.object)
+    meta[NeuralEngineCache.sidecarKey] = .array([.string("24A5390f/ours")])
+    try JSON.object(meta).data().write(to: sidecar)
+    #expect((registry.inventory(artifactTag: nil, artifactSuffix: ".fake", loaded: nil).disk.neuralEngineBytes ?? 0) >= 8192)
+
+    try registry.remove(sha256: fakeSHA, artifacts: false, model: true)
+    #expect(NeuralEngineCache.bundles(in: [directory]).count == 2)
+    try registry.remove(sha256: fakeSHA, artifacts: true, model: false)
+    #expect(NeuralEngineCache.bundles(in: [directory]) == ["24A5390f/theirs"])
+  }
+
+  /// Copies from before they were listed go once, and the ones made after stay.
+  @Test func forgetsUntrackedNeuralEngineCopiesOnce() throws {
+    let tmp = try TemporaryDirectory()
+    let directory = tmp.url.appending(path: "Caches/app/com.apple.e5rt.e5bundlecache")
+    let bundle = directory.appending(path: "24A5390f/old")
+    try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+    NeuralEngineCache.forgetUntracked(in: [directory])
+    #expect(NeuralEngineCache.bundles(in: [directory]).isEmpty)
+    try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+    NeuralEngineCache.forgetUntracked(in: [directory])
+    #expect(NeuralEngineCache.bundles(in: [directory]) == ["24A5390f/old"])
   }
 
   @Test func ofTheModelOnlyKeepsTheEngines() throws {

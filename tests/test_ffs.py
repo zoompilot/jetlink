@@ -55,7 +55,7 @@ def test_no_endpoint_is_opened_before_a_host_has_enabled_it(mount):
     assert t._reader is None, "the reader thread started before a host"
   finally:
     t.close()
-  # And that close really let go, which is the half that used to fail.
+  # And that close really let go.
   again = FfsTransport(str(mount))
   again.close()
 
@@ -93,7 +93,8 @@ def test_data_written_by_the_host_arrives_through_the_reader(mount):
     t.close()
 
 
-def test_inference_reply_spans_bounded_kernel_reads(mount, monkeypatch):
+@pytest.mark.parametrize('nelem', [18452, (2 << 20) // 4])
+def test_inference_reply_spans_bounded_kernel_reads(mount, monkeypatch, nelem):
   from types import SimpleNamespace
 
   t = FfsTransport(str(mount))
@@ -109,7 +110,7 @@ def test_inference_reply_spans_bounded_kernel_reads(mount, monkeypatch):
   monkeypatch.setattr(ffs, 'os', SimpleNamespace(**{k: getattr(real_os, k) for k in dir(real_os) if k != 'readv'}, readv=readv))
   try:
     t._ensure_epfiles()
-    payload = np.arange(18452, dtype=np.float32).tobytes()
+    payload = np.arange(nelem, dtype=np.float32).tobytes()
     wire = P.pack_header(P.Msg.INFER_RESP, 7, len(payload)) + payload
     host = real_os.open(mount / 'ep1', real_os.O_WRONLY)
 
@@ -121,6 +122,12 @@ def test_inference_reply_spans_bounded_kernel_reads(mount, monkeypatch):
     writer = threading.Thread(target=write_all, daemon=True)
     writer.start()
     try:
+      if len(payload) > ffs.MAX_QUEUED:
+        # A paused consumer fills the bounded queue. Resuming must drain a
+        # larger message intact, rather than deadlock waiting for it to fit.
+        with t._cv:
+          assert t._cv.wait_for(lambda: t._queued >= ffs.MAX_QUEUED, timeout=5.0)
+          assert t._queued < ffs.MAX_QUEUED + ffs.READ_CHUNK
       msg = t.recv(timeout=5.0)
       writer.join(1.0)
       assert not writer.is_alive()
@@ -201,11 +208,10 @@ def test_a_host_that_disconnects_mid_session_ends_the_link_at_once(tmp_path, mon
 
 def test_a_failure_names_the_controller_state_it_found(tmp_path, monkeypatch):
   """ENODEV reads the same for a cable falling out, a host resetting us and a
-  bus the host suspended. A drive's worth of failures (2026-09-07: fourteen,
-  every one a USB drop) said nothing about which; the UDC state does.
+  bus the host suspended; the UDC state tells them apart.
   """
   t = _bare_transport(bound_udc='udc0', _had_host=True, _closing=False, _queued=0,
-                      _reader_error=None, _read_size=P.USB_MAX_PACKET, _free=deque(),
+                      _reader_error=None, _free=deque(),
                       _cv=threading.Condition())
   monkeypatch.setattr(ffs, 'UDC_SYSFS', str(tmp_path))
   monkeypatch.setattr(t, '_widen_affinity', lambda: None)
@@ -231,34 +237,27 @@ def test_a_failure_names_the_controller_state_it_found(tmp_path, monkeypatch):
   assert t._udc_note() == ''
 
 
-def test_the_watchdog_drops_the_link_so_a_stuck_write_can_return(mount, monkeypatch):
-  """FunctionFS writes cannot time out: the request sits on the endpoint until the
-  host drains it, and the join loop cannot retry what it is blocked inside.
-  Unbinding works here only because the endpoint is enabled (see _ensure_epfiles).
+def test_an_abort_drops_the_link_so_queued_writes_complete(mount, monkeypatch):
+  """FunctionFS writes cannot time out: a request sits on the endpoint until the
+  host drains it, and only the unbind completes it. After the abort the link is
+  done, and says it was this end's doing.
   """
   t = FfsTransport(str(mount))
   try:
     unbound = []
     monkeypatch.setattr(t, 'unbind', lambda: unbound.append(True))
     t._abort_write()
-    assert t._write_aborted and unbound, "the watchdog must drop the link, not just flag it"
-
-    # once aborted, the write reports our own doing, not the host-ready grace period
+    assert t._tx_error and unbound, "the abort must drop the link, not just flag it"
     t._ensure_epfiles()
-    os.close(t.ep_in)
-    t.ep_in = -1                      # any failure will do; the flag decides the message
-    with pytest.raises(LinkError) as e:
-      t._write([memoryview(b'x')])
-    assert 'no reader' in str(e.value), str(e.value)
+    with pytest.raises(LinkError, match='link abandoned'):
+      t.send(P.Msg.PING, 1)
   finally:
-    t.ep_in = -1                      # already closed; keep close() off it
+    monkeypatch.undo()
     t.close()
 
 
 def test_a_write_that_completes_leaves_the_link_alone(mount, monkeypatch):
-  # The guard must not fire on a healthy write; unbinding a working link would
-  # turn a slow frame into a dropped one.
-  monkeypatch.setattr(ffs, 'WRITE_TIMEOUT', 5.0)
+  # Unbinding a working link would turn a slow frame into a dropped one.
   t = FfsTransport(str(mount))
   try:
     t._ensure_epfiles()
@@ -280,32 +279,8 @@ def test_a_write_that_completes_leaves_the_link_alone(mount, monkeypatch):
     finally:
       os.close(host)
     assert not unbound
-    assert not t._write_aborted
+    assert not t._tx_error
   finally:
-    t.close()
-
-
-def test_send_deadline_aborts_a_blocked_kernel_write(mount, monkeypatch):
-  from types import SimpleNamespace
-  t = FfsTransport(str(mount))
-  released = threading.Event()
-  try:
-    t._ensure_epfiles()
-    monkeypatch.setattr(t, 'unbind', released.set)
-
-    def blocked(*args):
-      assert released.wait(1.0), 'write watchdog did not run'
-      raise OSError(108, 'endpoint shutdown')
-
-    # Replace this module's reference, not the process-wide os.writev.
-    monkeypatch.setattr(ffs, 'os', SimpleNamespace(writev=blocked))
-    started = time.monotonic()
-    with pytest.raises(LinkError, match='no reader'):
-      t.send(P.Msg.INFER_REQ, 1, (b'frame',), timeout=0.05)
-    assert time.monotonic() - started < 0.5
-    assert released.is_set()
-  finally:
-    monkeypatch.undo()
     t.close()
 
 
@@ -375,24 +350,11 @@ def test_reader_affinity_survives_a_platform_without_the_call(monkeypatch):
   monkeypatch.setattr(priority, 'os', SimpleNamespace(cpu_count=lambda: 8))  # no sched_* (macOS)
   _bare_transport()._widen_affinity()  # must not raise
 
-
-def test_send_resets_the_write_quantum_each_message(monkeypatch):
-  """A prior ENOMEM shrink must not persist: a split write re-arms the dwc3
-  double-TRB replay, so each message starts at the full quantum again and only
-  the frames under memory pressure are ever split."""
-  t = _bare_transport()
-  t.write_chunk = 256 * P.USB_MAX_PACKET   # as if _shrink_write had halved it once
-  monkeypatch.setattr(ffs.StreamTransport, 'send', lambda self, *a, **k: None)
-  t.send(P.Msg.INFER_REQ, 1, ())
-  assert t.write_chunk == FfsTransport.write_chunk, "write quantum not reset for the next message"
-
-
 def test_gadget_receive_buffer_is_not_oversized(mount):
-  """The gadget only receives ~74 KB replies; a 2 MB start was resident memory
-  the memory-tight comma did not need. RxBuffer still grows on demand."""
+  """Normal replies are ~8 KB, or ~74 KB with hidden state. Larger replies grow."""
   t = FfsTransport(str(mount))
   try:
-    assert len(t.rx.buf) <= 256 << 10, "gadget receive buffer larger than a reply needs"
+    assert len(t.rx.buf) <= 128 << 10, "gadget receive buffer larger than a reply needs"
     t.rx.reserve(400 << 10)   # a hypothetical bigger message still fits after a grow
     assert len(t.rx.buf) >= 400 << 10
   finally:
@@ -415,9 +377,9 @@ def test_reader_widens_when_inherited_mask_is_several_cores(monkeypatch):
 
 def test_read_buffers_are_recycled_not_reallocated():
   """The hot receive path must not allocate per read: under memory pressure that
-  allocation reclaims, 24 ms on the bench. A consumed buffer returns to the pool."""
+  allocation reclaims, ~24 ms. A consumed buffer returns to the pool."""
   from collections import deque
-  t = _bare_transport(ep_out=0, _read_size=ffs.READ_CHUNK, _queued=4,
+  t = _bare_transport(ep_out=0, _queued=4,
                       _reader_error=None, _closing=False, _chunks=deque(), _free=deque(),
                       last_receive={'prepare': 0.0, 'read_wait': 0.0, 'handoff': 0.0})
   t._cv = threading.Condition()
@@ -432,7 +394,7 @@ def test_read_buffers_are_recycled_not_reallocated():
 
 def test_recycle_pool_is_bounded_and_ignores_foreign_buffers():
   from collections import deque
-  t = _bare_transport(ep_out=0, _read_size=ffs.READ_CHUNK, _queued=0,
+  t = _bare_transport(ep_out=0, _queued=0,
                       _reader_error=None, _closing=False, _chunks=deque(),
                       _free=deque(bytearray(ffs.READ_CHUNK) for _ in range(ffs.FREE_BUFS)),
                       last_receive={'prepare': 0.0, 'read_wait': 0.0, 'handoff': 0.0})
@@ -448,7 +410,7 @@ def test_recycle_pool_is_bounded_and_ignores_foreign_buffers():
 
 def test_configured_holds_the_state_fd_open_and_sees_live_changes(tmp_path, monkeypatch):
   """The per-read config check must not open the sysfs file each time (that
-  reclaim-stalled 24.9 ms mid-frame on the bench). It holds the fd open and
+  can stall ~25 ms on reclaim mid-frame). It holds the fd open and
   re-reads it, which still reflects a live state change."""
   monkeypatch.setattr(ffs, 'UDC_SYSFS', str(tmp_path))
   (tmp_path / 'udc0').mkdir()
@@ -506,32 +468,36 @@ def test_reader_priority_is_best_effort_without_permission(monkeypatch):
   _bare_transport()._raise_reader_priority()   # must not raise on a box without RTPRIO
 
 
-def test_close_releases_the_endpoints_even_when_the_watchdog_hangs(mount, monkeypatch):
-  """The leak that outlived the link.
+def test_close_releases_the_endpoints_under_writes_the_host_never_took(mount, monkeypatch):
+  """No leak outlives the link.
 
-  close() used to raise before touching an fd if the write guard had not come
-  back within a second, which it has not when it is stuck inside its own
-  abort's unbind. ep0 then stayed open for the life of the process and every
-  descriptor write after it answered ESRCH: only a reboot brought the gadget
-  back.
+  An endpoint file whose request is still queued stays open in the kernel and
+  the next open of it answers EBUSY, and ep0 left open answers every
+  descriptor write after it with ESRCH: only a reboot brings the gadget back.
+  close() drops the gadget under writes the host never takes, and closes every
+  fd whatever happens to them.
   """
   monkeypatch.setattr(ffs, 'READER_JOIN_TIMEOUT', 0.05)
+  monkeypatch.setattr(ffs, 'CLOSE_FLUSH', 0.02)
   t = FfsTransport(str(mount))
   ep0 = t.ep0
-  stuck = threading.Event()
-  guard = threading.Thread(target=stuck.wait, daemon=True)
-  guard.start()
-  t._write_guard.thread = guard
+  host = os.open(mount / 'ep2', os.O_RDONLY | os.O_NONBLOCK)   # lets ep2 open
   try:
+    t._ensure_epfiles()
+    aio = t._aio
+    aio.fd = None          # the host takes nothing: the bytes stay queued
+    aio.holding = True
+    monkeypatch.setattr(t, 'unbind', lambda gadget=None: aio.shutdown())
+    t.send(P.Msg.PING, 1)
     t.close()
   finally:
-    stuck.set()
-
-  assert t.ep0 == -1
+    os.close(host)
+  assert aio.closed, 'the context is destroyed once the unbind completed its writes'
+  assert t.ep0 == -1 and t.ep_in == -1
   with pytest.raises(OSError):
     os.fstat(ep0)   # really closed, not merely forgotten
-
-  # And the gadget opens again, which is the half the raise used to cost.
+  monkeypatch.undo()
+  # And the gadget opens again.
   again = FfsTransport(str(mount))
   again.close()
 
@@ -598,7 +564,7 @@ def _udc(tmp_path, monkeypatch, state='configured', name='udc0'):
 
 def test_a_borrowed_gadget_opens_no_ep0_and_binds_nothing(mount, tmp_path, monkeypatch):
   """The owner holds ep0 and the bind for its whole life, so the link changing
-  hands is no longer an unplug the host has to recover from."""
+  hands is not an unplug the host has to recover from."""
   _udc(tmp_path / 'sys', monkeypatch)
   owner = FfsTransport(str(mount))          # stands in for the comma owner
   t = FfsTransport.borrowed(str(mount), 'udc0')
@@ -641,8 +607,8 @@ def _busy_ep1_until(monkeypatch, freed):
 
 
 def test_a_borrowed_endpoint_a_stale_read_holds_asks_the_owner_to_bounce(mount, tmp_path, monkeypatch):
-  """A Jetson's server restarting mid-drive could leave the dead link's read
-  queued on ep1, and every rejoin met EBUSY until the drive ended. Only an
+  """A Jetson's server restarting mid-drive can leave the dead link's read
+  queued on ep1, and every rejoin meets EBUSY until the drive ends. Only an
   unbind completes that read, and the unbind is the owner's."""
   _udc(tmp_path / 'sys', monkeypatch)
   bounced = []
@@ -676,7 +642,7 @@ def test_a_borrowed_gadget_with_no_controller_named_is_refused(mount):
 
 
 def test_a_stuck_borrowed_write_asks_the_owner_to_free_it(mount, tmp_path, monkeypatch):
-  """Unbinding is what dequeues a FunctionFS write nobody is reading, and on a
+  """Unbinding is what completes a FunctionFS write nobody is reading, and on a
   borrowed gadget only the owner can do it."""
   _udc(tmp_path / 'sys', monkeypatch)
   asked = []
@@ -684,16 +650,16 @@ def test_a_stuck_borrowed_write_asks_the_owner_to_free_it(mount, tmp_path, monke
   try:
     monkeypatch.setattr(t, 'unbind', lambda *a: pytest.fail('a borrower took the gadget down'))
     t._abort_write()
-    assert t._write_aborted and asked == [True]
+    assert t._tx_error and asked == [True]
   finally:
     monkeypatch.undo()
     t.close()
 
 
 def test_an_owner_that_does_not_answer_does_not_wedge_the_frame_thread(mount, tmp_path, monkeypatch):
-  """The abort runs while a frame thread is inside a writev the kernel will
-  never return from on its own. Asking an owner that is dead and leaving it at
-  that costs the whole drive, the small model included."""
+  """The abort frees writes the kernel will never complete on its own. Asking
+  an owner that is dead and leaving it at that leaves them queued, and the
+  endpoint with them, for the rest of the drive."""
   _udc(tmp_path / 'sys', monkeypatch)
   owner = str(tmp_path / 'gadget')
   taken = []

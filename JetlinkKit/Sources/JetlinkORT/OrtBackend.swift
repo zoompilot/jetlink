@@ -11,6 +11,19 @@ import JetlinkServer
 public enum OrtProfile: String, CaseIterable, Sendable {
   /// The vision trunk on the Neural Engine, everything after it on the GPU.
   case ane
+  /// The `ane` cut with the policy on the Neural Engine too, and nothing on
+  /// the GPU. In the iPhone app on an iPad Air (M1) with Light Speed 2, CPU
+  /// keep-warm on, 3,600 real frames at 20 Hz: 25.1 ms median and 26.5 worst,
+  /// against 32.2 and 44.6 for `ane` with its GPU keep-alive off, and 33.5 and
+  /// 53.7 (159 frames over 46 ms) with it on.
+  /// The policy's LayerNormalizations then run in the Neural Engine's fp16,
+  /// which on another model took road_transform below the parity gate
+  /// (docs/mac-performance.md). Light Speed 2 on that iPad passes
+  /// scripts/verify_parity.py against the CPU, hidden state included, on its
+  /// 32 frames and on 300 real night frames; lead_prob is closest to its bound
+  /// (0.18 of 0.68), and the policy's mean errors are 1.5 to 8 times `ane`'s.
+  /// Check a model's parity on this profile before driving it.
+  case aneBoth = "ane-both"
   /// The whole graph on the GPU, for when something else holds the Neural Engine.
   case coreml
   /// The whole graph as one CoreML program with every compute unit allowed,
@@ -34,7 +47,7 @@ public enum OrtProfile: String, CaseIterable, Sendable {
   /// What this build's onnxruntime runs, the default first.
   public static var available: [OrtProfile] {
     #if canImport(Metal)
-      [.ane, .aneWhole, .coreml, .cpu]
+      [.ane, .aneBoth, .aneWhole, .coreml, .cpu]
     #elseif os(Android)
       [.htp, .htpWhole, .gpu, .cpu]
     #else
@@ -46,6 +59,7 @@ public enum OrtProfile: String, CaseIterable, Sendable {
   var sessions: [(name: String, unit: OrtUnit)] {
     switch self {
     case .ane: [("vision", .coreML("CPUAndNeuralEngine")), ("policy", .coreML("CPUAndGPU"))]
+    case .aneBoth: [("vision", .coreML("CPUAndNeuralEngine")), ("policy", .coreML("CPUAndNeuralEngine"))]
     case .coreml: [("model", .coreML("CPUAndGPU"))]
     case .aneWhole: [("model", .coreML("ALL"))]
     case .htp: [("vision", .htp), ("policy", .qnnGPU)]
@@ -62,7 +76,7 @@ public enum OrtProfile: String, CaseIterable, Sendable {
   /// goldens hold the Mac's CPU to Python's outputs bit for bit.
   var layout: CoreMLPreparation.Layout {
     switch self {
-    case .ane, .htp: .split
+    case .ane, .aneBoth, .htp: .split
     case .aneWhole, .htpWhole: .aneWhole
     case .coreml, .gpu: .whole
     case .cpu:
@@ -74,11 +88,49 @@ public enum OrtProfile: String, CaseIterable, Sendable {
     }
   }
 
-  /// What a build writes: 5 is every graph split on `ane` and Expand as Tile
-  /// on both, 6 the plain graph. An artifact prepared under another rebuilds.
-  public var prepareVersion: Int {
-    layout == .plain ? 6 : 5
+  /// Whether the policy runs on the Neural Engine, and so needs the rewrites
+  /// its compiler takes (CoreMLPreparation, step 6a).
+  var policyOnNeuralEngine: Bool {
+    self == .aneBoth || self == .aneWhole
   }
+
+  /// Whether the policy's LayerNormalizations are prescaled for fp16 beyond
+  /// the `ane-whole` layout, which always has them: `htp`'s policy runs on
+  /// the GPU.
+  var prescaleLayerNorm: Bool { self == .htp }
+
+  /// The most weight bytes one piece of the vision trunk may hold, where the
+  /// trunk runs on the Neural Engine of an iPhone or iPad: Apple documents
+  /// that the Neural Engine there needs models of under 1 GB of weights
+  /// (ml-stable-diffusion's `--chunk-unet`), and CoreML runs what it does not
+  /// take on the CPU. Cut, Lebowski's 1.7 GB trunk ran wholly on an iPad Air's
+  /// (M1) Neural Engine at about 40 ms a frame. A Mac takes it whole, and a cut
+  /// costs it a millisecond, so it is cut on iOS only (CoreMLPreparation,
+  /// step 7).
+  var visionWeightLimit: Int64? {
+    #if os(iOS)
+      switch self {
+      case .ane, .aneBoth: CoreMLPreparation.neuralEngineWeightLimit
+      default: nil
+      }
+    #else
+      nil
+    #endif
+  }
+
+  /// What a build writes: 5 is every graph split on `ane` and Expand as Tile
+  /// on both, 6 the plain graph, 7 the policy rewritten for the Neural
+  /// Engine, 8 its constant gathers as slices too, 9 the hidden state read
+  /// from where it is made, 10 the NPU compiled without advanced activation
+  /// fusion (`htp`'s policy norms prescaled too). An artifact prepared under
+  /// another rebuilds.
+  public var prepareVersion: Int {
+    if usesHTP { return 10 }
+    if layout == .plain { return 6 }
+    return policyOnNeuralEngine ? 9 : 5
+  }
+
+  var usesHTP: Bool { sessions.contains { $0.unit == .htp } }
 
   var usesCoreML: Bool {
     sessions.contains { if case .coreML = $0.unit { true } else { false } }
@@ -96,8 +148,7 @@ enum OrtUnit: Equatable {
   case cpu
 
   /// A manifest entry's unit. QNN and CPU sessions name theirs; a CoreML one
-  /// names its compute units, null for the CPU in artifacts from before the
-  /// two backends were one.
+  /// names its compute units, or null for the CPU in older artifacts.
   init?(entry: [String: Any]) {
     switch entry["unit"] as? String {
     case "htp": self = .htp
@@ -137,8 +188,10 @@ public final class OrtBackend: EngineBackend {
   /// Keep the GPU clocked up between frames (Metal), or the NPU in burst
   /// mode rather than sustained (QNN).
   public let keepAlive: Bool
-  /// Keep a CPU core warm while the Neural Engine or the NPU runs a frame.
+  /// Keep the CPU warm between the frames the Neural Engine or the NPU runs.
   public let keepCPUWarm: Bool
+  /// Load validated single-subgraph Core ML sessions directly through Apple's Core ML framework.
+  public let nativeCoreML: Bool
   private let preparer: any ModelPreparer
   private let chip: String
   private let log = ServerLog(category: "ort")
@@ -146,15 +199,37 @@ public final class OrtBackend: EngineBackend {
   /// `chip` names what the artifacts are valid for: on Android the SoC's
   /// model, "SM8650" (Build.SOC_MODEL), which a QNN context is compiled for.
   /// Nil is the Apple chip on Apple platforms and "cpu" elsewhere.
-  public init(profile: OrtProfile, preparer: any ModelPreparer, keepAlive: Bool = true, keepCPUWarm: Bool = true, chip: String? = nil) {
+  public init(
+    profile: OrtProfile, preparer: any ModelPreparer, keepAlive: Bool = true, keepCPUWarm: Bool = true, nativeCoreML: Bool = true, chip: String? = nil
+  ) {
     self.profile = profile
     self.preparer = preparer
     self.keepAlive = keepAlive
     self.keepCPUWarm = keepCPUWarm
+    self.nativeCoreML = nativeCoreML
     self.chip = HostChip.resolve(chip)
   }
 
   public var runtimeVersion: String { OrtRuntime.version }
+
+  /// Where the model is prepared for CoreML: the prepared copy, CoreML's
+  /// working copy while it builds, and the Neural Engine's compiled copy.
+  public func storageNeed(modelBytes: Int64) -> StorageNeed? {
+    profile.usesCoreML ? .coreML(modelBytes: modelBytes) : nil
+  }
+
+  /// An artifact of any profile on this chip that this build can never load:
+  /// made by another onnxruntime, or by an older preparation of its profile
+  /// (OrtArtifact.open would only rebuild it). An artifact of another chip,
+  /// or without the sidecar's fields, is not judged.
+  public func isStale(artifactMeta meta: [String: Any]) -> Bool {
+    guard meta["backend"] as? String == name, let device = meta["device"] as? String,
+      let built = OrtProfile.allCases.first(where: { sanitize("\($0.rawValue)-\(chip)") == device })
+    else { return false }
+    if let runtime = meta["onnxruntime"] as? String, runtime != runtimeVersion { return true }
+    guard let prepare = (meta["prepare"] as? NSNumber)?.intValue else { return false }
+    return prepare != built.prepareVersion
+  }
 
   public func deviceTag() -> String {
     sanitize("\(profile.rawValue)-\(chip)")
@@ -169,25 +244,30 @@ public final class OrtBackend: EngineBackend {
     switch unit {
     case .htp:
       [
-        "backend_type": "htp",
+        // libQnnHtp.so with advanced activation fusion off
+        // (android/qnn/htp_no_activation_fusion.c): fused, the fp16 NPU
+        // failed verify_parity on six slices on an SM8650 (#18).
+        "backend_path": "libJetlinkQnnHtpNoFusion.so",
         // burst holds the clocks up between frames, the counterpart of the
         // Mac's GPU keep-alive; sustained trades speed for less heat.
         "htp_performance_mode": keepAlive ? "burst" : "sustained_high_performance",
         // the slowest finalization and the fastest graph: it runs once, at build
         "htp_graph_finalization_optimization_mode": "3",
         "enable_htp_fp16_precision": "1",
+        // the NPU's wake between frames, in microseconds
+        "rpc_control_latency": "10",
         "qnn_context_priority": "high",
       ]
-    case .qnnGPU: ["backend_type": "gpu"]
+    case .qnnGPU: ["backend_type": "gpu", "qnn_context_priority": "high"]
     case .coreML, .cpu: [:]
     }
   }
 
   /// A session of `unit` on `model`, with today's options: the performance
   /// mode is a setting, not part of the artifact.
-  func plan(_ unit: OrtUnit, model: URL, cache: URL?) -> SessionPlan {
+  func plan(_ unit: OrtUnit, model: URL, cache: URL?, native: Bool? = nil) -> SessionPlan {
     switch unit {
-    case .coreML(let units): SessionPlan(model: model, computeUnits: units, cacheDirectory: cache)
+    case .coreML(let units): SessionPlan(model: model, computeUnits: units, cacheDirectory: cache, native: native)
     case .htp: SessionPlan(model: model, provider: "QNN", options: providerOptions(unit), label: "QNN(htp)", usesNeuralEngine: true)
     case .qnnGPU: SessionPlan(model: model, provider: "QNN", options: providerOptions(unit), label: "QNN(gpu)", usesGPU: true)
     case .cpu: SessionPlan(model: model, provider: nil, threads: HostChip.cpuThreads, label: "CPU")
@@ -198,7 +278,8 @@ public final class OrtBackend: EngineBackend {
     manifest.map { entry in
       plan(
         OrtUnit(entry: entry)!, model: artifact.appending(path: entry["model"] as! String),
-        cache: (entry["cache"] as? String).map { artifact.appending(path: $0, directoryHint: .isDirectory) })
+        cache: (entry["cache"] as? String).map { artifact.appending(path: $0, directoryHint: .isDirectory) },
+        native: entry["native"] as? Bool)
     }
   }
 
@@ -210,14 +291,14 @@ public final class OrtBackend: EngineBackend {
     try Artifact.build(artifact, metaExtra: metaExtra, report: report) { staged in
       try FileManager.default.createDirectory(at: staged, withIntermediateDirectories: true)
       report("patch", 0, profile.usesCoreML ? "preparing the model for CoreML" : "preparing the model")
-      let prepared = try preparer.prepare(model: model, into: staged, layout: profile.layout) {
+      let prepared = try preparer.prepare(
+        model: model, into: staged, layout: profile.layout, policyOnNeuralEngine: profile.policyOnNeuralEngine,
+        prescaleLayerNorm: profile.prescaleLayerNorm, visionWeightLimit: profile.visionWeightLimit
+      ) {
         CoreMLPreparation.cacheKey(stem: artifact.deletingPathExtension().lastPathComponent, part: $0)
       }
       log.info("prepared \(model.lastPathComponent): \(prepared.summary)")
-      let sessions = profile.sessions
-      guard prepared.parts.map(\.name) == sessions.map(\.name) else {
-        throw HostError.failed("the preparation wrote \(prepared.parts.map(\.name)), expected \(sessions.map(\.name))")
-      }
+      let sessions = try OrtBackend.sessions(for: prepared.parts.map(\.name), profile.sessions)
       report("patch", 1, "prepared")
 
       let took = (expect["compile_seconds"] as? NSNumber)?.doubleValue ?? OrtBackend.expectedCompileSeconds
@@ -297,17 +378,21 @@ public final class OrtBackend: EngineBackend {
       let (stage, frac, msg) = progress.tick(elapsed: elapsed)
       report(stage, frac, msg)
     }
-    let engine = try Ticker.during(interval: 2, tick) {
-      try OrtEngine(plans: plans(staged, manifest), device: deviceTag(), keepAlive: false, keepCPUWarm: false)
-    }
-    defer { engine.close() }
-    let (converted, compiled) = progress.measure()
-    let compileSeconds = Date().timeIntervalSince(engineStarted)
-    report("convert", 1, "converted \(formatBytes(converted))")
-    report("compile", 1, "compiled in \(Int(compileSeconds.rounded())) s")
-    // Prove it runs before calling it built.
-    try engine.run()
-    engine.close()
+    let sessions = plans(staged, manifest)
+    // The engine is gone before the native probe below loads a model again.
+    let (providers, converted, compiled, compileSeconds) = try {
+      let engine = try Ticker.during(interval: 2, tick) {
+        try OrtEngine(plans: sessions, device: deviceTag(), keepAlive: false, keepCPUWarm: false, nativeCoreML: false)
+      }
+      defer { engine.close() }
+      let (converted, compiled) = progress.measure()
+      let compileSeconds = Date().timeIntervalSince(engineStarted)
+      report("convert", 1, "converted \(formatBytes(converted))")
+      report("compile", 1, "compiled in \(Int(compileSeconds.rounded())) s")
+      // Prove it runs before calling it built.
+      try engine.run()
+      return (engine.providers, converted, compiled, compileSeconds)
+    }()
     // A load reads only the compiled model, so the MLProgram onnxruntime
     // converted each session to is dead weight beside it: on an M1 Pro with
     // 1.29.0 the artifact went from 2.2 GB to 1.4 GB, loading in 0.5 s with
@@ -316,12 +401,67 @@ public final class OrtBackend: EngineBackend {
     if freed > 0 {
       log.info("removed \(formatBytes(freed)) of converted model the compiled one replaces")
     }
-    var meta = OrtArtifact.meta(self, manifest: manifest, providers: engine.providers, model: model, started: started)
+    // Whether each CoreML session loads natively, decided once here and kept
+    // in sessions.json: a load skips the probe for one recorded false. A cache
+    // from before this (no "native") is probed at every load.
+    var updatedManifest = manifest
+    for (index, plan) in sessions.enumerated() where plan.provider == "CoreML" {
+      updatedManifest[index]["native"] = CoreMLSession.loadsNatively(plan)
+    }
+    try OrtArtifact.writeManifest(updatedManifest, in: staged)
+    var meta = OrtArtifact.meta(self, manifest: updatedManifest, providers: providers, model: model, started: started)
+    if let limit = profile.visionWeightLimit {
+      meta["vision_weight_limit"] = limit
+    }
+    let placement = placements(staged, manifest)
+    if !placement.isEmpty {
+      meta["placement"] = placement
+    }
     meta["convert_bytes"] = converted
     meta["compile_bytes"] = compiled
     meta["compile_seconds"] = pythonRound(compileSeconds, 1)
     meta["freed_bytes"] = freed
     return meta
+  }
+
+  /// Where CoreML plans to run each session, logged and kept in the sidecar:
+  /// the only place a session the Neural Engine's compiler has stopped taking
+  /// shows, short of a benchmark.
+  private func placements(_ staged: URL, _ manifest: [[String: Any]]) -> [[String: Any]] {
+    var entries: [[String: Any]] = []
+    for entry in manifest {
+      guard case .coreML(let units) = OrtUnit(entry: entry), let cache = entry["cache"] as? String,
+        let placement = CoreMLPlacement.read(cache: staged.appending(path: cache, directoryHint: .isDirectory), units: units)
+      else { continue }
+      let session = (entry["model"] as? String).map { ($0 as NSString).deletingPathExtension } ?? cache
+      log.info("placement, \(placement.summary(session: session, wantsNeuralEngine: units.contains("NeuralEngine") || units == "ALL"))")
+      entries.append(placement.entry(session: session))
+    }
+    return entries
+  }
+
+  /// Each prepared part's session, in order: the profile's own, or for a
+  /// trunk in pieces (vision, vision2, ...) the vision session's unit for
+  /// every piece.
+  static func sessions(for parts: [String], _ named: [(name: String, unit: OrtUnit)]) throws -> [(name: String, unit: OrtUnit)] {
+    let sessions = parts.compactMap { part in
+      named.first { $0.name == part || ($0.name == "vision" && part.hasPrefix("vision")) }.map { (name: part, unit: $0.unit) }
+    }
+    let kinds = parts.map { $0.hasPrefix("vision") ? "vision" : $0 }.reduce(into: [String]()) { if $0.last != $1 { $0.append($1) } }
+    guard sessions.count == parts.count, kinds == named.map(\.name) else {
+      throw HostError.failed("the preparation wrote \(parts), expected \(named.map(\.name))")
+    }
+    return sessions
+  }
+
+  /// Whether an artifact prepared before the trunk was cut holds it as one
+  /// vision model of more than `limit` bytes. Its file is the weights and
+  /// the graph, so a piece within the limit is never mistaken for one: the
+  /// graph is a few MB, and the margin 64.
+  static func oneOversizedTrunk(_ artifact: URL, _ manifest: [[String: Any]], limit: Int64) -> Bool {
+    let vision = manifest.compactMap { $0["model"] as? String }.filter { $0.hasPrefix("vision") }
+    guard vision.count == 1 else { return false }
+    return Files.size(of: artifact.appending(path: vision[0])) > limit + 64_000_000
   }
 
   // MARK: load
@@ -337,9 +477,15 @@ public final class OrtBackend: EngineBackend {
       let contents = (try? FileManager.default.contentsOfDirectory(atPath: artifact.appending(path: cache, directoryHint: .isDirectory).path)) ?? []
       return contents.isEmpty ? "the CoreML cache for \(entry["model"] as? String ?? cache) is empty" : nil
     }
+    if let limit = profile.visionWeightLimit, (meta["vision_weight_limit"] as? NSNumber)?.int64Value != limit,
+      OrtBackend.oneOversizedTrunk(artifact, manifest, limit: limit)
+    {
+      throw ArtifactInvalid(
+        "\(artifact.lastPathComponent): its vision trunk is one piece of over \(limit / 1_000_000) MB, which the Neural Engine does not take here")
+    }
     let what = profile.usesCoreML ? "the CoreML model" : "the model"
     let (engine, seconds) = try Artifact.load(artifact, meta: meta, what: what, report: report) {
-      try OrtEngine(plans: plans(artifact, manifest), device: deviceTag(), keepAlive: keepAlive, keepCPUWarm: keepCPUWarm)
+      try OrtEngine(plans: plans(artifact, manifest), device: deviceTag(), keepAlive: keepAlive, keepCPUWarm: keepCPUWarm, nativeCoreML: nativeCoreML)
     }
     log.info("onnxruntime sessions on \(profile.rawValue) in \(String(format: "%.1f", seconds)) s: \(engine.providers.joined(separator: " then "))")
     return engine

@@ -17,6 +17,8 @@ final class Session: @unchecked Sendable {
   private var lastSeq: UInt32 = 0
   private(set) var request: Request?
   private(set) var frames = 0
+  /// The frames this session served, for its summary when it ends.
+  private var trips = SessionTrips()
   /// Has this connection reported a link? At once for a connection someone
   /// made, on the first message over USB (`MessageLink.connectsOnOpen`). A
   /// session that ends unannounced was a gadget nobody on the comma served.
@@ -24,8 +26,10 @@ final class Session: @unchecked Sendable {
   /// How the link is carried: the transport's view until the comma's hello
   /// says better.
   private(set) var medium: LinkMedium?
+  /// The name the comma's hello gave, for the link event.
+  private var helloName: String?
   /// Hears the link event when the session announces it (`first`), and
-  /// again when a later hello changes its medium.
+  /// again when a later hello changes its medium or name.
   var onLink: ((_ event: LinkEvent, _ first: Bool) -> Void)?
   /// Hears every message that arrives, before it is handled, and the push of
   /// a finished build (on the job's thread).
@@ -59,6 +63,11 @@ final class Session: @unchecked Sendable {
   }
 
   var peer: String { transport.peer }
+  /// Who said hello here, as the log names them.
+  var who: String { client.isEmpty ? "an unnamed client" : client }
+
+  /// One line on what this session served, or nil when it served nothing.
+  var summary: String? { trips.summary }
 
   // MARK: plumbing
 
@@ -107,7 +116,7 @@ final class Session: @unchecked Sendable {
   // MARK: the loop
 
   var linkEvent: LinkEvent {
-    LinkEvent(state: .connected, detail: "", peer: peer, medium: medium?.rawValue)
+    LinkEvent(state: .connected, detail: "", peer: peer, medium: medium?.rawValue, client: helloName)
   }
 
   private func announce() {
@@ -128,7 +137,7 @@ final class Session: @unchecked Sendable {
           // Over USB the first message is the hello: the link is announced
           // once, with what it says, rather than twice.
           if message.msgType == Wire.Msg.helloReq.rawValue {
-            _ = adopt(helloMedium(message))
+            _ = adopt(hello: Session.helloClient(message))
           }
           announce()
         }
@@ -159,10 +168,21 @@ final class Session: @unchecked Sendable {
       try error(message.seq, "unknown_message", "type \(message.msgType)")
       return
     }
+    if message.viaDatagram {
+      // Only frames come as datagrams, whole or as an image ahead and the
+      // request after it, and those never repeat (FrameDatagrams drops a seq
+      // at or below the last it finished). Their seqs are left out of
+      // lastSeq: a TCP message sent before a frame can arrive after it.
+      switch type {
+      case .inferReq: try onInfer(message)
+      case .framePart: onFramePart(message)
+      default: break
+      }
+      return
+    }
     if type == .helloReq {
       // A hello means "a new client process", answered whatever the seq says.
-      greet(message)
-      try onHello(message)
+      try onHello(message, client: greet(message))
       return
     }
     // Seqs never repeat on a connection, so anything at or below the last one
@@ -180,8 +200,80 @@ final class Session: @unchecked Sendable {
     case .uploadDone: try onUploadDone(message)
     case .stateReq: try onState(message)
     case .shutdownReq: try onShutdown(message)
+    case .leave: onLeave(message)
+    case .framePart: onFramePart(message)
+    case .frameSum: try onFrameSum(message)
     default: try error(message.seq, "unknown_message", "type \(message.msgType)")
     }
+  }
+
+  /// Whether a vision trunk that would not start ahead has been logged.
+  private var aheadFailed = false
+
+  /// The engine a frame of this session's goes to: the model it asked for,
+  /// and not while a benchmark has the inputs. Caller holds `host.lock`.
+  private func serving() -> Loaded? {
+    let (sha, skip) = wanted()
+    guard let loaded = host.loaded, loaded.sha256 == sha, loaded.spec.frameSkip == skip, !host.benchmarking else { return nil }
+    return loaded
+  }
+
+  /// FRAME_PART: stage the pieces where they go in the frame. No reply; a
+  /// piece that does not fit is logged, and the INFER_REQ then finds the
+  /// frame short and says BAD_SHAPE. Parts are a frame's, so they go only
+  /// where its INFER_REQ would.
+  private func onFramePart(_ message: Message) {
+    host.lock.lock()
+    defer { host.lock.unlock() }
+    guard let loaded = serving() else { return }
+    // A frame on its way is a client at work: the idle warm run would write
+    // zeros over it (EngineHost.warmIfIdle).
+    host.lastSeenAt = ProcessInfo.processInfo.systemUptime
+    stageParts(message.payload, loaded)
+  }
+
+  /// A FRAME_PART's body, staged. Caller holds `host.lock`. Which frame is
+  /// arriving and how much of it has come is the staging's to know
+  /// (`Arriving`), not the session's.
+  private func stageParts(_ payload: UnsafeRawBufferPointer, _ loaded: Loaded) {
+    guard let part = Wire.FramePart(payload) else { return }
+    let staging = loaded.staging
+    staging.arriving.begin(frame: part.frameID, total: part.total, restart: part.restart)
+    let whole = staging.arriving.complete(part.frameID)
+    let broken = staging.arriving.broken
+    do {
+      try part.pieces { offset, bytes, count in try staging.stage(part: bytes, offset: offset, count: count) }
+    } catch {
+      // once a frame: every later piece of a broken frame is refused too
+      if !broken {
+        log.warning("frame \(part.frameID) will not complete: \(String(describing: error))")
+      }
+      return
+    }
+    // once, as the last byte lands: a part that brings nothing new starts nothing
+    guard !whole, staging.arriving.complete(part.frameID) else { return }
+    do {
+      if try staging.frameStaged() {
+        trips.ahead += 1
+      }
+    } catch {
+      if !aheadFailed {
+        aheadFailed = true
+        log.warning("the vision trunk did not start ahead of its request: \(String(describing: error))")
+      }
+    }
+  }
+
+  private func onFrameSum(_ message: Message) throws {
+    host.lock.lock()
+    let sums = host.loaded?.staging.frameSum()
+    let staged = host.loaded?.staging.arriving.staged ?? 0
+    host.lock.unlock()
+    var out = [UInt64](repeating: 0, count: 3)
+    out[0] = (sums?.0 ?? 0).littleEndian
+    out[1] = (sums?.1 ?? 0).littleEndian
+    out[2] = UInt64(staged).littleEndian
+    try out.withUnsafeBytes { try send(.frameSumResp, seq: message.seq, parts: [$0]) }
   }
 
   private func wanted() -> (String?, Int?) {
@@ -189,10 +281,18 @@ final class Session: @unchecked Sendable {
     return (request.sha256, request.frameSkip)
   }
 
-  /// What a hello's `client.link` says the link is, if anything.
-  private func helloMedium(_ message: Message) -> LinkMedium? {
-    let client = JSONLine.decode(message.payload)?["client"] as? [String: Any]
-    return LinkMedium(link: client?["link"] as? [String: Any])
+  /// A hello's `client`: who is calling and what its link is.
+  private static func helloClient(_ message: Message) -> [String: Any]? {
+    JSONLine.decode(message.payload)?["client"] as? [String: Any]
+  }
+
+  /// Takes a hello's name, and its link's medium (`adopt(_:)`). Whether
+  /// either changed.
+  private func adopt(hello client: [String: Any]?) -> Bool {
+    let name = (client?["name"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+    let renamed = name != helloName
+    helloName = name
+    return adopt(LinkMedium(link: client?["link"] as? [String: Any])) || renamed
   }
 
   /// Takes the hello's word on the link where it says more: the cable's
@@ -205,31 +305,36 @@ final class Session: @unchecked Sendable {
     return true
   }
 
-  private func greet(_ message: Message) {
-    var who = ""
-    if let object = JSONLine.decode(message.payload), let d = object["client"] as? [String: Any] {
-      let name = (d["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "client"
-      let nonce = d["nonce"].map { "\($0)" } ?? "?"
-      who = "\(name)/\(nonce)"
-    }
-    if adopt(helloMedium(message)), announced {
+  /// Starts the session over for the hello's client, which it returns.
+  private func greet(_ message: Message) -> [String: Any]? {
+    let hello = Session.helloClient(message)
+    if adopt(hello: hello), announced {
       onLink?(linkEvent, false)
     }
-    if !client.isEmpty && who != client {
-      log.info("session handed from \(client) to \(who.isEmpty ? "an unnamed client" : who)")
+    var who = ""
+    if let hello {
+      who = "\(helloName ?? "client")/\(hello["nonce"].map { "\($0)" } ?? "?")"
     }
+    let previous = client
     client = who
+    if !previous.isEmpty && previous != client {
+      log.info("session handed from \(previous) to \(self.who)")
+    }
     greeted = true
     lastSeq = message.seq
     request = nil
     frames = 0
     host.lock.lock()
     host.loaded?.staging.newClient()
+    // frame ids start over with the client: an earlier one's parts are not this one's
+    host.loaded?.staging.arriving.clear()
+    host.lastSeenAt = ProcessInfo.processInfo.systemUptime
     host.lock.unlock()
-    log.info("hello from \(who.isEmpty ? "an unnamed client" : who) (seq \(message.seq))")
+    log.info("hello from \(self.who) (seq \(message.seq))")
+    return hello
   }
 
-  private func onHello(_ message: Message) throws {
+  private func onHello(_ message: Message, client hello: [String: Any]?) throws {
     let (sha, skip) = wanted()
     var response: [String: Any] = [
       "protocol": Int(Wire.version),
@@ -241,9 +346,24 @@ final class Session: @unchecked Sendable {
       // 0 unless the host really suspends: the comma then holds the gadget
       // for the whole park instead of letting go for a box that never sleeps.
       "sleep_after": host.hooks.sleepAfter,
+      // The newer of this server's pick and the comma's; a comma whose own
+      // pick is older takes this one (PickStore).
+      "pick": PickStore.wire(host.picks.meet(hello?["pick"] as? [String: Any])),
+      // Whether a model neither end has is downloaded here when the comma asks:
+      // a comma parked without this server fetches a new pick itself only if not.
+      "fetches": host.fetcher?.canFetch ?? false,
+      // Frames may come in parts ahead of their request (FRAME_PART): a comma
+      // sends them only to a server that says so.
+      "frame_parts": true,
     ]
     for (key, value) in host.backend.describe() {
       response[key] = value
+    }
+    // Over a phone's cable, frames may come as datagrams: a new token each
+    // hello, so pieces of the last session's frames count for nothing
+    if let offer = transport.offerDatagrams() {
+      response["frame_port"] = Int(offer.port)
+      response["frame_token"] = Int(offer.token)
     }
     try sendJSON(.helloResp, seq: message.seq, response)
   }
@@ -270,7 +390,7 @@ final class Session: @unchecked Sendable {
       return
     }
     let skip = (d["frame_skip"] as? NSNumber)?.intValue ?? ModelConstants.defaultFrameSkip
-    let request = try Request(sha256: sha, nbytes: nbytes, frameSkip: skip)
+    let request = try Request(sha256: sha, nbytes: nbytes, frameSkip: skip, fetch: (d["fetch"] as? Bool) ?? false, ref: d["ref"] as? String)
     self.request = request
     try sendJSON(.engineResp, seq: message.seq, host.request(request, session: self))
   }
@@ -335,14 +455,20 @@ final class Session: @unchecked Sendable {
   /// the write waits for the comma to read, and nothing else that needs the
   /// host (status, a build's progress, the control channel) should wait with it.
   private func onInfer(_ message: Message) throws {
-    let (sha, skip) = wanted()
     host.lock.lock()
-    guard let loaded = host.loaded, loaded.sha256 == sha, loaded.spec.frameSkip == skip, !host.benchmarking else {
+    guard let loaded = serving() else {
       host.lock.unlock()
       try respond(message.seq, InferReply(status: .notReady))
       return
     }
-    let reply = infer(loaded, message)
+    guard let reply = infer(loaded, message) else {
+      // A frame that came as datagrams and is not all here: dropped, as one
+      // sent whole is when a piece of it is lost (FrameDatagrams). The comma
+      // never gets its reply and publishes its last output again.
+      host.lock.unlock()
+      trips.lost += 1
+      return
+    }
     host.lock.unlock()
 
     let state: Data? = reply.wantsState ? host.telemetry.json() : nil
@@ -362,6 +488,7 @@ final class Session: @unchecked Sendable {
     guard reply.ran else { return }
     let sendUs = microseconds(since: sendStarted)
     frames += 1
+    trips.record(totalUs: reply.totalUs)
     if reply.totalUs > FrameStats.slowUs || sendUs > 10_000 {
       log.warning(
         "slow frame \(reply.frameID): gpu \(Double(reply.gpuUs) / 1000) queue \(Double(reply.queueUs) / 1000) total \(Double(reply.totalUs) / 1000) send \(Double(sendUs) / 1000) ms"
@@ -414,18 +541,36 @@ final class Session: @unchecked Sendable {
     }
   }
 
-  /// The frame itself: stage, run, read the output back. Caller holds `host.lock`.
-  private func infer(_ loaded: Loaded, _ message: Message) -> InferReply {
+  /// The frame itself: stage, run, read the output back. Caller holds
+  /// `host.lock`. Nil for a frame to say nothing about: a request that came
+  /// as a datagram for an image that did not all arrive.
+  private func infer(_ loaded: Loaded, _ message: Message) -> InferReply? {
     let started = DispatchTime.now().uptimeNanoseconds
+    host.lastSeenAt = ProcessInfo.processInfo.systemUptime
     let layout = loaded.staging.layout
-    guard message.payload.count == layout.requestBytes else {
+    guard message.payload.count >= Wire.inferReqSize, let base = message.payload.baseAddress else {
+      return InferReply(status: .badShape)
+    }
+    let frameID = UInt32(littleEndian: base.loadUnaligned(as: UInt32.self))
+    let flags = Wire.Flag(rawValue: UInt32(littleEndian: base.loadUnaligned(fromByteOffset: 4, as: UInt32.self)))
+    let streamed = flags.contains(.framePreloaded)
+    let fixed = layout.requestBytes - (streamed ? layout.warpedBytes : 0)
+    guard message.payload.count == fixed || (streamed && message.payload.count >= fixed + Pinned.framePartSize) else {
       // The offsets below come from the spec, not the wire: a client on
       // another model would have its scalars read out of the image.
       return InferReply(status: .badShape)
     }
-    let base = message.payload.baseAddress!
-    let frameID = UInt32(littleEndian: base.loadUnaligned(as: UInt32.self))
-    let flags = Wire.Flag(rawValue: UInt32(littleEndian: base.loadUnaligned(fromByteOffset: 4, as: UInt32.self)))
+    if streamed {
+      if message.payload.count > fixed {
+        // the frame's last rows ride behind the request, as a FRAME_PART's body
+        stageParts(UnsafeRawBufferPointer(rebasing: message.payload[fixed...]), loaded)
+      }
+      // every byte of this frame, once, and nothing written over it since
+      guard loaded.staging.arriving.complete(frameID) else {
+        // over datagrams a piece can be lost on the way, and the frame with it
+        return message.viaDatagram ? nil : InferReply(frameID: frameID, status: .badShape)
+      }
+    }
     if flags.contains(.resetQueues) {
       loaded.staging.reset()
     }
@@ -437,7 +582,11 @@ final class Session: @unchecked Sendable {
     do {
       // The packed floats stay where they arrived: every cast and copy of
       // them reads unaligned, so they need no aligned copy first.
-      try loaded.staging.stage(warped: warped, packed: warped + layout.warpedBytes)
+      if streamed {
+        try loaded.staging.stage(packed: warped)
+      } else {
+        try loaded.staging.stage(warped: warped, packed: warped + layout.warpedBytes)
+      }
       queueUs = microseconds(since: started)
       try loaded.engine.run()
     } catch {
@@ -494,6 +643,41 @@ final class Session: @unchecked Sendable {
     host.emit(.shutdownRequested(reason: reason))
   }
 
+  /// The comma says why it stops using the link, and what it measured over
+  /// it: the whole frame as modeld waited on it, which this end never sees.
+  /// Logged next to this session's own numbers; nothing is sent back.
+  private func onLeave(_ message: Message) {
+    let d = JSONLine.decode(message.payload) ?? [:]
+    let reason: String
+    switch (d["reason"] as? String).flatMap(LeaveReason.init(rawValue:)) {
+    case .behind: reason = "modeld fell behind the large model"
+    case .lost: reason = "the comma lost the link"
+    case .stopped: reason = "modeld stopped"
+    case .provisioned: reason = "the provisioning run finished"
+    case nil: reason = d["reason"] as? String ?? "no reason given"
+    }
+    var line = "\(who) is leaving: \(reason)"
+    func number(_ key: String) -> Double? { (d[key] as? NSNumber)?.doubleValue }
+    if let frames = number("frames") {
+      line += "; the comma measured \(Int(frames)) frames"
+      if let span = number("span_s") { line += " in \(span) s" }
+      if let p50 = number("p50_ms"), let p99 = number("p99_ms"), let max = number("max_ms") {
+        line += ": whole frame p50 \(p50) p99 \(p99) max \(max) ms"
+      }
+      if let server = number("server_ms") { line += ", server \(server) ms" }
+      if let over = number("over") { line += ", \(Int(over)) over 50 ms" }
+      // a frame whose reply was late published the one before it again; a
+      // shadowed frame went out with the small model driving, never waited for
+      if let held = number("held"), held > 0 { line += ", \(Int(held)) held" }
+      if let shadowed = number("shadowed"), shadowed > 0 { line += "; \(Int(shadowed)) more ran with the small model driving" }
+    }
+    if let drops = number("drops"), let lags = number("lags") {
+      line += "; handed back for a lost link \(Int(drops)) and for lag \(Int(lags)) times this drive"
+    }
+    log.warning(line)
+    if let summary { log.info("this session served \(summary)") }
+  }
+
   private func onState(_ message: Message) throws {
     let (sha, skip) = wanted()
     let status = host.status(sha, frameSkip: skip)
@@ -503,6 +687,53 @@ final class Session: @unchecked Sendable {
     response["loaded"] = host.loadedSHA() ?? NSNull()
     response["frames_served"] = frames
     try sendJSON(.stateResp, seq: message.seq, response)
+  }
+}
+
+/// The frames one session served: a count, the slow ones, and a 1 ms
+/// histogram of the server's total, so p50 and p99 cost a bucket increment a
+/// frame and nothing on the hot path allocates.
+/// Why a comma stops using the link, as its LEAVE says it: the Python's
+/// protocol.LEAVE_REASONS, pinned as Pinned.leaveReasons.
+enum LeaveReason: String, CaseIterable {
+  case behind, lost, stopped, provisioned
+}
+
+struct SessionTrips {
+  private var buckets = [UInt32](repeating: 0, count: 1001)
+  private var count = 0
+  private var slow = 0
+  private var maxUs: UInt32 = 0
+  private let started = ProcessInfo.processInfo.systemUptime
+  /// Frames whose engine started on the frame before its request came.
+  var ahead = 0
+  /// Requests that came as datagrams for an image ahead that did not all arrive.
+  var lost = 0
+
+  mutating func record(totalUs: UInt32) {
+    count += 1
+    if totalUs > FrameStats.slowUs { slow += 1 }
+    if totalUs > maxUs { maxUs = totalUs }
+    buckets[min(1000, Int(totalUs / 1000))] += 1
+  }
+
+  /// The value at `fraction` of the sorted frames, as FrameStats takes p99.
+  private func percentile(_ fraction: Double) -> Int {
+    let wanted = Int(fraction * Double(count - 1)) + 1
+    var seen = 0
+    for (ms, n) in buckets.enumerated() {
+      seen += Int(n)
+      if seen >= wanted { return ms }
+    }
+    return 1000
+  }
+
+  var summary: String? {
+    guard count > 0 else { return nil }
+    let held = Int((ProcessInfo.processInfo.systemUptime - started).rounded())
+    let early = ahead > 0 ? ", \(ahead) with the vision trunk started ahead of the request" : ""
+    let short = lost > 0 ? ", \(lost) dropped with an image ahead that did not all arrive" : ""
+    return "\(count) frames in \(held) s, total p50 \(percentile(0.5)) p99 \(percentile(0.99)) max \(maxUs / 1000) ms, \(slow) slow\(early)\(short)"
   }
 }
 

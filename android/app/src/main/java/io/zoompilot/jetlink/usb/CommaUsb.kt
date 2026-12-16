@@ -69,6 +69,16 @@ class CommaUsb(private val context: Context) {
         attach(device)
     }
 
+    /** Android's answer to the permission prompt: a refusal is not asked again until the comma is plugged in again. */
+    @Synchronized
+    fun permissionResult(granted: Boolean) {
+        if (granted) {
+            connect()
+        } else {
+            fail("Jetlink was not allowed to use the comma; plug it in again to be asked again")
+        }
+    }
+
     private fun attach(device: UsbDevice) {
         disconnect()
         val iface = linkInterface(device) ?: return fail("the comma's gadget has no vendor interface")

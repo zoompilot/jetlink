@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Jetlink installer, for an NVIDIA Jetson or a Linux PC with an NVIDIA GPU.
+# Jetlink installer, for an NVIDIA Jetson or a Linux PC with an NVIDIA, AMD or
+# Intel GPU.
 #
 #   curl -fsSL https://raw.githubusercontent.com/zoompilot/jetlink/main/install.sh | bash
 #
-# It checks the computer, asks a few questions, installs NVIDIA's TensorRT if
-# it is missing, gets the Jetlink server, and starts it at boot. Running it
+# It checks the computer, asks a few questions, installs what runs the model
+# if it is missing (NVIDIA's TensorRT; for an AMD or Intel GPU, the Vulkan
+# driver and Google's LiteRT), gets the Jetlink server, and starts it at boot. Running it
 # again is safe: it offers to keep your answers and brings everything up to
 # date. An install that ran the server in Docker moves to the native server
 # and keeps its answers, models and engines. Afterwards the `jetlink` command
@@ -21,7 +23,8 @@
 #   --set KEY=VALUE  change one answer and apply it, asking nothing and keeping
 #                    the installed server; repeatable. On a Jetson:
 #                    power=always|switched, comma_poweroff=yes|no,
-#                    desktop=on|off. On a PC: autostart=yes|no
+#                    desktop=on|off, swap=on|off, power_mode=fastest|NAME,
+#                    clocks=on|off, gpu_max=full|MHZ. On a PC: autostart=yes|no
 #
 # Everything runs from main(), called on the last line, so a download cut off
 # part way through runs nothing, and nothing reading stdin can eat the script.
@@ -53,13 +56,14 @@ SHARE=share/jetlink
 # released, but a bench has it): a move from Docker saves these, and a failed
 # one puts them back
 DOCKER_ERA_UNITS="$UNIT.service $UNIT.service.d jetlink-poweroff.path jetlink-poweroff.service jetlink-web.service jetlink-web.service.d"
-# jetson_clocks at boot, once nvpmodel has set the power mode. Up to 0.7.4 a
-# drop-in ran it before each server start, which held the server back until
-# nvpmodel ran; an install that has the drop-in loses it
+# jetson_clocks at boot, as v0.9.0 and older ran it (a unit) and 0.7.4 and
+# older (a drop-in): the server sets the clocks itself now, so both go
 CLOCKS_UNIT=jetlink-clocks.service
 CLOCKS_DROPIN="$UNIT_DIR/$UNIT.service.d/20-jetson-clocks.conf"
-# on a Jetson the server waits for the GPU's driver instead
+# on a Jetson the server waits for the GPU's driver instead, and on a PC with
+# an AMD or Intel GPU for that card's
 GPU_DROPIN="$UNIT_DIR/$UNIT.service.d/20-jetson-gpu.conf"
+DRM_DROPIN="$UNIT_DIR/$UNIT.service.d/20-gpu.conf"
 WAKE_RULE=/etc/udev/rules.d/99-jetlink-usb-wakeup.rules
 JOURNALD_DROPIN=/etc/systemd/journald.conf.d/60-jetlink.conf
 # the last release that ran in Docker: `jetlink update --ref` it to go back
@@ -70,10 +74,19 @@ MIN_CC=75
 # the server is built on Ubuntu 22.04 (JetPack 6's), and runs on no older glibc
 GLIBC_MIN=2.35
 MIN_DISK_GB=15
-SWAP_GB=8
+# Building the largest model's engine: what it holds besides TensorRT's
+# workspace, what the system and a desktop keep, and the margin on top
+# (installation-reference.md, Swap, has the measurements)
+BUILD_MB=5800 SYSTEM_MB=2048 SWAP_MARGIN_MB=512
+# free space an installed Jetlink keeps beside its swap: one more 1.7 GB model,
+# its engine and the patched copy a build makes
+KEEP_FREE_GB=6
 # JetPack 7.2 runs the newest TensorRT the Jetson repository has, and nothing
-# older than this.
+# older than this. JetPack 7.2.0 and 7.2.1 have TensorRT 10; JetPack 7.2.2
+# (Jetson Linux 39.2.2) moved to TensorRT 11, which the server is a build of
+# its own for: the shim is compiled against one TensorRT major.
 JP7_MIN_TRT=10.16.2.10
+JP7_MIN_TRT11=11.4.1.31
 # PCs get no TensorRT package: NVIDIA's x86_64 runtime wheel of the build the
 # server is compiled against (what pip's tensorrt-cu13==11.3.0.99 fetches from
 # NVIDIA's index) is unpacked into a directory of its own, which every server
@@ -83,6 +96,17 @@ PC_TRT_WHEEL=https://pypi.nvidia.com/tensorrt-cu13-libs/tensorrt_cu13_libs-11.3.
 PC_TRT_SHA256="${JETLINK_TEST_TRT_SHA256:-cef957e0b48a525f2bcc8849742de06883cedcc6b96185b9cf0b17c9c75a858a}"
 TRT_ROOT="$SRC_ROOT/tensorrt"
 PC_TRT_DIR="$TRT_ROOT/$PC_TRT"
+# An AMD or Intel GPU runs the model through LiteRT on Vulkan (its WebGPU
+# accelerator, Dawn, on Mesa's RADV or ANV driver). libLiteRt and that
+# accelerator come from Google's ai-edge-litert wheel of the release the server
+# is built against: every CPython build of it carries the same two libraries,
+# which need only glibc 2.27. They are unpacked into a directory of their own,
+# which every server version shares and the unit names with --litert-libs.
+LITERT=2.2.0
+LITERT_WHEEL=https://files.pythonhosted.org/packages/fa/bc/c4788c401cbe1bb082cb09220b1e35ae8a8f89451b494f4e151a8c93bf4f/ai_edge_litert-2.2.0-cp312-cp312-manylinux_2_27_x86_64.whl
+LITERT_SHA256="${JETLINK_TEST_LITERT_SHA256:-4e151f07229b2f714f9b34ea42a9cacffc98953b1f6e832adee4479f6b81f50a}"
+LITERT_ROOT="$SRC_ROOT/litert"
+LITERT_DIR="$LITERT_ROOT/$LITERT"
 # free space that installing TensorRT takes, the download and the files
 # together: NVIDIA's package indexes give libnvinfer, its ONNX parser and its
 # plugins as 2.33 GB + 3.05 GB on JetPack 7.2 and 0.11 + 0.40 on 6.2; a PC's
@@ -100,10 +124,14 @@ OS_RELEASE="${JETLINK_TEST_OS_RELEASE:-/etc/os-release}"
 PKG_PATH="${JETLINK_TEST_PKG_PATH:-$PATH}"
 DT_MODEL="${JETLINK_TEST_DT_MODEL:-/proc/device-tree/model}"
 MEM_SLEEP="${JETLINK_TEST_MEM_SLEEP:-/sys/power/mem_sleep}"
+DEVFREQ="${JETLINK_TEST_DEVFREQ:-/sys/class/devfreq}"
 SECURE_BOOT="${JETLINK_TEST_SECURE_BOOT:-/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c}"
 SWAPS="${JETLINK_TEST_SWAPS:-/proc/swaps}"
+MEMINFO="${JETLINK_TEST_MEMINFO:-/proc/meminfo}"
 PROC_VERSION="${JETLINK_TEST_PROC_VERSION:-/proc/version}"
 SYSTEMD_RUN="${JETLINK_TEST_SYSTEMD_RUN:-/run/systemd/system}"
+PCI_DEVICES="${JETLINK_TEST_PCI:-/sys/bus/pci/devices}"
+VULKAN_ICDS="${JETLINK_TEST_VULKAN_ICDS:-/usr/share/vulkan/icd.d}"
 AWAKE_LOCK="${JETLINK_TEST_AWAKE_LOCK:-/run/jetlink-awake.lock}"
 EXTLINUX="${JETLINK_TEST_EXTLINUX:-/boot/extlinux/extlinux.conf}"
 EFIVARS="${JETLINK_TEST_EFIVARS:-/sys/firmware/efi/efivars}"
@@ -515,9 +543,24 @@ free_gb() {
 ARCH='' OS_ID='' OS_LIKE='' OS_VERSION_ID='' OS_NAME='' OS_FAMILY=''
 JETSON=0 L4T='' L4T_MAJOR=0 L4T_MINOR=0 JETPACK='' JP_MAJOR=0 MODEL='' WSL=0
 GPU_NAME='' DRIVER='' DRIVER_MAJOR=0 GPU_CC=0 GPU_PRESENT=0
-# FLAVOR names the server build: linux-aarch64 (Jetson) or linux-x86_64 (PC)
+# what runs the model: the unit's --backend, trt or, on a PC with an AMD or
+# Intel GPU, litert
+BACKEND=trt
+# an AMD or Intel GPU's Mesa driver (radeon, intel), PCI address and kernel
+# driver
+GPU_MESA='' GPU_SLOT='' GPU_KDRIVER=''
+# the installer's own downloads stage here; a failure removes it
+STAGE=''
+
+# an AMD or Intel GPU's runtime: LiteRT's libraries, and the Vulkan loader and
+# the vendor's Mesa driver
+LITERT_PRESENT=0 VULKAN_PRESENT=0
+# the flags that point the server at LiteRT; none for TensorRT
+LITERT_ARGS=()
+# FLAVOR names the server build: linux-aarch64 (Jetson, TensorRT 10),
+# linux-aarch64-trt11 (JetPack 7.2.2 and later) or linux-x86_64 (PC)
 FLAVOR='' PLATFORM_NAME=''
-TRT_GB=0 TRT_PRESENT=0 TRT_VERSION=''
+TRT_GB=0 TRT_PRESENT=0 TRT_VERSION='' TRT_MAJOR=10 TRT_MIN=$JP7_MIN_TRT
 # the flags that point the server at a PC's TensorRT; none on a Jetson
 TRT_ARGS=()
 DISK_GB=0
@@ -525,6 +568,11 @@ DEEP_SLEEP=0
 # 1 when the Jetson starts its desktop (stock JetPack's graphical.target)
 HAS_DESKTOP=0
 PM_BEST_ID='' PM_BEST_NAME='' PM_CURRENT=''
+# every power mode as ID:NAME and their names alone, slowest first;
+# PM_WANT_* the one to run in
+PM_MODES='' PM_NAMES='' PM_WANT_ID='' PM_WANT_NAME=''
+# the GPU's clock steps in MHz, slowest first: what gpu_max takes
+GPU_STEPS=''
 
 detect() {
   [ "$(uname -s)" = Linux ] || die "This installer is for Linux: a Jetson, or a PC running Linux." \
@@ -542,12 +590,15 @@ detect() {
   if [ -f /etc/nv_tegra_release ] || grep -qa tegra /proc/device-tree/compatible 2>/dev/null; then
     JETSON=1
     detect_jetson
-    if has_lib libnvinfer.so.10 && has_lib libnvonnxparser.so.10; then
-      TRT_PRESENT=1 TRT_VERSION="$(pkg_version libnvinfer10)"
+    if has_lib "libnvinfer.so.$TRT_MAJOR" && has_lib "libnvonnxparser.so.$TRT_MAJOR"; then
+      TRT_PRESENT=1 TRT_VERSION="$(pkg_version "libnvinfer$TRT_MAJOR")"
     fi
   else
     detect_pc
-    if [ -f "$PC_TRT_DIR/libnvinfer.so.11" ] && [ -f "$PC_TRT_DIR/libnvonnxparser.so.11" ]; then
+    if [ "$BACKEND" = litert ]; then
+      if [ -f "$LITERT_DIR/libLiteRt.so" ] && [ -f "$LITERT_DIR/libLiteRtWebGpuAccelerator.so" ]; then LITERT_PRESENT=1; fi
+      if vulkan_present; then VULKAN_PRESENT=1; fi
+    elif [ -f "$PC_TRT_DIR/libnvinfer.so.11" ] && [ -f "$PC_TRT_DIR/libnvonnxparser.so.11" ]; then
       TRT_PRESENT=1 TRT_VERSION=$PC_TRT
     fi
   fi
@@ -598,7 +649,9 @@ detect_jetson() {
     39)
       [ "$L4T_MINOR" -ge 2 ] || die "This Jetson runs Jetson Linux $L4T; Jetlink needs JetPack 7.2 (Jetson Linux 39.2) or newer." \
         "Flash JetPack 7.2.1: https://developer.nvidia.com/embedded/jetpack"
-      JP_MAJOR=7 JETPACK="JetPack 7" TRT_GB=$TRT_GB_JP7 ;;
+      JP_MAJOR=7 JETPACK="JetPack 7" TRT_GB=$TRT_GB_JP7
+      # 39.2.2 and later: TensorRT 11, and the server built for it
+      if version_ge "$rev" 2.2; then TRT_MAJOR=11 TRT_MIN=$JP7_MIN_TRT11 FLAVOR=linux-aarch64-trt11; fi ;;
     36)
       [ "$L4T_MINOR" -ge 4 ] || die "This Jetson runs JetPack 6 with Jetson Linux $L4T, which is too old." \
         "Update to JetPack 7.2.1 (recommended) or 6.2: https://developer.nvidia.com/embedded/jetpack"
@@ -611,8 +664,9 @@ detect_jetson() {
         "Flash JetPack 7.2.1 (recommended) or 6.2: https://developer.nvidia.com/embedded/jetpack" ;;
   esac
   [ "$ARCH" = aarch64 ] || die "Unexpected: a Jetson that is not aarch64 ($ARCH)."
-  # TensorRT 10 from JetPack's own package source, on both JetPacks
-  FLAVOR=linux-aarch64
+  # TensorRT from JetPack's own package source: 10 on JetPack 6 and 7.2.0/7.2.1,
+  # 11 from 7.2.2, each with the server build compiled against that major
+  FLAVOR=${FLAVOR:-linux-aarch64}
   PLATFORM_NAME="$MODEL, $JETPACK (Jetson Linux $L4T)"
 
   if grep -qw deep "$MEM_SLEEP" 2>/dev/null; then DEEP_SLEEP=1; fi
@@ -622,7 +676,7 @@ detect_jetson() {
 
 detect_power_modes() {
   command -v nvpmodel >/dev/null 2>&1 || return 0
-  local conf=/etc/nvpmodel.conf best_rank=-1 id name rank watts
+  local conf=/etc/nvpmodel.conf id name rank watts ranked=''
   [ -r "$conf" ] || return 0
   while read -r id name; do
     case "$name" in
@@ -634,12 +688,30 @@ detect_power_modes() {
         rank="${watts:-0}" ;;
       *) rank=0 ;;
     esac
-    if [ "$rank" -gt "$best_rank" ]; then
-      best_rank=$rank PM_BEST_ID=$id PM_BEST_NAME=$name
-    fi
+    ranked+="$rank $id:$name"$'\n'
   done < <(sed -n 's/.*POWER_MODEL ID=\([0-9]*\) NAME=\([^ >]*\).*/\1 \2/p' "$conf")
+  PM_MODES="$(printf '%s' "$ranked" | sort -s -n -k 1,1 | cut -d ' ' -f 2 | paste -sd ' ' -)"
+  [ -n "$PM_MODES" ] || return 0
+  # the last is the fastest
+  local best="${PM_MODES##* }"
+  PM_BEST_ID="${best%%:*}" PM_BEST_NAME="${best#*:}"
+  PM_NAMES="$(echo "$PM_MODES" | sed -E 's/(^| )[0-9]+:/\1/g')"
   PM_CURRENT="$(power_mode_now)"
+  detect_gpu_steps
   return 0
+}
+
+# The GPU's devfreq steps, in hertz there, in MHz here: what --set gpu_max
+# is checked against. Read each run, never recorded: the server rounds a cap
+# down to a step the GPU has, so a JetPack update that changes them is safe.
+detect_gpu_steps() {
+  local f hz hzs
+  for f in "$DEVFREQ"/*.gpu/available_frequencies; do
+    [ -r "$f" ] || continue
+    read -r -a hzs <"$f"
+    GPU_STEPS="$(for hz in "${hzs[@]}"; do [[ $hz =~ ^[0-9]+$ ]] && echo $((hz / 1000000)); done | sort -n -u | paste -sd ' ' -)"
+    return 0
+  done
 }
 
 power_mode_now() {
@@ -649,7 +721,7 @@ power_mode_now() {
 detect_pc() {
   [ "$ARCH" = x86_64 ] || die "On an Arm computer, Jetlink supports NVIDIA Jetson only." \
     "This one is $ARCH and does not look like a Jetson."
-  FLAVOR=linux-x86_64 TRT_GB=$TRT_GB_PC TRT_ARGS=(--tensorrt-libs "$PC_TRT_DIR")
+  FLAVOR=linux-x86_64
   local q smi=nvidia-smi
   # WSL keeps the Windows driver's tools here, not always on the PATH
   if ! command -v nvidia-smi >/dev/null 2>&1 && [ -x /usr/lib/wsl/lib/nvidia-smi ]; then smi=/usr/lib/wsl/lib/nvidia-smi; fi
@@ -663,15 +735,24 @@ detect_pc() {
     GPU_CC="$(printf '%s' "$q" | cut -d, -f3 | tr -d ' .')"
   else
     local dev
-    for dev in /sys/bus/pci/devices/*; do
+    for dev in "$PCI_DEVICES"/*; do
       if [ "$(cat "$dev/vendor" 2>/dev/null)" = 0x10de ] && grep -q '^0x03' "$dev/class" 2>/dev/null; then
         GPU_PRESENT=1
       fi
     done
     GPU_NAME="NVIDIA GPU"
   fi
-  [ "$GPU_PRESENT" = 1 ] || die "No NVIDIA GPU found." \
-    "Jetlink needs an NVIDIA GPU (GeForce RTX 20 series or newer) or a Jetson."
+  if [ "$GPU_PRESENT" = 0 ]; then
+    if [ "$WSL" = 0 ] && detect_amd_intel; then
+      BACKEND=litert LITERT_ARGS=(--litert-libs "$LITERT_DIR")
+      PLATFORM_NAME="$GPU_NAME, $OS_NAME"
+      return 0
+    fi
+    [ "$WSL" = 0 ] || die "No NVIDIA GPU found." "In Windows (WSL), Jetlink needs an NVIDIA GPU (GeForce RTX 20 series or newer)."
+    die "No NVIDIA, AMD or Intel GPU found." \
+      "Jetlink needs an NVIDIA GPU (GeForce RTX 20 series or newer), an AMD or Intel GPU, or a Jetson."
+  fi
+  TRT_GB=$TRT_GB_PC TRT_ARGS=(--tensorrt-libs "$PC_TRT_DIR")
   [[ "$DRIVER_MAJOR" =~ ^[0-9]+$ ]] || DRIVER_MAJOR=0
   [[ "$GPU_CC" =~ ^[0-9]+$ ]] || GPU_CC=0
   if [ "$GPU_CC" -gt 0 ] && [ "$GPU_CC" -lt "$MIN_CC" ]; then
@@ -682,11 +763,78 @@ detect_pc() {
   return 0
 }
 
+# An AMD or Intel GPU, found by its PCI display class. A computer with both an
+# integrated GPU and a card gets the card: an Intel GPU anywhere but 00:02.0,
+# where Intel's integrated one always is, or an AMD GPU with 2 GB or more of
+# its own memory. The server picks again from what Vulkan lists, and this one
+# is only what the installer names and checks the kernel driver of.
+detect_amd_intel() {
+  local dev vendor slot best='' best_vendor='' best_score=-1 score vram
+  for dev in "$PCI_DEVICES"/*; do
+    grep -q '^0x03' "$dev/class" 2>/dev/null || continue
+    vendor="$(cat "$dev/vendor" 2>/dev/null || true)"
+    slot="$(basename "$dev")"
+    case "$vendor" in
+      0x8086) score=0; [ "$slot" = 0000:00:02.0 ] || score=1 ;;
+      0x1002)
+        score=0
+        vram="$(cat "$dev/mem_info_vram_total" 2>/dev/null || echo 0)"
+        [[ $vram =~ ^[0-9]+$ ]] || vram=0
+        [ "$vram" -lt 2147483648 ] || score=1 ;;
+      *) continue ;;
+    esac
+    if [ "$score" -gt "$best_score" ]; then best=$dev best_vendor=$vendor best_score=$score; fi
+  done
+  [ -n "$best" ] || return 1
+  GPU_SLOT="$(basename "$best")"
+  case "$best_vendor" in 0x1002) GPU_MESA=radeon ;; *) GPU_MESA=intel ;; esac
+  if [ -L "$best/driver" ]; then GPU_KDRIVER="$(basename "$(readlink "$best/driver")")"; fi
+  local ids
+  ids="${best_vendor#0x}:$(sed 's/^0x//' "$best/device" 2>/dev/null)"
+  # lspci's name when it is installed: "Intel Corporation Battlemage G21 [Arc B580]"
+  GPU_NAME=''
+  if command -v lspci >/dev/null 2>&1; then
+    GPU_NAME="$(lspci -s "$GPU_SLOT" 2>/dev/null | sed -n '1s/^[^:]*: [^:]*: //p' | sed 's/ (rev [0-9a-f]*)$//')"
+  fi
+  if [ -z "$GPU_NAME" ]; then
+    case "$GPU_MESA" in radeon) GPU_NAME="AMD GPU ($ids)" ;; *) GPU_NAME="Intel GPU ($ids)" ;; esac
+  fi
+  return 0
+}
+
+# The Vulkan loader, and the vendor's Mesa driver beside it: radeon_icd for
+# AMD (RADV), intel_icd for Intel (ANV)
+vulkan_present() {
+  has_lib libvulkan.so.1 && compgen -G "$VULKAN_ICDS/${GPU_MESA}_icd.*.json" >/dev/null
+}
+
+# those, as this package manager names them
+vulkan_packages() {
+  case "$PKG" in
+    apt) echo libvulkan1 mesa-vulkan-drivers ;;
+    dnf) echo vulkan-loader mesa-vulkan-drivers ;;
+    pacman) echo vulkan-icd-loader "vulkan-$GPU_MESA" ;;
+    zypper) echo libvulkan1 "libvulkan_$GPU_MESA" ;;
+  esac
+}
+
 # ---------------------------------------------------------------------------
 # Answers, saved in install.conf (the questions) and server.env (what the
 # server runs with), so an update asks nothing
 
-POWER='' SLEEP_AFTER=0 POWEROFF_WITH_COMMA=0 ADD_SWAP=0 AUTOSTART=1 STATUS_PORT=5600
+POWER='' SLEEP_AFTER=0 POWEROFF_WITH_COMMA=0 AUTOSTART=1 STATUS_PORT=5600
+# swap for building the largest models: SWAP is the answer; ADD_SWAP_GB the
+# file this run adds and REMOVE_SWAP whether it removes Jetlink's; SWAP_FILE_GB
+# the file there is, SWAP_SHORT_GB what did not fit on the disk, SWAP_NEED_GB
+# all the swap the build needs here
+SWAP=on ADD_SWAP_GB=0 REMOVE_SWAP=0 SWAP_FILE_GB=0 SWAP_SHORT_GB=0 SWAP_NEED_GB=0
+# a Jetson's power mode, `fastest` or one of its mode names, and whether the
+# server holds the clocks at that mode's top while it serves (on), or leaves
+# them to NVIDIA's scaling (off)
+POWER_MODE=fastest CLOCKS=on CLOCKS_SAVED=on
+# the GPU's top clock inside that mode: `full` for the mode's own, or one of
+# its steps in MHz, lower: less power at each frame, and less coil whine
+GPU_MAX=full GPU_MAX_SAVED=full
 # 1 when the Jetson starts without its desktop; the default target changes
 # only when the answer does, so a desktop turned back on by hand stays on
 DESKTOP_OFF=0 DESKTOP_OFF_SAVED=0
@@ -727,6 +875,15 @@ load_previous() {
   CACHE_DIR="${JETLINK_CACHE_DIR:-}"
   STATUS_PORT="${JETLINK_STATUS_PORT:-$STATUS_PORT}"
   SWAP_FILE="${JETLINK_SWAP_FILE:-}"
+  SWAP="${JETLINK_SWAP:-on}"
+  # installers before the size was recorded made 8 GB
+  SWAP_FILE_GB="${JETLINK_SWAP_GB:-8}"
+  [ -n "$SWAP_FILE" ] || SWAP_FILE_GB=0
+  POWER_MODE="${JETLINK_POWER_MODE:-fastest}"
+  CLOCKS=on
+  [ "${JETLINK_CLOCKS:-on}" != off ] || CLOCKS=off
+  CLOCKS_SAVED=$CLOCKS
+  GPU_MAX="${JETLINK_GPU_MAX:-full}" GPU_MAX_SAVED="${JETLINK_GPU_MAX:-full}"
   MASKED_UNITS="${JETLINK_MASKED_UNITS:-}"
   JOURNALD_CAPPED="${JETLINK_JOURNALD_CAPPED:-0}"
   UEFI_TIMEOUT_PREV="${JETLINK_UEFI_TIMEOUT_PREV:-}"
@@ -772,7 +929,7 @@ ask_questions() {
   if [ "$JETSON" = 1 ]; then
     # always on is the recommended wiring, for a Jetson that can deep-sleep
     local prev="$POWER" def=1 choice always
-    if [ "$prev" = switched ] || { [ -z "$prev" ] && [ "$DEEP_SLEEP" = 0 ]; }; then def=2; fi
+    if [ "$prev" = switched ] || { [ -z "$prev" ] && [ "$(default_answer power)" = switched ]; }; then def=2; fi
     always="Always on ${D}(recommended)${N}: sleeps while parked, wakes when the car starts"
     [ "$DEEP_SLEEP" = 1 ] || always="Always on: stays awake while parked ${D}(this Jetson cannot sleep)${N}"
     ask_choice choice "$def" "Does the Jetson's power stay on when the car is off?" \
@@ -780,7 +937,8 @@ ask_questions() {
       "Switched: loses power with the car, boots at every start"
     if [ "$choice" = 1 ]; then
       set_always_on
-      local off offdef=y
+      local off offdef=n
+      [ "$(default_answer comma_poweroff)" = no ] || offdef=y
       [ "$prev" = always ] && [ "$POWEROFF_WITH_COMMA" = 0 ] && offdef=n
       ask_yn off "$offdef" "Let the comma turn the Jetson off to protect the car battery?" \
         "When the comma shuts down (low battery, or parked 30 hours), the Jetson turns" \
@@ -792,7 +950,8 @@ ask_questions() {
 
     # only for a Jetson that starts its desktop, or one Jetlink turned it off on
     if [ "$HAS_DESKTOP" = 1 ] || [ "$DESKTOP_OFF" = 1 ]; then
-      local desk deskdef=y
+      local desk deskdef=n
+      [ "$(default_answer desktop)" = on ] || deskdef=y
       [ "$HAD_INSTALL" = 1 ] && [ "$DESKTOP_OFF" = 0 ] && deskdef=n
       ask_yn desk "$deskdef" "Turn off the desktop? ${D}(recommended unless you use it)${N}" \
         "Jetlink doesn't need it: more memory for the models, and a faster start." \
@@ -802,7 +961,8 @@ ask_questions() {
 
     AUTOSTART=1
   else
-    local auto autodef=y
+    local auto autodef=n
+    [ "$(default_answer autostart)" = no ] || autodef=y
     [ "$AUTOSTART" = 0 ] && autodef=n
     ask_yn auto "$autodef" "Start Jetlink when this computer starts?" \
       "Otherwise, start it with: jetlink start"
@@ -838,8 +998,8 @@ choose_web_password() {
 # --set: the install it changes, and the answers it gives, checked before
 # anything is shown. It keeps the server and the source that are here, so it
 # needs no network, and the web page can run it in the car.
-SET_KEYS="On a Jetson: power=always|switched, comma_poweroff=yes|no, desktop=on|off. On a PC: autostart=yes|no."
-SET_POWER='' SET_POWEROFF='' SET_DESKTOP='' SET_AUTOSTART=''
+SET_KEYS="On a Jetson: power=always|switched, comma_poweroff=yes|no, desktop=on|off, swap=on|off, power_mode=fastest|<a mode it has>, clocks=on|off, gpu_max=full|<a GPU clock in MHz>. On a PC: autostart=yes|no."
+SET_POWER='' SET_POWEROFF='' SET_DESKTOP='' SET_SWAP='' SET_POWER_MODE='' SET_CLOCKS='' SET_GPU_MAX='' SET_AUTOSTART=''
 check_set() {
   [ ${#OPT_SET[@]} -gt 0 ] || return 0
   [ "$DOCKER_ERA" = 0 ] || die "This install runs the server in Docker, and --set changes only a native one." \
@@ -853,7 +1013,7 @@ check_set() {
     [[ $kv == ?*=* ]] || die "--set takes KEY=VALUE, not '$kv'." "$SET_KEYS"
     key="${kv%%=*}" value="${kv#*=}"
     case "$key" in
-      power|comma_poweroff|desktop)
+      power|comma_poweroff|desktop|swap|power_mode|clocks|gpu_max)
         [ "$JETSON" = 1 ] || die "--set $key is for a Jetson, and this computer is a PC." "$SET_KEYS" ;;
       autostart)
         [ "$JETSON" = 0 ] || die "--set autostart is for a PC: a Jetson always starts Jetlink." "$SET_KEYS" ;;
@@ -863,9 +1023,24 @@ check_set() {
       power=always|power=switched) SET_POWER=$value ;;
       comma_poweroff=yes|comma_poweroff=no) SET_POWEROFF=$value ;;
       desktop=on|desktop=off) SET_DESKTOP=$value ;;
+      swap=on|swap=off) SET_SWAP=$value ;;
+      clocks=on|clocks=off) SET_CLOCKS=$value ;;
+      power_mode=*)
+        [ "$value" = fastest ] || [[ " $PM_NAMES " == *" $value "* ]] \
+          || die "--set power_mode takes fastest or one of this Jetson's modes (${PM_NAMES// /, }), not '$value'."
+        # the fastest by name is the fastest
+        [ "$value" != "$PM_BEST_NAME" ] || value=fastest
+        SET_POWER_MODE=$value ;;
+      gpu_max=*)
+        [ -n "$GPU_STEPS" ] || die "--set gpu_max needs the GPU's clock steps, and this Jetson does not list them."
+        [ "$value" = full ] || { [[ $value =~ ^[0-9]+$ ]] && [[ " $GPU_STEPS " == *" $value "* ]]; } \
+          || die "--set gpu_max takes full or one of this GPU's clocks in MHz (${GPU_STEPS// /, }), not '$value'."
+        # its fastest step is no cap
+        [ "$value" != "${GPU_STEPS##* }" ] || value=full
+        SET_GPU_MAX=$value ;;
       autostart=yes|autostart=no) SET_AUTOSTART=$value ;;
       power=*) die "--set power takes always or switched, not '$value'." ;;
-      desktop=*) die "--set desktop takes on or off, not '$value'." ;;
+      desktop=*|swap=*|clocks=*) die "--set $key takes on or off, not '$value'." ;;
       *) die "--set $key takes yes or no, not '$value'." ;;
     esac
   done
@@ -897,11 +1072,35 @@ apply_set() {
         note "This Jetson starts no desktop, so there is none to turn off."
       fi ;;
   esac
+  [ -z "$SET_SWAP" ] || SWAP=$SET_SWAP
+  [ -z "$SET_POWER_MODE" ] || POWER_MODE=$SET_POWER_MODE
+  [ -z "$SET_CLOCKS" ] || CLOCKS=$SET_CLOCKS
+  [ -z "$SET_GPU_MAX" ] || GPU_MAX=$SET_GPU_MAX
   case "$SET_AUTOSTART" in
     yes) AUTOSTART=1 ;;
     no) AUTOSTART=0 ;;
   esac
   return 0
+}
+
+# The default answers here, as `--set` words: the questions offer them, and
+# the web page marks them and resets to them.
+default_answers() {
+  if [ "$JETSON" = 0 ]; then
+    echo "autostart=yes"
+  elif [ "$DEEP_SLEEP" = 1 ]; then
+    echo "power=always comma_poweroff=yes desktop=off swap=on power_mode=fastest clocks=on gpu_max=full"
+  else
+    echo "power=switched comma_poweroff=yes desktop=off swap=on power_mode=fastest clocks=on gpu_max=full"
+  fi
+}
+
+# One of them: default_answer power
+default_answer() {
+  local word
+  for word in $(default_answers); do
+    [ "${word%%=*}" != "$1" ] || echo "${word#*=}"
+  done
 }
 
 set_always_on() {
@@ -913,35 +1112,86 @@ set_always_on() {
   fi
 }
 
-# Not questions: the large models need both, so every Jetson install gets
-# them, updates included. A move from Docker keeps the Jetson as it was set up.
+# The power mode and the swap the answers name, on every Jetson install and
+# update. A move from Docker keeps the Jetson as it was set up.
 jetson_musts() {
   [ "$JETSON" = 1 ] || return 0
+  want_power_mode
   if [ -n "$PM_BEST_NAME" ]; then
     if [ "$PM_BEST_NAME" != MAXN_SUPER ] && [[ "$MODEL" == *"Orin Nano"* ]]; then
       note "This JetPack install does not offer the Orin Nano's Super modes; JetPack 7.2.1's"
       note "installer sets them up. Jetlink still works, a little slower, in $PM_BEST_NAME."
     fi
   fi
-  ADD_SWAP=0
-  if [ -n "$SWAP_FILE" ]; then
-    ADD_SWAP=1
-  elif [ "$DOCKER_ERA" = 0 ] && swap_short; then
-    if [ "$DISK_GB" -ge $((MIN_DISK_GB + SWAP_GB + 5)) ]; then
-      ADD_SWAP=1
-    else
-      note "Not enough disk space for ${SWAP_GB} GB of swap, so the 1.7 GB models may fail to prepare."
-    fi
-  fi
+  plan_swap
   return 0
 }
 
-# less than the swap the 1.7 GB models need; JetPack's zram is compressed
-# memory, not swap, and does not count
-swap_short() {
-  local kb
-  kb=$(awk 'NR > 1 && $1 !~ /zram/ {s += $3} END {printf "%d", s}' "$SWAPS" 2>/dev/null || echo 0)
-  [ "${kb:-0}" -lt $(((SWAP_GB - 1) * 1048576)) ]
+# The mode the answer names, or the fastest; one this Jetson no longer has
+# (a JetPack update renamed it) goes back to the fastest.
+want_power_mode() {
+  PM_WANT_ID=$PM_BEST_ID PM_WANT_NAME=$PM_BEST_NAME
+  [ "$POWER_MODE" != fastest ] || return 0
+  local m
+  for m in $PM_MODES; do
+    if [ "${m#*:}" = "$POWER_MODE" ]; then
+      PM_WANT_ID=${m%%:*} PM_WANT_NAME=$POWER_MODE
+      return 0
+    fi
+  done
+  [ -z "$PM_MODES" ] || note "This Jetson has no power mode $POWER_MODE now, so Jetlink uses the fastest, $PM_BEST_NAME."
+  POWER_MODE=fastest
+}
+
+# Jetlink's swap file tops up the swap this Jetson has to what building the
+# largest model needs here, and no more; turned off, the file goes. A file an
+# older installer made (8 GB) stays as it is.
+plan_swap() {
+  local need gb keep
+  ADD_SWAP_GB=0 REMOVE_SWAP=0 SWAP_SHORT_GB=0
+  need=$(swap_need_mb)
+  SWAP_NEED_GB=$(((need + 1023) / 1024))
+  if [ "$SWAP" = off ]; then
+    [ -z "$SWAP_FILE" ] || REMOVE_SWAP=1
+    return 0
+  fi
+  { [ -z "$SWAP_FILE" ] && [ "$DOCKER_ERA" = 0 ]; } || return 0
+  gb=$(((need - $(other_swap_mb) + 1023) / 1024))
+  [ "$gb" -gt 0 ] || return 0
+  # a new install needs its own room too; an installed one, room for a model
+  keep=$MIN_DISK_GB
+  [ "$HAD_INSTALL" = 0 ] || keep=$KEEP_FREE_GB
+  if [ $((DISK_GB - gb)) -ge "$keep" ]; then
+    ADD_SWAP_GB=$gb
+    return 0
+  fi
+  SWAP_SHORT_GB=$gb
+  local free_more=$((keep + gb - DISK_GB))
+  # asked for from the web page: say why nothing changed
+  [ "$SET_SWAP" != on ] || die "Not enough free disk space for $gb GB of swap: $DISK_GB GB is free, and Jetlink keeps $keep GB free besides." \
+    "Free $free_more GB and try again."
+  note "Not enough disk space for $gb GB of swap, so the 1.7 GB models may fail to build."
+  note "Free $free_more GB, then add it with: jetlink setup --set swap=on"
+}
+
+# The swap building the largest model needs here, in MB: what the build holds
+# beyond the memory the system and a desktop leave, with the margin.
+swap_need_mb() {
+  local mem free ws need
+  mem=$(awk '$1 == "MemTotal:" {printf "%d", $2 / 1024}' "$MEMINFO")
+  free=$((mem - SYSTEM_MB))
+  ws=$((free * 2 / 5))
+  [ "$ws" -ge 256 ] || ws=256
+  [ "$ws" -le 4096 ] || ws=4096
+  need=$((BUILD_MB + ws - free + SWAP_MARGIN_MB))
+  [ "$need" -gt 0 ] || need=0
+  echo "$need"
+}
+
+# The swap this computer has besides Jetlink's file, in MB. JetPack's zram is
+# compressed memory, not swap, and does not count.
+other_swap_mb() {
+  awk -v own="$SWAP_FILE" 'NR > 1 && $1 !~ /zram/ && $1 != own {s += $3} END {printf "%d", s / 1024}' "$SWAPS" 2>/dev/null || echo 0
 }
 
 # ---------------------------------------------------------------------------
@@ -952,6 +1202,17 @@ show_found() {
   if [ "$JETSON" = 1 ]; then
     good "$MODEL"
     good "$JETPACK (Jetson Linux $L4T)"
+  elif [ "$BACKEND" = litert ]; then
+    good "$GPU_NAME"
+    if [ -n "$GPU_KDRIVER" ]; then
+      good "Kernel driver $GPU_KDRIVER"
+    else
+      bad "No kernel driver for it ${D}(needs a newer kernel)${N}"
+    fi
+    good "$OS_NAME"
+    note "AMD and Intel GPUs are new in Jetlink: time a model before you drive on it (jetlink logs)."
+    [ "$OS_ID" = ubuntu ] || note "Jetlink is untested on $OS_NAME (Ubuntu is tested); please report how it goes."
+    if [ "$LITERT_PRESENT" = 1 ]; then good "LiteRT $LITERT"; fi
   else
     good "$GPU_NAME"
     if [ "$DRIVER_MAJOR" -ge "$MIN_DRIVER" ]; then
@@ -1002,10 +1263,41 @@ preflight() {
       && ! curl -fsS --max-time 15 -o /dev/null https://github.com 2>/dev/null; then
     die "No internet connection." "The installer downloads TensorRT and the Jetlink server; connect and try again."
   fi
-  if [ "$JETSON" = 0 ] && [ "$DRIVER_MAJOR" -lt "$MIN_DRIVER" ]; then
+  if [ "$JETSON" = 0 ] && [ "$BACKEND" = trt ] && [ "$DRIVER_MAJOR" -lt "$MIN_DRIVER" ]; then
     offer_driver
   fi
+  if [ "$BACKEND" = litert ]; then
+    case "$GPU_KDRIVER" in
+      amdgpu|xe|i915) ;;
+      '') offer_kernel ;;
+      *) die "The $GPU_NAME runs on the $GPU_KDRIVER kernel driver, which has no Vulkan." \
+        "Jetlink needs a GPU that amdgpu, xe or i915 drives: an AMD Radeon from 2014 on, or an Intel Arc or Xe." ;;
+    esac
+  fi
   return 0
+}
+
+# A GPU no kernel driver took: a card newer than the kernel (Intel's Arc B
+# series needs 6.12, which Ubuntu 24.04 has as its hardware enablement
+# kernel). Ubuntu's own kernel package is installed on the user's yes;
+# anywhere else the way there is the distribution's.
+offer_kernel() {
+  local pkg=''
+  [ "$OS_ID" = ubuntu ] && [ -n "$OS_VERSION_ID" ] && pkg="linux-generic-hwe-$OS_VERSION_ID"
+  [ -n "$pkg" ] || die "No kernel driver has taken the $GPU_NAME: this kernel ($(uname -r)) is older than the GPU." \
+    "Update to a newer kernel (Intel's Arc B series needs 6.12 or newer), restart, and run the installer again."
+  local go
+  ask_yn go y "No kernel driver has taken the $GPU_NAME: this kernel ($(uname -r)) is older than the GPU. Install Ubuntu's newer kernel ($pkg) now?" \
+    "A restart is needed afterwards."
+  [ "$go" = y ] || die "Jetlink cannot use the $GPU_NAME without a kernel driver for it." \
+    "Install a newer kernel ($pkg), restart, and run the installer again."
+  [ "$OPT_DRY_RUN" = 1 ] && { step "Install $pkg" true; return 0; }
+  get_root
+  apt_update
+  if ! run_step "Installing $pkg" apt_get install --install-recommends "$pkg"; then
+    die "Installing the newer kernel failed." "Install $pkg yourself, restart, and run the installer again."
+  fi
+  restart_and_rerun "The newer kernel is installed."
 }
 
 offer_driver() {
@@ -1038,7 +1330,12 @@ offer_driver() {
   [ "$OPT_DRY_RUN" = 1 ] && { step "Install NVIDIA driver $MIN_DRIVER" true; return 0; }
   get_root
   "$how"
-  heading "The NVIDIA driver is installed."
+  restart_and_rerun "The NVIDIA driver is installed."
+}
+
+# After a driver or kernel install: how to carry on once restarted.
+restart_and_rerun() {
+  heading "$1"
   say "  Restart the computer, then run the installer again:"
   if [ "$REF" = latest ]; then
     say "    curl -fsSL $RAW_URL/main/install.sh | bash"
@@ -1139,7 +1436,14 @@ show_plan() {
   if [ "$DOCKER_ERA" = 1 ]; then
     say "  • Move Jetlink out of Docker ${D}(your settings, models and engines stay)${N}"
   fi
-  if [ "$TRT_PRESENT" = 0 ]; then
+  if [ "$BACKEND" = litert ]; then
+    if [ "$VULKAN_PRESENT" = 0 ]; then
+      say "  • Install the Vulkan driver ${D}($(vulkan_packages))${N}"
+    fi
+    if [ "$LITERT_PRESENT" = 0 ]; then
+      say "  • Download Google's LiteRT $LITERT into $LITERT_DIR ${D}(21 MB)${N}"
+    fi
+  elif [ "$TRT_PRESENT" = 0 ]; then
     if [ "$JP_MAJOR" = 7 ]; then
       say "  • Install NVIDIA TensorRT from JetPack's package source ${D}(about 2.3 GB)${N}"
     elif [ "$JETSON" = 1 ]; then
@@ -1167,11 +1471,32 @@ show_plan() {
     if [ "$POWEROFF_WITH_COMMA" = 1 ]; then
       say "  • Let the comma turn the Jetson off to protect the car battery"
     fi
-    if [ "$DOCKER_ERA" = 0 ] && [ -n "$PM_BEST_ID" ] && [ "$PM_CURRENT" != "$PM_BEST_NAME" ]; then
-      say "  • Switch to the fastest power mode, $PM_BEST_NAME ${D}(may need a restart)${N}"
+    if [ "$DOCKER_ERA" = 0 ] && [ -n "$PM_WANT_ID" ] && [ "$PM_CURRENT" != "$PM_WANT_NAME" ]; then
+      if [ "$POWER_MODE" = fastest ]; then
+        say "  • Switch to the fastest power mode, $PM_WANT_NAME"
+      else
+        say "  • Switch to power mode $PM_WANT_NAME"
+      fi
     fi
-    if [ "$ADD_SWAP" = 1 ] && [ -z "$SWAP_FILE" ]; then
-      say "  • Add ${SWAP_GB} GB of swap for preparing the largest models"
+    if [ "$CLOCKS" != "$CLOCKS_SAVED" ]; then
+      if [ "$CLOCKS" = on ]; then
+        say "  • Hold the clocks at the power mode's top speed while serving"
+      else
+        say "  • Leave the clocks to NVIDIA's scaling"
+      fi
+    fi
+    if [ "$GPU_MAX" != "$GPU_MAX_SAVED" ]; then
+      if [ "$GPU_MAX" = full ]; then
+        say "  • Let the GPU run at the power mode's top speed"
+      else
+        say "  • Cap the GPU at $GPU_MAX MHz ${D}(quieter, frames run slower)${N}"
+      fi
+    fi
+    if [ "$ADD_SWAP_GB" -gt 0 ]; then
+      say "  • Add ${ADD_SWAP_GB} GB of swap, so the 1.7 GB models can be built"
+    fi
+    if [ "$REMOVE_SWAP" = 1 ]; then
+      say "  • Remove Jetlink's swap file ${D}(the 1.7 GB models may then fail to build)${N}"
     fi
     if [ "$DESKTOP_OFF" != "$DESKTOP_OFF_SAVED" ]; then
       if [ "$DESKTOP_OFF" = 1 ]; then
@@ -1219,7 +1544,7 @@ check_binary() {
   [ -f "$OPT_BINARY" ] || die "No such file: $OPT_BINARY"
   OPT_BINARY="$(cd "$(dirname "$OPT_BINARY")" && pwd)/$(basename "$OPT_BINARY")"
   case "$(basename "$OPT_BINARY")" in
-    *-linux-aarch64.tar.gz|*-linux-x86_64.tar.gz)
+    *-linux-*.tar.gz)
       [[ "$(basename "$OPT_BINARY")" == *"-$FLAVOR.tar.gz" ]] \
         || die "$(basename "$OPT_BINARY") is for another kind of computer; this one needs a $FLAVOR build." ;;
   esac
@@ -1478,7 +1803,7 @@ stop_running_server() {
 # After a failed update: the previous files and settings, and the previous
 # server running if it was.
 restore_previous_server() {
-  if [ -n "$TRT_STAGE" ]; then as_root rm -rf "$TRT_STAGE" >>"$LOG" 2>&1 || true; fi
+  if [ -n "$STAGE" ]; then as_root rm -rf "$STAGE" >>"$LOG" 2>&1 || true; fi
   [ "$CHANGED" = 1 ] || [ "$SERVER_STOPPED" = 1 ] || [ "$SLEEP_HELD" = 1 ] || return 0
   local changed=$CHANGED was_running=$SERVER_STOPPED held=$SLEEP_HELD
   CHANGED=0 SERVER_STOPPED=0 SLEEP_HELD=0
@@ -1567,6 +1892,10 @@ apt_trt_packages() {
 }
 
 ensure_runtime() {
+  if [ "$BACKEND" = litert ]; then
+    vulkan_runtime
+    return 0
+  fi
   if [ "$JETSON" = 0 ]; then
     pc_trt
     good "TensorRT $PC_TRT"
@@ -1580,17 +1909,17 @@ ensure_runtime() {
   fi
   # what apt downloaded is as big again as what it installed
   if [ "$APT_UPDATED" = 1 ]; then apt_get clean >>"$LOG" 2>&1 || true; fi
-  if ! { has_lib libnvinfer.so.10 && has_lib libnvonnxparser.so.10; }; then
-    die "TensorRT 10 is not where the server can load it." \
-      "Check that libnvinfer.so.10 appears in: ldconfig -p"
+  if ! { has_lib "libnvinfer.so.$TRT_MAJOR" && has_lib "libnvonnxparser.so.$TRT_MAJOR"; }; then
+    die "TensorRT $TRT_MAJOR is not where the server can load it." \
+      "Check that libnvinfer.so.$TRT_MAJOR appears in: ldconfig -p"
   fi
-  TRT_VERSION="$(pkg_version libnvinfer10)"
+  TRT_VERSION="$(pkg_version "libnvinfer$TRT_MAJOR")"
   printf '\n==> TensorRT %s\n' "${TRT_VERSION:-from outside the package manager}" >>"$LOG"
-  if [ "$JP_MAJOR" = 7 ] && [ -n "$TRT_VERSION" ] && ! version_ge "${TRT_VERSION%%-*}" "$JP7_MIN_TRT"; then
-    die "This Jetson has TensorRT ${TRT_VERSION%%-*}, and Jetlink needs $JP7_MIN_TRT or newer." \
+  if [ "$JP_MAJOR" = 7 ] && [ -n "$TRT_VERSION" ] && ! version_ge "${TRT_VERSION%%-*}" "$TRT_MIN"; then
+    die "This Jetson has TensorRT ${TRT_VERSION%%-*}, and Jetlink needs $TRT_MIN or newer." \
       "Update JetPack (sudo apt update && sudo apt upgrade) and run the installer again."
   fi
-  if [ -n "$TRT_VERSION" ]; then good "TensorRT ${TRT_VERSION%%-*}"; else good "TensorRT 10"; fi
+  if [ -n "$TRT_VERSION" ]; then good "TensorRT ${TRT_VERSION%%-*}"; else good "TensorRT $TRT_MAJOR"; fi
 }
 
 jetson_trt() {
@@ -1601,16 +1930,16 @@ jetson_trt() {
   make_room_for_trt
   apt_update
   # shellcheck disable=SC2046
-  step "Installing TensorRT" apt_get install --no-install-recommends $(trt_packages 10)
+  step "Installing TensorRT" apt_get install --no-install-recommends $(trt_packages "$TRT_MAJOR")
 }
 
-# JetPack 7.2 follows the newest TensorRT 10 in NVIDIA's Jetson repository; a
+# JetPack 7.2 follows the newest TensorRT of its major in NVIDIA's Jetson repository; a
 # plan built by the one before fails to load and is built again, once.
 newest_jetson_trt() {
   local have want
   apt_update
-  have="$(pkg_version libnvinfer10)"
-  want="$(apt-cache policy libnvinfer10 2>/dev/null | sed -n 's/^ *Candidate: *//p' | head -n 1 || true)"
+  have="$(pkg_version "libnvinfer$TRT_MAJOR")"
+  want="$(apt-cache policy "libnvinfer$TRT_MAJOR" 2>/dev/null | sed -n 's/^ *Candidate: *//p' | head -n 1 || true)"
   if [ -z "$have" ] || [ -z "$want" ] || [ "$want" = '(none)' ] || version_ge "$have" "$want"; then
     return 0
   fi
@@ -1619,7 +1948,7 @@ newest_jetson_trt() {
     return 0
   fi
   # shellcheck disable=SC2046
-  if ! run_step "Updating TensorRT to ${want%%-*}" apt_get install --only-upgrade --no-install-recommends $(trt_packages 10); then
+  if ! run_step "Updating TensorRT to ${want%%-*}" apt_get install --only-upgrade --no-install-recommends $(trt_packages "$TRT_MAJOR"); then
     note "Could not update TensorRT; staying on ${have%%-*}."
   fi
 }
@@ -1629,26 +1958,59 @@ newest_jetson_trt() {
 # plans) into $PC_TRT_DIR, which later versions reuse. It downloads beside
 # that directory, whose filesystem the space check was for, and appears whole
 # or not at all. A TensorRT an earlier installer put in with apt stays, unused.
-TRT_STAGE=''
 pc_trt() {
   local old wheel
   old="$(apt_trt_packages 11)"
   [ -z "$old" ] || note "TensorRT from apt is no longer used here; to remove it: sudo apt remove$old"
   [ "$TRT_PRESENT" = 1 ] && return 0
   make_room_for_trt
-  # owned by the user, who downloads into it; a failure removes it
-  TRT_STAGE="$TRT_ROOT/.new" wheel="$TRT_ROOT/.new/${PC_TRT_WHEEL##*/}"
-  as_root rm -rf "$TRT_STAGE"
-  as_root install -d -m 755 -o "$(id -u)" -g "$(id -g)" "$TRT_STAGE"
-  step "Downloading TensorRT $PC_TRT (3.8 GB)" download "$PC_TRT_WHEEL" "$wheel"
-  printf '%s  %s\n' "$PC_TRT_SHA256" "$wheel" | sha256sum -c --status \
-    || die "The TensorRT download is damaged: its checksum does not match." "Run the installer again."
-  step "Unpacking TensorRT" as_root unzip -q -j -o "$wheel" 'tensorrt_libs/lib*.so*' '*/LICENSE.txt' \
-    -x '*_win_*' -d "$TRT_STAGE/lib"
-  as_root rm -rf "$PC_TRT_DIR"
-  as_root mv -T "$TRT_STAGE/lib" "$PC_TRT_DIR"
-  as_root rm -rf "$TRT_STAGE"
-  TRT_STAGE=''
+  unpack_wheel "TensorRT $PC_TRT" "3.8 GB" "$PC_TRT_WHEEL" "$PC_TRT_SHA256" "$TRT_ROOT" "$PC_TRT_DIR" \
+    'tensorrt_libs/lib*.so*' '*/LICENSE.txt' -x '*_win_*'
+}
+
+# A wheel's files, those unzip's `patterns` match, into `dir`: downloaded
+# into a stage under `root` (whose filesystem the space check was for),
+# owned by the user, checked against its sha256, and moved into place whole.
+unpack_wheel() {
+  local what=$1 size=$2 url=$3 sha=$4 root=$5 dir=$6 wheel
+  shift 6
+  STAGE="$root/.new" wheel="$root/.new/${url##*/}"
+  as_root rm -rf "$STAGE"
+  as_root install -d -m 755 -o "$(id -u)" -g "$(id -g)" "$STAGE"
+  step "Downloading $what ($size)" download "$url" "$wheel"
+  printf '%s  %s\n' "$sha" "$wheel" | sha256sum -c --status \
+    || die "The ${what% *} download is damaged: its checksum does not match." "Run the installer again."
+  step "Unpacking ${what% *}" as_root unzip -q -j -o "$wheel" "$@" -d "$STAGE/lib"
+  as_root rm -rf "$dir"
+  as_root mv -T "$STAGE/lib" "$dir"
+  as_root rm -rf "$STAGE"
+  STAGE=''
+}
+
+# An AMD or Intel GPU's: the Vulkan loader and Mesa's driver from the
+# package manager, and LiteRT. --set keeps what there is, and needs no network.
+vulkan_runtime() {
+  if [ "$KEEP_INSTALLED" = 1 ] && [ "$LITERT_PRESENT" = 1 ]; then
+    good "LiteRT $LITERT"
+    return 0
+  fi
+  if [ "$VULKAN_PRESENT" = 0 ]; then
+    [ -n "$PKG" ] || die "Jetlink needs the Vulkan loader and Mesa's Vulkan driver for the $GPU_NAME, and this system's package manager is not one the installer knows." \
+      "Install them and run the installer again."
+    pkg_refresh
+    # shellcheck disable=SC2046
+    step "Installing the Vulkan driver" pkg_install $(vulkan_packages)
+  fi
+  pc_litert
+  good "LiteRT $LITERT"
+}
+
+# LiteRT's two libraries from the wheel into $LITERT_DIR, which later
+# versions reuse; it appears whole or not at all, as TensorRT's does.
+pc_litert() {
+  [ "$LITERT_PRESENT" = 1 ] && return 0
+  unpack_wheel "LiteRT $LITERT" "21 MB" "$LITERT_WHEEL" "$LITERT_SHA256" "$LITERT_ROOT" "$LITERT_DIR" \
+    'ai_edge_litert/libLiteRt.so' 'ai_edge_litert/libLiteRtWebGpuAccelerator.so'
 }
 
 # TensorRT's plugin library, where TensorRT came without it: the servers in
@@ -1657,13 +2019,13 @@ pc_trt() {
 # plugin, so doing without is not an error.
 trt_plugins() {
   local have
-  has_lib libnvinfer_plugin.so.10 && return 0
-  have="$(pkg_version libnvinfer10)"
+  has_lib "libnvinfer_plugin.so.$TRT_MAJOR" && return 0
+  have="$(pkg_version "libnvinfer$TRT_MAJOR")"
   # a TensorRT from outside the package manager brings its own, or none
   [ -n "$have" ] || return 0
   apt_update
   if ! run_step "Installing TensorRT's plugins" \
-      apt_get install --no-install-recommends "libnvinfer-plugin10=$have"; then
+      apt_get install --no-install-recommends "libnvinfer-plugin$TRT_MAJOR=$have"; then
     note "Could not install TensorRT's plugins; Jetlink's models do not need them."
   fi
 }
@@ -1813,7 +2175,8 @@ unpack_server() {
   if [ -z "$ver" ]; then
     ver="$(basename "$tarball" | sed -n 's/^jetlink-server-\(.*\)-linux-[a-z0-9_]*\.tar\.gz$/\1/p')"
   fi
-  if ! [[ $ver =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]] || [ "$ver" = current ] || [ "$ver" = previous ] || [ "$ver" = src ] || [ "$ver" = tensorrt ]; then
+  if ! [[ $ver =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]] || [ "$ver" = current ] || [ "$ver" = previous ] || [ "$ver" = src ] \
+      || [ "$ver" = tensorrt ] || [ "$ver" = litert ]; then
     as_root rm -rf "$stage"
     die "Cannot tell which version $(basename "$tarball") is."
   fi
@@ -1823,25 +2186,39 @@ unpack_server() {
   as_root rm -rf "$stage"
 }
 
-# The installer's GPU check is the server's own: TensorRT has to load and see
-# a GPU. It runs before the old server stops, so a server that cannot work
-# never replaces one that does.
+# The installer's GPU check is the server's own: TensorRT, or on an AMD or
+# Intel GPU LiteRT, has to load and see the GPU. It runs before the old
+# server stops, so a server that cannot work never replaces one that does.
 check_gpu() {
-  local out rc=0 trt
-  printf '\n==> %s/bin/jetlink-server backends --backend trt %s\n' "$NEW_DIR" "${TRT_ARGS[*]}" >>"$LOG"
-  out="$(as_root "$NEW_DIR/bin/jetlink-server" backends --backend trt "${TRT_ARGS[@]}" 2>&1)" || rc=$?
+  local out rc=0 line args=("${TRT_ARGS[@]}" "${LITERT_ARGS[@]}")
+  if [ "$BACKEND" = litert ]; then
+    # a server from before LiteRT ran on Linux GPUs has no --litert-libs
+    grep -qs 'JETLINK_LITERT' "$NEW_DIR/$SHARE/systemd/$UNIT.service" \
+      || die "The Jetlink server $SERVER_VERSION runs on NVIDIA GPUs only." \
+        "AMD and Intel GPUs need a newer one: run the installer without --ref, or with --ref main."
+  fi
+  printf '\n==> %s/bin/jetlink-server backends --backend %s %s\n' "$NEW_DIR" "$BACKEND" "${args[*]}" >>"$LOG"
+  out="$(as_root "$NEW_DIR/bin/jetlink-server" backends --backend "$BACKEND" "${args[@]}" 2>&1)" || rc=$?
   printf '%s\n' "$out" >>"$LOG"
-  # "trt: usable: TensorRT 10.16.2.10 on Orin-sm87", or "trt: not usable: why"
-  trt="$(printf '%s\n' "$out" | sed -n 's/^trt: //p' | head -n 1)"
+  # "trt: usable: TensorRT 10.16.2.10 on Orin-sm87", "litert: usable: LiteRT
+  # 2.2.0 on gpu-... (AMD Radeon RX 7800 XT (RADV NAVI32), discrete, ...)", or
+  # "<backend>: not usable: why"
+  line="$(printf '%s\n' "$out" | sed -n "s/^$BACKEND: //p" | head -n 1)"
   if [ "$rc" = 0 ]; then
-    good "The server can use the GPU: ${trt#usable: }"
+    good "The server can use the GPU: ${line#usable: }"
     return 0
   fi
-  if [ -n "$trt" ]; then
-    bad "The Jetlink server cannot use the GPU: ${trt#not usable: }"
+  if [ -n "$line" ]; then
+    bad "The Jetlink server cannot use the GPU: ${line#not usable: }"
   else
     bad "The Jetlink server did not start."
     printf '%s\n' "$out" | tail -n 5 | sed 's/^/    /'
+  fi
+  if [ "$BACKEND" = litert ]; then
+    die "LiteRT cannot run on the $GPU_NAME." \
+      "Check that Vulkan lists it: vulkaninfo --summary (in the vulkan-tools package)." \
+      "A GPU newer than the system's Mesa (Intel's Arc B series, AMD's RX 9000 series on Ubuntu 24.04) needs a newer Mesa," \
+      "such as the one in ppa:kisak/kisak-mesa; then run the installer again."
   fi
   local hint="Restart the computer and run the installer again: a new driver needs a restart."
   [ "$JETSON" = 1 ] && hint="Check that JetPack installed completely (sudo apt install nvidia-jetpack), then run the installer again."
@@ -1876,9 +2253,12 @@ keep_previous() {
     as_root rm -rf "$d"
     printf '\n==> removed the old server %s\n' "$d" >>"$LOG"
   done
-  # a PC's TensorRT from before the one this server uses
+  # a PC's TensorRT or LiteRT from before the one this server uses
   for d in "$TRT_ROOT"/*; do
     if [ -d "$d" ] && [ "$d" != "$PC_TRT_DIR" ]; then as_root rm -rf "$d"; fi
+  done
+  for d in "$LITERT_ROOT"/*; do
+    if [ -d "$d" ] && [ "$d" != "$LITERT_DIR" ]; then as_root rm -rf "$d"; fi
   done
 }
 
@@ -1887,12 +2267,17 @@ keep_previous() {
 
 configure_jetson() {
   [ "$JETSON" = 1 ] || return 0
-  if [ "$DOCKER_ERA" = 0 ] && [ -n "$PM_BEST_ID" ] && [ "$PM_CURRENT" != "$PM_BEST_NAME" ]; then
+  if [ "$DOCKER_ERA" = 0 ] && [ -n "$PM_WANT_ID" ] && [ "$PM_CURRENT" != "$PM_WANT_NAME" ]; then
     set_power_mode
   fi
-  if [ "$ADD_SWAP" = 1 ] && [ -z "$SWAP_FILE" ]; then
+  if [ "$ADD_SWAP_GB" -gt 0 ]; then
     SWAP_FILE="$(dirname "$CACHE_DIR")/jetlink-swapfile"
-    step "Adding ${SWAP_GB} GB of swap" add_swap "$SWAP_FILE"
+    step "Adding ${ADD_SWAP_GB} GB of swap" add_swap "$SWAP_FILE"
+    SWAP_FILE_GB=$ADD_SWAP_GB
+  fi
+  if [ "$REMOVE_SWAP" = 1 ]; then
+    step "Removing Jetlink's swap file" remove_swap
+    SWAP_FILE='' SWAP_FILE_GB=0
   fi
   local u masked=''
   for u in $WAIT_ONLINE_UNITS; do
@@ -1922,7 +2307,7 @@ configure_jetson() {
 # 7.2.1, a reboot to the model loaded took 4 s less with a 1 s firmware menu,
 # 4 s less with quiet (the serial console runs at 115200 baud), and 4 s less
 # with the server waiting for the GPU's driver (GPU_DROPIN) instead of for
-# nvpmodel (CLOCKS_UNIT).
+# nvpmodel.
 
 # the firmware's boot menu wait in seconds after `efibootmgr ARGS`, which
 # lists the variables once it has changed any; `none` when none is set, or
@@ -2049,29 +2434,46 @@ restore_desktop() {
 }
 
 set_power_mode() {
-  printf '\n==> nvpmodel -m %s\n' "$PM_BEST_ID" >>"$LOG"
+  printf '\n==> nvpmodel -m %s\n' "$PM_WANT_ID" >>"$LOG"
   # nvpmodel asks whether to reboot when the new mode needs one; say no here
   # and tell the user at the end
-  printf 'no\n' | as_root nvpmodel -m "$PM_BEST_ID" >>"$LOG" 2>&1 || true
+  printf 'no\n' | as_root nvpmodel -m "$PM_WANT_ID" >>"$LOG" 2>&1 || true
   local now
   now="$(power_mode_now)"
-  if [ "$now" = "$PM_BEST_NAME" ]; then
-    good "Power mode set to $PM_BEST_NAME"
-    PM_CURRENT="$now"
-  else
-    REBOOT_FOR="finish switching the power mode"
-    note "Power mode $PM_BEST_NAME takes effect after a restart."
-  fi
+  # nvpmodel switches live only when nothing used the GPU before it ran at
+  # boot, and otherwise wants a restart; the server holds the clocks to the
+  # mode's limits either way (--power-mode)
+  local held=''
+  [ "$now" = "$PM_WANT_NAME" ] || held=" ${D}(Jetlink holds its clock limits)${N}"
+  good "Power mode set to $PM_WANT_NAME$held"
 }
 
 add_swap() {
   local file=$1
   as_root mkdir -p "$(dirname "$file")"
-  as_root fallocate -l "${SWAP_GB}G" "$file"
+  as_root fallocate -l "${ADD_SWAP_GB}G" "$file"
   as_root chmod 600 "$file"
   as_root mkswap "$file"
   as_root swapon "$file"
   grep -q "^$file " /etc/fstab || printf '%s none swap sw 0 0\n' "$file" | as_root tee -a /etc/fstab >/dev/null
+}
+
+# A swap file the memory cannot take back yet is still deleted: it is gone
+# from fstab, and its space comes back at the next restart.
+remove_swap() {
+  if [ -f "$SWAP_FILE" ]; then
+    as_root swapoff "$SWAP_FILE" >>"$LOG" 2>&1 || true
+    as_root rm -f "$SWAP_FILE"
+  fi
+  as_root sed -i "\#^$SWAP_FILE #d" /etc/fstab
+}
+
+# The jetson_clocks unit and drop-in older installs have (CLOCKS_UNIT).
+remove_clocks_units() {
+  as_root rm -f "$CLOCKS_DROPIN"
+  [ -e "$UNIT_DIR/$CLOCKS_UNIT" ] || return 0
+  as_root systemctl disable "$CLOCKS_UNIT" >>"$LOG" 2>&1 || true
+  as_root rm -f "$UNIT_DIR/$CLOCKS_UNIT"
 }
 
 install_files() {
@@ -2081,10 +2483,14 @@ install_files() {
   install_unit "$NEW_DIR"
   printf '# Jetlink: the cache has to be mounted before the server starts\n[Unit]\nRequiresMountsFor=%s\n' "$CACHE_DIR" \
     | root_write "$UNIT_DIR/$UNIT.service.d/10-cache.conf"
-  as_root rm -f "$CLOCKS_DROPIN"
+  remove_clocks_units
   if [ "$JETSON" = 1 ]; then
-    clocks_unit | root_write "$UNIT_DIR/$CLOCKS_UNIT"
     gpu_dropin | root_write "$GPU_DROPIN"
+  fi
+  if [ "$BACKEND" = litert ]; then
+    drm_dropin | root_write "$DRM_DROPIN"
+  else
+    as_root rm -f "$DRM_DROPIN"
   fi
   if [ "$DOCKER_ERA" = 1 ]; then set_aside_docker_dropins; fi
 
@@ -2107,28 +2513,6 @@ install_files() {
   write_conf
 }
 
-# jetson_clocks pins the clocks and turns DVFS off, so the GPU sits at the
-# power mode's ceiling instead of ramping between frames. A reboot undoes it,
-# so it runs at every boot, after nvpmodel, whose mode sets the ceiling and
-# would undo it too. The server does not wait for it: stock nvpmodel waits for
-# the desktop's login screen, which waits for NetworkManager.
-clocks_unit() {
-  cat <<'EOF'
-# Written by the Jetlink installer: the GPU at full clock for the Jetlink server
-[Unit]
-Description=Jetlink: Jetson clocks at the power mode's ceiling
-After=nvpmodel.service
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/usr/bin/jetson_clocks
-
-[Install]
-WantedBy=multi-user.target
-EOF
-}
-
 # udev loads the GPU's driver during boot, after the server could start, and
 # CUDA fails for good in a process that asked before then: systemd's restart
 # cost 3.8 s on an Orin Nano. So the server waits for the control node the
@@ -2139,6 +2523,16 @@ gpu_dropin() {
 # Written by the Jetlink installer: the server starts once the GPU's driver is up
 [Service]
 ExecStartPre=/bin/sh -c 'n=0; until [ -e /dev/nvhost-ctrl-gpu ] || [ -e /dev/nvgpu/igpu0/ctrl ] || [ -e /dev/nvidia0 ] || [ $$n -ge 300 ]; do sleep 0.1; n=$$((n + 1)); done'
+EOF
+}
+
+# An AMD or Intel GPU's driver can come up after the server starts, and Vulkan
+# then lists no GPU: the server waits for the card's DRM device, at most 30 s.
+drm_dropin() {
+  cat <<EOF
+# Written by the Jetlink installer: the server starts once the GPU's driver is up
+[Service]
+ExecStartPre=/bin/sh -c 'n=0; until [ -e /sys/bus/pci/devices/$GPU_SLOT/drm ] || [ \$\$n -ge 300 ]; do sleep 0.1; n=\$\$((n + 1)); done'
 EOF
 }
 
@@ -2153,7 +2547,7 @@ set_aside_docker_dropins() {
   local f
   for f in "$UNIT_DIR/$UNIT.service.d"/*.conf; do
     [ -f "$f" ] || continue
-    case "$f" in */10-cache.conf|"$GPU_DROPIN") continue ;; esac
+    case "$f" in */10-cache.conf|"$GPU_DROPIN"|"$DRM_DROPIN") continue ;; esac
     grep -qi docker "$f" || continue
     as_root rm -f "$f"
     note "Your drop-in $(basename "$f") runs Docker, so it is set aside in $DOCKER_ERA_DIR/systemd/$UNIT.service.d"
@@ -2177,6 +2571,12 @@ write_env() {
   # the unit passes the server --poweroff only on a Jetson whose user said yes
   local poweroff=''
   if [ "$JETSON" = 1 ] && [ "$POWEROFF_WITH_COMMA" = 1 ]; then poweroff=--poweroff; fi
+  # and how to set a Jetson's clocks, inside the limits of the mode it runs in
+  local clocks=''
+  if [ "$JETSON" = 1 ] && [ -n "$PM_WANT_NAME" ]; then
+    clocks="--clocks $CLOCKS --power-mode $PM_WANT_NAME"
+    [ "$GPU_MAX" = full ] || clocks+=" --gpu-max $GPU_MAX"
+  fi
   {
     echo "# Written by the Jetlink installer; run it again (jetlink setup) to change these."
     printf 'JETLINK_CACHE_DIR=%q\n' "$CACHE_DIR"
@@ -2184,7 +2584,10 @@ write_env() {
     printf 'JETLINK_STATUS_PORT=%q\n' "$STATUS_PORT"
     # flags the unit passes as they are, or nothing when empty
     printf 'JETLINK_POWEROFF="%s"\n' "$poweroff"
+    printf 'JETLINK_CLOCK_FLAGS="%s"\n' "$clocks"
+    printf 'JETLINK_BACKEND=%q\n' "$BACKEND"
     printf 'JETLINK_TENSORRT="%s"\n' "${TRT_ARGS[*]}"
+    printf 'JETLINK_LITERT="%s"\n' "${LITERT_ARGS[*]}"
     printf 'JETLINK_JETSON=%q\n' "$JETSON"
     printf 'JETLINK_FLAVOR=%q\n' "$FLAVOR"
     printf 'JETLINK_SERVER_VERSION=%q\n' "$SERVER_VERSION"
@@ -2204,7 +2607,16 @@ write_conf() {
     printf 'JETLINK_POWEROFF_WITH_COMMA=%q\n' "$POWEROFF_WITH_COMMA"
     printf 'JETLINK_DESKTOP_OFF=%q\n' "$DESKTOP_OFF"
     printf 'JETLINK_AUTOSTART=%q\n' "$AUTOSTART"
+    printf 'JETLINK_POWER_MODE=%q\n' "$POWER_MODE"
+    printf 'JETLINK_POWER_MODES=%q\n' "$PM_NAMES"
+    printf 'JETLINK_CLOCKS=%q\n' "$CLOCKS"
+    printf 'JETLINK_GPU_MAX=%q\n' "$GPU_MAX"
+    printf 'JETLINK_SWAP=%q\n' "$SWAP"
     printf 'JETLINK_SWAP_FILE=%q\n' "$SWAP_FILE"
+    printf 'JETLINK_SWAP_GB=%q\n' "$SWAP_FILE_GB"
+    printf 'JETLINK_SWAP_NEED_GB=%q\n' "$SWAP_NEED_GB"
+    printf 'JETLINK_SWAP_SHORT_GB=%q\n' "$SWAP_SHORT_GB"
+    printf 'JETLINK_DEFAULTS=%q\n' "$(default_answers)"
     printf 'JETLINK_MASKED_UNITS=%q\n' "$MASKED_UNITS"
     printf 'JETLINK_JOURNALD_CAPPED=%q\n' "$JOURNALD_CAPPED"
     printf 'JETLINK_UEFI_TIMEOUT_PREV=%q\n' "$UEFI_TIMEOUT_PREV"
@@ -2218,11 +2630,6 @@ start_server() {
     as_root systemctl enable "$UNIT" >>"$LOG" 2>&1
   else
     as_root systemctl disable "$UNIT" >>"$LOG" 2>&1 || true
-  fi
-  if [ "$JETSON" = 1 ]; then
-    as_root systemctl enable "$CLOCKS_UNIT" >>"$LOG" 2>&1 || true
-    # now too, at the ceiling of a power mode this run may have set
-    as_root systemctl restart "$CLOCKS_UNIT" >>"$LOG" 2>&1 || true
   fi
   local since
   since="$(date '+%Y-%m-%d %H:%M:%S')"
@@ -2351,9 +2758,9 @@ finish() {
   fi
   say ""
   say "  ${B}Next, on your comma:${N}"
-  say "    1. Settings > Software > Target Branch: choose ${B}jetson-trt${N} (zoompilot),"
+  say "    1. Settings > Software > Target Branch: choose ${B}main${N} (zoompilot),"
   say "       and let it update and restart."
-  say "    2. Settings > Models: set ${B}Accelerator Link${N} to ${B}USB${N}."
+  say "    2. Settings > Models: set ${B}Jetlink${N} to ${B}USB${N}."
   if [ "$JETSON" = 1 ]; then
     say "    3. Connect the comma's USB-C port to one of this Jetson's ${B}USB-A${N} ports"
   else
@@ -2412,8 +2819,8 @@ uninstall() {
   as_root systemctl disable --now "$UNIT" >>"$LOG" 2>&1 || true
   remove_docker_era_files
   if command -v docker >/dev/null 2>&1; then as_root docker rm -f jetlink >>"$LOG" 2>&1 || true; fi
-  as_root systemctl disable "$CLOCKS_UNIT" >>"$LOG" 2>&1 || true
-  as_root rm -rf "$UNIT_DIR/$UNIT.service" "$UNIT_DIR/$UNIT.service.d" "$UNIT_DIR/$CLOCKS_UNIT"
+  remove_clocks_units
+  as_root rm -rf "$UNIT_DIR/$UNIT.service" "$UNIT_DIR/$UNIT.service.d"
   as_root systemctl daemon-reload
   as_root rm -f "$BIN" "$WAKE_RULE"
   as_root udevadm control --reload-rules >>"$LOG" 2>&1 || true
@@ -2430,9 +2837,7 @@ uninstall() {
     as_root systemctl restart systemd-journald >>"$LOG" 2>&1 || true
   fi
   if [ -n "$SWAP_FILE" ] && [ -f "$SWAP_FILE" ]; then
-    as_root swapoff "$SWAP_FILE" >>"$LOG" 2>&1 || true
-    as_root sed -i "\#^$SWAP_FILE #d" /etc/fstab
-    as_root rm -f "$SWAP_FILE"
+    remove_swap
     good "Swap file removed"
   fi
   if [ -n "$(docker_images)" ]; then

@@ -6,7 +6,7 @@ import Testing
 
 @Suite("Model spec")
 struct SpecTests {
-  @Test("The spec read from the ONNX is the dict Python sends", arguments: ["tiny_queued", "tiny_stateful"])
+  @Test("The spec read from the ONNX is the dict Python sends", arguments: ["tiny_queued", "tiny_stateful", "tiny_conditioned"])
   func matchesPython(_ name: String) throws {
     let python = try Fixture.json("\(name).spec.json")
     let spec = try ONNXPreparer().readSpec(
@@ -45,7 +45,7 @@ struct SpecTests {
   @Test("Slices with an open end or one counted from the back go back as Python writes them")
   func pythonSlices() throws {
     let expected =
-      #"{"checkpoint":null,"frame_skip":4,"input_shapes":{"action_t":[1,2],"desire":[1,8],"new_img":[2,6,128,256],"state_feat_q":[4,1,512],"traffic_convention":[1,2]},"nbytes":123,"output_shapes":{"next_state_feat_q":[4,1,512],"outputs":[1,2580]},"output_slices":{"action":[2574,2578],"head":[null,4],"pad":[-2,null],"plan":[0,2574]},"sha256":"abababababababababababababababababababababababababababababababab"}"#
+      #"{"checkpoint":null,"extra_inputs":[],"frame_skip":4,"input_shapes":{"action_t":[1,2],"desire":[1,8],"new_img":[2,6,128,256],"state_feat_q":[4,1,512],"traffic_convention":[1,2]},"nbytes":123,"output_shapes":{"next_state_feat_q":[4,1,512],"outputs":[1,2580]},"output_slices":{"action":[2574,2578],"head":[null,4],"pad":[-2,null],"plan":[0,2574]},"sha256":"abababababababababababababababababababababababababababababababab"}"#
     let spec = try ModelSpec.from(try #require(try JSONSerialization.jsonObject(with: Data(expected.utf8)) as? [String: Any]))
     #expect(ControlJSON.data(spec.dictionary()).map { String(decoding: $0, as: UTF8.self) } == expected)
     let slices = Dictionary(uniqueKeysWithValues: spec.outputSlices.map { ($0.name, $0) })
@@ -63,8 +63,8 @@ struct SpecTests {
     #expect(open.hiddenRange == 2000..<2580 && open.replyCount == 2000)
   }
 
-  /// A 766 MB model's frame, whichever layout: one 16 KB read on the comma
-  /// down (it was five), and 64 KB less up for a queued one.
+  /// A 766 MB model's frame, whichever layout: one 16 KB read on the comma,
+  /// and 64 KB less up for a queued one.
   @Test("A big model's reply fits the one read the comma keeps posted")
   func bigModel() {
     let slices = [NamedSlice("plan", 917..<1907), NamedSlice("hidden_state", 2066..<18450), NamedSlice("pad", 18450..<18452)]

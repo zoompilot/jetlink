@@ -13,70 +13,33 @@ cleared JetlinkSpec on a comma once when a suite ran on the device.
 
 The module is also an adapter module, adapter() and owner_config(), for the
 entry points that take --adapter; JETLINK_FAKE_ROOT says where its files go.
+Its top level is the standard library and jetlink's light half, as a real
+one's must be (testing.check_adapter holds it to that): numpy is imported
+where it is used (ones()).
 """
 from __future__ import annotations
 
 import json
 import os
 import tempfile
-import time
 import unittest
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from unittest import mock
 
-import numpy as np
-
 from jetlink.openpilot.interface import MODES, Keys, ModelFace, OwnerConfig
+# one copy, published for forks; their names here are the ones the tests use
+from jetlink.openpilot.testing import FakeDevice, FakeTensor, RecordingLog, fake_jit, fake_tinygrad  # noqa: F401
 
 # the fork's names, so a log line or an assertion reads as it would on a comma
 KEYS = Keys(link='JetlinkLink', offroad='IsOffroad', progress='AcceleratorProgress', spec='JetlinkSpec',
-            pointers='JetlinkModelPointers', big_model='ModelManager_ActiveBundleChestnut',
-            catalog='ModelManager_ModelsCache_Chestnut')
+            big_model='ModelManager_ActiveBundleChestnut',
+            catalog='ModelManager_ModelsCache_Chestnut', charge_phone='JetlinkChargePhone',
+            fetch='JetlinkFetch')
 CHESTNUT_IDS = frozenset({(0xADD1, 0x0001), (0x3801, 0x0001), (0x174C, 0x2464), (0x174C, 0x2463)})
 # (cam_w, cam_h, model_w, model_h): a comma 3X, and a comma four
 TICI = (1928, 1208, 512, 256)
 MICI = (1344, 760, 512, 256)
-
-
-class RecordingLog:
-  """cloudlog's face, keeping every line: (level, message with its arguments)."""
-
-  def __init__(self):
-    self.records: list[tuple[str, str]] = []
-
-  def _add(self, level: str, msg, *args, **kwargs) -> None:
-    text = str(msg)
-    if args:
-      try:
-        text = text % args
-      except (TypeError, ValueError):
-        text = f"{text} {args}"
-    self.records.append((level, text))
-
-  def debug(self, msg, *args, **kwargs):
-    self._add('debug', msg, *args)
-
-  def info(self, msg, *args, **kwargs):
-    self._add('info', msg, *args)
-
-  def warning(self, msg, *args, **kwargs):
-    self._add('warning', msg, *args)
-
-  def error(self, msg, *args, **kwargs):
-    self._add('error', msg, *args)
-
-  def exception(self, msg, *args, **kwargs):
-    self._add('exception', msg, *args)
-
-  def critical(self, msg, *args, **kwargs):
-    self._add('critical', msg, *args)
-
-  def lines(self, level: str | None = None) -> list[str]:
-    return [text for lvl, text in self.records if level is None or lvl == level]
-
-  def has(self, fragment: str, level: str | None = None) -> bool:
-    return any(fragment in text for text in self.lines(level))
 
 
 class FakeParser:
@@ -103,12 +66,11 @@ FACE = ModelFace(parser=FakeParser, frame_size=frame_size, desire_len=8,
 class FakeOpenpilot:
   """Every side of the interface, over a temporary directory."""
 
-  def __init__(self, root: Path | None = None, *, camera=TICI, chestnut: bool = False, catalog_selector: int = 19,
+  def __init__(self, root: Path | None = None, *, camera=TICI, chestnut: bool = False,
                keys: Keys = KEYS):
     self.root = Path(root if root is not None else tempfile.mkdtemp())
     self.keys = keys
     self.log = RecordingLog()
-    self.catalog_selector = catalog_selector
     self.basedir = self.root / 'openpilot'
     self.basedir.mkdir(parents=True, exist_ok=True)
     # the params store, laid out as openpilot's under <root>/params
@@ -118,9 +80,10 @@ class FakeOpenpilot:
     self.events: list[tuple[str, dict]] = []
     self.chestnut = chestnut
     self.geometry = camera
-    self.engaged = True
     self.put_error: Exception | None = None
     self.face = FACE
+    # what in_control() answers: openpilot or MADS in control
+    self.engaged = True
 
   # -- the readers ------------------------------------------------------------
 
@@ -159,23 +122,11 @@ class FakeOpenpilot:
   def model_face(self) -> ModelFace:
     return self.face
 
-  def engagement(self):
-    def engaged(timeout_ms: int) -> bool:
-      # as SubMaster.update does, wait for news; a poller that returned at
-      # once would spin the thread that calls it
-      time.sleep(min(timeout_ms, 20) / 1000)
-      return self.engaged
-    return engaged
+  def in_control(self) -> bool:
+    return self.engaged
 
   def event(self, name: str, **fields) -> None:
     self.events.append((name, fields))
-
-  # -- the build ---------------------------------------------------------------
-
-  def make_warp(self, cam_w: int, cam_h: int, model_w: int, model_h: int):
-    def warp(tfm, big_tfm, frame, big_frame):
-      return SimpleNamespace(tfm=tfm, big_tfm=big_tfm, frame=frame, big_frame=big_frame)
-    return warp, frame_size(cam_w, cam_h)
 
   # -- the adapter module's, for jetlinkd --------------------------------------
 
@@ -186,7 +137,7 @@ class FakeOpenpilot:
   # -- what a test sets --------------------------------------------------------
 
   def set_mode(self, mode: str | None) -> None:
-    """The Accelerator Link setting as the panels write it; None unsets it."""
+    """The Jetlink setting as the panels write it; None unsets it."""
     path = self.store_dir / self.keys.link
     if mode is None:
       path.unlink(missing_ok=True)
@@ -222,16 +173,17 @@ def owner_config() -> OwnerConfig:
 # its records in /dev/shm, the gadget in configfs and FunctionFS, the UDC and
 # the USB-C port in sysfs, and the lend socket
 GADGET_FILES = ('LINK', 'NET_STATUS', 'GADGET_STATUS', 'LENDER_STATUS', 'DORMANT', 'SHUTDOWN_REQUEST', 'STATUS',
-                'STARTS', 'OWNER_LOCK', 'SERVER', 'CC_ORIENTATION')
+                'STARTS', 'OWNER_LOCK', 'SERVER', 'CC_ORIENTATION', 'MODELD')
 # the USB-C port's sysfs, by the name of its fake under a test's root
 PORT_FILES = {'POWER_ROLE': 'current_pr', 'DATA_ROLE': 'current_dr', 'CONTRACT': 'contract',
-              'TYPEC_MODE': 'typec_mode', 'CHARGER': 'real_type', 'UDC_MODE': 'udc-mode', 'USB_DEVICES': 'usb-devices'}
+              'TYPEC_MODE': 'typec_mode', 'CHARGER': 'real_type', 'UDC_MODE': 'udc-mode', 'USB_DEVICES': 'usb-devices',
+              'THERMAL': 'thermal'}
 
 
 def redirect(root: Path) -> list:
   """Point every file of the comma layer's that jetlink could read or write
   under `root`. The patchers, started; whoever called stops them."""
-  from jetlink.comma import gadget, lending, port
+  from jetlink.comma import gadget, lending, network, port
   from jetlink.transport import base
   dev = root / 'dev'
   dev.mkdir(parents=True, exist_ok=True)
@@ -240,7 +192,8 @@ def redirect(root: Path) -> list:
                mock.patch.object(gadget, 'FFS_MOUNT', root / 'ffs-jetlink'),
                mock.patch.object(gadget, 'UDC_PATH', root / 'udc'),
                mock.patch.object(base, 'UDC_SYSFS', str(root / 'udc')),
-               mock.patch.object(lending, 'SOCKET', dev / 'jetlink-lend.sock')]
+               mock.patch.object(lending, 'SOCKET', dev / 'jetlink-lend.sock'),
+               mock.patch.object(network, 'ROUTES', root / 'route')]
   patchers += [mock.patch.object(port, name, root / f) for name, f in PORT_FILES.items()]
   for p in patchers:
     p.start()
@@ -282,59 +235,71 @@ class OpenpilotTest(unittest.TestCase):
     return p.start()
 
 
-# -- tinygrad, over numpy -------------------------------------------------------
-# The fork's tinygrad is not jetlink's to install. What jetlink calls of it is
-# small, and these stand-ins do it with numpy; the fork's tests run the real one.
+# -- a fork's small model, of each shape jetlink resets ---------------------------
+# Each builder returns the model, the buffers its reset must zero in place,
+# and the ones it must leave alone; all start as ones.
 
-class FakeTensor:
-  def __init__(self, data=None, device=None, dtype=None):
-    self.array = np.asarray(data) if data is not None else np.zeros(0)
-    self.device = device
-
-  def realize(self, *others):
-    return self
-
-  def assign(self, value):
-    self.array[...] = value
-    return self
-
-  def numpy(self):
-    return self.array
-
-  @staticmethod
-  def from_blob(ptr, shape, dtype=None, device=None):
-    return SimpleNamespace(ptr=ptr, shape=shape, device=device)
-
-  @staticmethod
-  def randint(*shape, low=0, high=256, dtype=None, device=None):
-    return FakeTensor(np.zeros(shape, dtype=np.uint8), device=device)
+def ones(*shape: int):
+  """A float32 buffer of ones; numpy imported here, so the top level stays light."""
+  import numpy as np
+  return np.ones(shape, np.float32)
 
 
-class FakeDevice:
-  DEFAULT = 'CPU'
-  default = SimpleNamespace(synchronize=lambda: None)
+class SmallModel:
+  """A fork's ModelState of some shape: its attributes, and a run()."""
+
+  def __init__(self, **attrs):
+    self.__dict__.update(attrs)
+
+  def run(self, bufs, transforms, inputs, after_enqueue=None):
+    return {'from': 'small'}
 
 
-def fake_jit(fn=None, prune=False):
-  """TinyJit as a decorator or a wrapper: the function as it is."""
-  if fn is None:
-    return lambda f: f
-  return fn
+def queue(device='CPU'):
+  return FakeTensor(ones(4, 8), device=device)
 
 
-def fake_tinygrad(get_worker_pool=None) -> dict[str, ModuleType]:
-  """sys.modules entries for what jetlink imports of tinygrad; patch them in
-  with mock.patch.dict(sys.modules, fake_tinygrad())."""
-  def module(name, **attrs):
-    m = ModuleType(name)
-    m.__dict__.update(attrs)
-    return m
-  return {
-    'tinygrad': module('tinygrad', Tensor=FakeTensor, TinyJit=fake_jit, Device=FakeDevice),
-    'tinygrad.tensor': module('tinygrad.tensor', Tensor=FakeTensor),
-    'tinygrad.device': module('tinygrad.device', Device=FakeDevice),
-    'tinygrad.engine': module('tinygrad.engine'),
-    'tinygrad.engine.jit': module('tinygrad.engine.jit', TinyJit=fake_jit),
-    'tinygrad.engine.worker': module('tinygrad.engine.worker',
-                                     get_worker_pool=get_worker_pool or mock.Mock(name='get_worker_pool')),
-  }
+def starpilot():
+  """StarPilot's CatalogModelState: GPU and NPY tensors and numpy views, and
+  none of state_pairs, packed_input, lat_delay, desire_key or numpy_inputs."""
+  m = SmallModel(input_queues={'img_q': queue(), 'feat_q': queue(), 'npy_inputs': queue('NPY')},
+                 npy={'desire': ones(8), 'traffic_convention': ones(2)},
+                 prev_desire=ones(8))
+  q = m.input_queues
+  return m, [q['img_q'].array, q['feat_q'].array, *m.npy.values(), m.prev_desire], [q['npy_inputs'].array]
+
+
+def stock():
+  """Upstream modeld's ModelState: recurrent state and one packed upload, no lat_delay."""
+  packed = ones(16)
+  m = SmallModel(input_queues={'state_img_q': queue(), 'state_feat_q': queue(), 'desire': queue()},
+                 state_pairs={'state_img_q': 'next_state_img_q', 'state_feat_q': 'next_state_feat_q'},
+                 packed_input=packed, npy={'desire': packed[:8], 'traffic_convention': packed[8:10]},
+                 prev_desire=ones(8))
+  q = m.input_queues
+  return m, [q['state_img_q'].array, q['state_feat_q'].array, packed, m.prev_desire], [q['desire'].array]
+
+
+def v2_native():
+  """A modeld_v2 native bundle: its adapter keeps stock modeld's layout."""
+  packed = ones(16)
+  adapter = SimpleNamespace(is_native=True, input_queues={'state_img_q': queue(), 'desire': queue()},
+                            state_pairs={'state_img_q': 'next_state_img_q'}, packed_input=packed)
+  m = SmallModel(adapter=adapter, prev_desire=ones(8), desire_key='desire', numpy_inputs={},
+                 lat_delay=0.1, PLANPLUS_CONTROL=1.0)
+  q = adapter.input_queues
+  return m, [q['state_img_q'].array, packed, m.prev_desire], [q['desire'].array]
+
+
+def v2_legacy():
+  """A modeld_v2 legacy bundle: GPU history queues, an NPY tensor, numpy inputs."""
+  packed = ones(16)
+  adapter = SimpleNamespace(is_native=False, input_queues={'img_q': queue(), 'packed_npy_inputs': queue('NPY')},
+                            numpy_inputs={'desire': packed[:8], 'rest': packed[8:]})
+  m = SmallModel(adapter=adapter, prev_desire=ones(8), desire_key='desire',
+                 numpy_inputs=adapter.numpy_inputs, lat_delay=0.1, PLANPLUS_CONTROL=1.0)
+  q = adapter.input_queues
+  return m, [q['img_q'].array, packed, m.prev_desire], [q['packed_npy_inputs'].array]
+
+
+SHAPES = (starpilot, stock, v2_native, v2_legacy)

@@ -1,173 +1,120 @@
-# Jetlink for Android
+# Set up Jetlink on Android
 
-**Experimental, and not yet measured on a phone.** Runs the Jetlink server in an
-Android app, on a Snapdragon's NPU or any phone's GPU, connected to the comma by
-USB. Each release carries the APK. Run the [Benchmark](#benchmark) before you drive to see
-if your phone keeps up.
+**Experimental.** Phone performance is not established. Run the benchmark
+before use. Set up offroad with the comma and phone online.
 
-Mac: [Jetlink for Mac](macos-app.md). iPhone: [Jetlink for iPhone and iPad](iphone-app.md).
-Jetson or PC: [README](../README.md#quick-start).
+<a id="requirements"></a>
+<a id="which-phones"></a>
 
-## Requirements
+## What you need
 
-- An Android 12 or later phone, a recent flagship. See [Which phones](#which-phones).
-- USB 3 on the phone, a USB 3 hub or adapter, and a USB 3 cable. See
-  [Connect the comma](#connect-the-comma).
+- A recent flagship phone with **Android 12 or later** and **USB 3**.
 - About 3 GB free per model.
-- A comma running a zoompilot build with Jetlink, set up per the
-  [README](../README.md#comma-setup-all-platforms), with **Accelerator Link**
-  on **USB**.
+- A comma 3X or comma 4, powered separately.
+- A USB 3 hub with USB-C power pass-through, a charger, and a USB 3 A-to-C cable.
 
-### Which phones
+Leave **Processor** on **Automatic** for initial setup. GPU performance varies
+by phone; a compatible phone may still be too slow. Pixel NPU access is not
+available to Jetlink. On a Snapdragon 8 Gen 3 or newer, Automatic runs the
+model on the NPU; on older Snapdragons it uses the GPU, and the NPU modes need
+output validation before use; see [device validation](../android/README.md#on-a-phone).
 
-Every phone runs the model on its GPU through Google's LiteRT, which Jetlink
-converts the model for on the phone: Adreno, Mali and PowerVR GPUs, a Pixel's
-Google Tensor among them. The big models are about 94 billion operations a
-frame. On a Mac's GPU the LiteRT path takes 37 ms a frame for Cinque Terre V3,
-and a phone's GPU is slower, so only the newest flagships may keep up. Run the
-[Benchmark](#benchmark).
+<a id="install"></a>
 
-On a Snapdragon you can instead choose the NPU, the Hexagon, through Qualcomm's
-QNN runtime (Settings > Processor). It has not run on a phone yet, so check its
-outputs from a Mac with `scripts/verify_parity.py` before you drive on it.
+## 1. Install Jetlink
 
-| Snapdragon | NPU | Expect on the NPU |
-| --- | --- | --- |
-| 8 Elite Gen 5, 8 Elite, 8 Gen 3 | v81, v79, v75 | Fast enough (estimated) |
-| 8 Gen 2, 8s Gen 3 | v73 | Maybe |
-| 8+ Gen 1, 8 Gen 1 | v69 | Probably too slow |
-| 888 and older, 7-series | v68 and older | No fp16 on the NPU |
+1. On the phone, open [Releases](https://github.com/zoompilot/jetlink/releases/latest)
+   and download `Jetlink-<version>-Android.apk` under **Assets**.
+2. Open the download. Allow your browser or file manager to install unknown
+   apps when Android asks, then tap **Install**.
+3. Open Jetlink and allow notifications so it can keep running in the background.
 
-Settings > About shows your phone's chip. The estimates are from Qualcomm's
-published numbers for similar models; no phone has been measured.
+There is no Play Store build.
 
-## Install
+<a id="connect-the-comma"></a>
 
-1. On the phone, open the
-   [latest release](https://github.com/zoompilot/jetlink/releases/latest) and
-   download `Jetlink-<version>-Android.apk` under **Assets**.
-2. Open the download. Android asks you to allow your browser or file manager
-   to install unknown apps: allow it, go back, and tap **Install**. If Play
-   Protect warns that it does not know the developer, install anyway.
+## 2. Connect the comma
 
-   Or from a computer: on the phone, turn on **Developer options** (tap
-   **Build number** seven times) and **USB debugging**, then
-   `adb install Jetlink-<version>-Android.apk`.
-3. Open Jetlink. Allow notifications: the notification is how Jetlink keeps
-   running with the screen off.
+The comma runs an openpilot fork with Jetlink support (zoompilot, StarPilot).
+The comma's steps and its home-button icon below are zoompilot's; on another
+fork, follow its own docs.
 
-To update, install the new release's APK the same way. Your models and
-settings stay.
+1. **Install zoompilot.** After resetting the comma, enter
+   **`zoompilot/main`** as the install URL. Already on zoompilot? Select
+   **main** in **Settings > Software > Target Branch**.
+   Wait for installation and the reboot to finish.
+2. Set **Settings > Models > Jetlink** to **USB**.
+   Leave **Big Model** at its default.
+3. Connect the phone to the hub and plug the charger into the hub.
+4. Connect the hub's **USB-A** port to the comma's **USB-C** port.
+5. When Android asks to open Jetlink, tap **OK** and select **Always open**.
+6. Wait for **Connected over USB 3**.
 
-- An APK you built yourself is signed with your own key, and Android installs
-  neither over the other. Uninstall Jetlink first, which deletes its models.
-- To build it yourself: [Android development](../android/README.md#build).
-- There is no Play Store build.
+Stay offroad and online until the comma's home-button icon turns **green**.
+It pulses while the model downloads and prepares.
 
-## Connect the comma
+On OnePlus, OPPO, and realme phones, enable **OTG connection** in Settings.
+It may turn itself off when unused.
 
-1. On the comma, while offroad, set **Accelerator Link** to **USB** in the
-   models settings, as for a Jetson or Mac.
-2. Connect the phone to a USB 3 hub with USB-C power pass-through, and the hub
-   to the comma with a USB-A to USB-C cable. Plug a charger into the hub so the
-   phone charges while it runs the model.
-3. Android asks whether to open Jetlink for the device. Tap **OK** and tick
-   **Always open**; otherwise it asks again whenever the comma reconnects.
-4. The title reads **Connected over USB 3**. **USB 2** (orange) means the
-   phone, hub or cable is not USB 3.
+<a id="benchmark"></a>
 
-- A USB-C to USB-A adapter instead of the hub works, but the phone then powers
-  the link and does not charge.
-- A direct USB-C to USB-C cable is untried.
-- On OnePlus, OPPO and realme phones, turn on **OTG connection** in Settings
-  first. It turns itself off after a while unused.
-- The app has these steps under Settings > **Help > Connecting the Comma**.
+## 3. Check performance
 
-How the link works: [what the comma presents](transport.md#what-the-comma-presents).
-
-## Prepare a model before you drive
-
-Open **Models** and tap **Get** on your comma's model. It downloads, prepares
-and loads in one step. The first preparation for the NPU takes minutes.
-
-- The download needs Wi-Fi or mobile data.
-- If you skip this, the comma sends its model on connect and drives on its small
-  model until the phone has it ready.
-- **Add Model File** imports an `.onnx` from the phone's storage.
-
-## Benchmark
-
-Run it before the first drive, and after a new model or a **Processor** change.
-
-1. Load a model and leave the comma disconnected.
-2. Set the phone up as in the car (charging, in its mount).
+1. Leave the model loaded and disconnect the comma.
+2. Put the phone in its car mount with charging connected.
 3. Open **Benchmark** and tap **1 Minute**.
 
-It runs the model 20 times a second on made-up frames and times the phone's
-share of each frame (not the cable).
+**Fast Enough** leaves time for the cable and comma. **Tight** leaves little
+margin; **Too Slow** cannot sustain 20 frames per second. Run **10 Minutes**
+to check for slowdowns as the phone heats up. Repeat after changing the model
+or processor.
 
-- **Verdict:** **Fast Enough** (green) is a P99 at or under 35 ms with nothing
-  over 50. **Tight** (orange) is a P99 under 50 ms. **Too Slow** (red) misses
-  20 frames a second, or did not finish a frame in the whole run.
-- **Totals:** frames, frames over 50 ms (and over 35), the phone's temperature
-  at start and end, and the model alone.
-- **Over Time:** P99 and temperature per 10 seconds. A phone that slows as it
-  heats shows here.
-- **10 Minutes** heats the phone: compare the first and last windows.
-- The share button sends the report.
+The benchmark excludes cable latency. Passing does not validate operation
+with the comma connected. Read [daily use](using-jetlink.md) before driving.
 
-For the frame times the car will see, cable included, run
-`jetlink_repo/scripts/comma/jetlink_live_bench.sh 180` on the comma over SSH,
-offroad, with the phone connected.
+<a id="status"></a>
+<a id="limits"></a>
+<a id="heat"></a>
 
-## Status
+## While using Jetlink
 
-Mount the phone where you can see it. The screen stays on while Jetlink is open,
-and Jetlink keeps serving with the screen off or another app in front.
+Jetlink runs with the screen off while its notification shows. **Stop** in the
+notification stops the server. Keep the phone charging, out of direct sun,
+and out of thick cases.
 
-| Tile | Shows |
+<a id="prepare-a-model-before-you-drive"></a>
+
+To download a model ahead of time, see [Models](models.md#pick-on-the-jetson-or-in-the-app).
+
+## Troubleshooting
+
+| Problem | First step |
 | --- | --- |
-| **Headroom** | Room left in the 50 ms frame budget at P99 over the last 10 seconds. Green **Good**, orange **Tight** (under 10 ms left), red **Over Budget**. The comma's time and the cable come out of the same 50 ms. |
-| **Latency** | The average frame: Input, Model, Other and Send. |
-| **History** | The slowest frames of every 5 seconds, over the last 2 minutes. |
-| **Link** | Frame rate (the comma sends 20 a second), slow frames, and USB 3 or USB 2. |
-| **Phone** | Temperature, battery, memory and link. A hot phone slows down, and it shows here first. |
+| App stops in the background | Set its battery use to **Unrestricted** in Android settings. |
+| Connection says **USB 2** | Check that the phone, hub, and cable all support USB 3. |
+| Android keeps asking to open Jetlink | Select **Always open** in the USB prompt. |
+| Slow frames | Let the phone cool, then repeat the 10-minute benchmark. |
+| Release APK will not replace a self-built app | They use different signing keys. Uninstall the old app first; this deletes its models. |
 
-## Logs
+<a id="logs"></a>
 
-**Settings > Help > Logs**. Warnings are orange and errors red. The share
-button sends the log as a file; **Clear** empties the view. Over USB debugging,
-`adb logcat -s jetlink` shows the same lines.
+Logs: **Settings > Help > Logs**. Use the share button when
+[asking for help](troubleshooting.md#get-help).
 
-## Heat
-
-A hot phone slows down and frames miss 50 ms.
-
-- Keep the phone out of the sun and out of a thick case.
-- The 10-minute benchmark shows how your phone and mount fare.
-- **Keep NPU Awake** off trades a little speed for less heat.
-
-## Limits
-
-- **Jetlink runs in the background** while its notification shows. **Stop** in
-  the notification stops the server. Android may still close it if the phone
-  runs out of memory; the comma then drives on its small model.
-- **Battery optimization.** If Jetlink stops on its own, set its battery use to
-  **Unrestricted** in the app's settings.
-- **Heat.** See [Heat](#heat).
-- **The comma cannot power the phone off.** The app says the comma asked.
-- **One comma at a time.** A new connection replaces the current one.
+<details>
+<summary>Optional settings</summary>
 
 ## Settings
 
-| Setting | What it does |
-| --- | --- |
-| Link | USB 3 or USB 2 while connected (Wi-Fi for a bench tool) |
-| Port | The TCP port for `verify_parity.py` from a Mac, 5599 by default |
-| Wi-Fi | The phone's Wi-Fi address and port, for a Mac's bench tools |
-| Processor | **GPU** (default): the whole model on the GPU through LiteRT. On a Snapdragon, also **NPU + GPU**: the vision model on the NPU, the rest on the GPU, as a Mac splits it; and **NPU**: the whole model on the NPU. **CPU**: for the emulator, seconds a frame. Changing it prepares the model again |
-| Keep NPU Awake | With the NPU, on by default. Holds the NPU at full speed between frames. Uses some power |
-| Keep CPU Awake | With the NPU: holds the CPU's clocks up between frames, through Android's performance hints, or a busy core on a phone without them. Uses some power |
-| Keep Screen On | On by default |
-| Help | How to connect the comma, and the logs |
-| Server | **Restart Server** starts it again with the same settings; **Stop Server** stops serving until **Start Server** |
+**Keep NPU Awake** and **Keep CPU Awake** can reduce delays between frames but
+use more power. Turn off **Keep NPU Awake** to reduce heat if performance allows.
+
+Use **Restart Server** to restart with the same settings, or **Stop Server**
+to stop until you choose **Start Server**.
+
+Tap **Version** under **About** seven times to show **Developer**, with the
+port and Wi-Fi address that bench tools on a Mac use. Jetlink listens on that
+port only while **Developer** shows. The comma does not need it. Tap
+**Version** seven times again to hide it.
+
+</details>

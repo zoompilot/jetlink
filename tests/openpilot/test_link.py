@@ -58,8 +58,8 @@ class HoldingTheLink(ClockedTest):
   """A link the attempt could not use stays open for the next one.
 
   Closing it unbinds the UDC, and while a Jetson boots the join loop asks
-  again every few seconds: that was an unplug every cycle, and one of them
-  landed on the enumeration.
+  again every few seconds: that would be an unplug every cycle, and one of
+  them can land on the enumeration.
   """
 
   def setUp(self):
@@ -112,8 +112,50 @@ class HoldingTheLink(ClockedTest):
     assert self.op.log.has('error closing the link', 'exception')
 
 
+class DialingThePhone(OpenpilotTest):
+  """Over Wi-Fi modeld dials the phone itself: no lease, no gadget, no wait
+  for an enumeration."""
+
+  def setUp(self):
+    super().setUp()
+    import socket
+    self.srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    self.srv.bind(('127.0.0.1', 0))
+    self.srv.listen(1)
+    self.addCleanup(self.srv.close)
+    self.link = link.Link(self.op.log, dial=self.srv.getsockname())
+    self.addCleanup(self.link.close)
+
+  def test_the_phone_is_dialed_and_nothing_is_borrowed(self):
+    with mock.patch.object(lending, 'borrow') as borrow, mock.patch.object(gadget, 'wait_for_host') as wait:
+      client = link.connect_patiently(self.link)
+    conn, _ = self.srv.accept()
+    conn.close()
+    assert client is self.link.client
+    borrow.assert_not_called()
+    wait.assert_not_called()
+    assert self.link.loan is None
+    assert self.op.log.has('dialed the phone at 127.0.0.1')
+
+  def test_the_dial_is_bounded(self):
+    with mock.patch('socket.create_connection', side_effect=TimeoutError('timed out')) as dial, \
+         self.assertRaises(TimeoutError):
+      self.link.open()
+    assert dial.call_args.kwargs['timeout'] == link.DIAL_TIMEOUT
+    assert self.link.client is None
+
+  def test_a_dead_client_is_dialed_again(self):
+    first = self.link.open()
+    self.srv.accept()[0].close()
+    first.dead = True
+    with mock.patch.object(first, 'close'):
+      second = self.link.open()
+    self.srv.accept()[0].close()
+    assert second is not first
+
+
 class BorrowingTheGadget(OpenpilotTest):
-  """modeld does not bring the gadget up any more.
+  """modeld does not bring the gadget up.
 
   jetlinkd holds ep0 and the bind for as long as the link is enabled, so the
   comma stays enumerated across the ignition edge; modeld asks for the endpoint
@@ -133,59 +175,26 @@ class BorrowingTheGadget(OpenpilotTest):
     assert connect.call_args.kwargs['loan'] is loan
     assert connect.call_args.kwargs['name'] == 'modeld'
 
-  def test_the_lease_is_borrowed_once_and_renewed_every_attempt(self):
-    # a phone may have dialed since the last attempt, or its dial be spent
+  def test_the_lease_is_borrowed_once_and_reused_every_attempt(self):
     loan = mock.Mock(closed=False)
-    loan.renew.return_value = True
     with mock.patch.object(lending, 'borrow', return_value=loan) as borrow, \
          mock.patch.object(link, 'connect') as connect:
       self.link.open()
       self.link.client = None
       self.link.open()
     borrow.assert_called_once()
-    loan.renew.assert_called_once()
-    assert connect.call_args.kwargs['loan'] is loan
+    assert all(c.kwargs['loan'] is loan for c in connect.call_args_list)
 
   def test_a_dead_client_is_replaced_not_reused(self):
     # a big model retired after a link loss closes its client; the next
     # attempt reused it and failed on EBADF, a whole retry after every loss
     dead = mock.Mock(dead=True)
     loan = mock.Mock(closed=False)
-    loan.renew.return_value = True
     self.link.client, self.link.loan = dead, loan
     with mock.patch.object(link, 'connect') as connect:
       assert self.link.open() is connect.return_value
     dead.close.assert_called_once()
-    loan.renew.assert_called_once()
-
-  def test_a_renewal_still_on_hold_is_not_an_open_of_our_own(self):
-    # the owner is holding for a phone; opening the endpoints here would
-    # write a hello to it
-    loan = mock.Mock(closed=False)
-    loan.renew.return_value = False
-    self.link.loan = loan
-    with mock.patch.object(lending, 'borrow') as borrow, \
-         mock.patch.object(link, 'connect') as connect:
-      with self.assertRaises(TimeoutError):
-        self.link.open()
-    borrow.assert_not_called()
-    connect.assert_not_called()
-
-  def test_a_renewal_that_finds_the_owner_gone_borrows_afresh(self):
-    loan = mock.Mock(closed=False)
-
-    def gone(timeout):
-      loan.closed = True
-      return False
-
-    loan.renew.side_effect = gone
-    self.link.loan = loan
-    fresh = mock.Mock(closed=False)
-    with mock.patch.object(lending, 'borrow', return_value=fresh) as borrow, \
-         mock.patch.object(link, 'connect') as connect:
-      self.link.open()
-    borrow.assert_called_once()
-    assert connect.call_args.kwargs['loan'] is fresh
+    assert connect.call_args.kwargs['loan'] is loan
 
   def test_a_lease_that_ended_is_asked_for_again(self):
     with mock.patch.object(lending, 'borrow', return_value=mock.Mock(closed=True)) as borrow, \
@@ -209,36 +218,48 @@ class BorrowingTheGadget(OpenpilotTest):
     # PRESENT_TIMEOUT blocks modeld's main thread, and a borrow that outlasts
     # it leaves nothing to open the link with
     with mock.patch.object(lending, 'borrow', return_value=mock.Mock(closed=False)) as borrow, \
-         mock.patch.object(link, 'connect'):
+         mock.patch.object(link, 'connect') as connect:
       self.link.open(deadline=link.time.monotonic() + 1.5)
     assert borrow.call_args.kwargs['timeout'] <= 1.5
+    assert connect.call_args.kwargs['wait'] <= 1.5, 'and nor does the wait for the phone'
 
 
 class TestConnect(unittest.TestCase):
-  """Which transport the client is opened over: whatever the owner lent, a
-  phone's dial or the endpoint files. Never the gadget itself. The choice is
-  JetlinkClient.open_loan's, which both borrowers go through."""
+  """Which transport the client is opened over: whatever the owner lent, the
+  endpoint files or on the cable the phone's next dial. Never the gadget
+  itself. Both borrowers go through this."""
 
   def setUp(self):
     from jetlink.client import JetlinkClient
     self.client = mock.Mock(name='JetlinkClient')
     for name in ('open_socket', 'open_borrowed_ffs', 'open_ffs'):
       setattr(self.client, name, mock.patch.object(JetlinkClient, name).start())
+    self.note_link = mock.patch.object(gadget, 'note_link').start()
     self.addCleanup(mock.patch.stopall)
     self.log = RecordingLog()
 
-  def test_a_loan_with_a_dial_is_opened_over_the_socket(self):
+  def test_a_cable_loan_takes_the_phones_next_dial(self):
     sock = mock.Mock(name='sock')
-    with mock.patch.object(gadget, 'link_peer', return_value='192.168.60.3'):
-      link.connect(self.log, deadline=2.0, name='modeld', loan=mock.Mock(sock=sock))
+    sock.getpeername.return_value = ('192.168.60.3', 50000)
+    loan = mock.Mock(cable=True)
+    loan.accept.return_value = sock
+    link.connect(self.log, deadline=2.0, name='modeld', loan=loan)
+    loan.accept.assert_called_once_with(lending.BORROW_TIMEOUT)
     self.client.open_socket.assert_called_once_with(sock, deadline=2.0, name='modeld')
     self.client.open_borrowed_ffs.assert_not_called()
-    assert self.log.has("connecting over the phone's dial (192.168.60.3)")
+    self.note_link.assert_called_once_with('cable', '192.168.60.3')
+    assert self.log.has("the phone dialed in from 192.168.60.3")
+
+  def test_the_wait_for_the_phone_is_the_callers(self):
+    loan = mock.Mock(cable=True)
+    loan.accept.return_value = mock.Mock(**{'getpeername.return_value': ('192.168.60.3', 1)})
+    link.connect(self.log, loan=loan, wait=1.5)
+    loan.accept.assert_called_once_with(1.5)
 
   def test_a_loan_of_the_endpoints_is_opened_over_them(self):
     # whatever the link record says: the owner decided once, when it lent, and
     # the record is for the panels
-    loan = mock.Mock(sock=None, mount='/dev/ffs-jetlink', udc='udc0')
+    loan = mock.Mock(cable=False, mount='/dev/ffs-jetlink', udc='udc0')
     with mock.patch.object(gadget, 'link_kind', return_value='cable') as kind:
       link.connect(self.log, name='modeld', loan=loan)
     self.client.open_borrowed_ffs.assert_called_once()
@@ -250,7 +271,7 @@ class TestConnect(unittest.TestCase):
 
   def test_the_deadline_is_a_frames_unless_it_is_given(self):
     from jetlink.client import FRAME_TIMEOUT
-    link.connect(self.log, loan=mock.Mock(sock=None))
+    link.connect(self.log, loan=mock.Mock(cable=False))
     assert self.client.open_borrowed_ffs.call_args.kwargs['deadline'] == FRAME_TIMEOUT
 
 
@@ -304,9 +325,8 @@ class PresentingEarly(OpenpilotTest):
 class BuildingOnroad(OpenpilotTest):
   """The picked model is built with the small model driving.
 
-  a provisioning run works offroad only, so a model picked in the driveway and
-  driven off on used to cost the whole drive: modeld would not even present
-  the gadget, and the panel said a device was on the USB port.
+  a provisioning run works offroad only, so without this a model picked in
+  the driveway and driven off on would cost the whole drive.
   """
 
   ENTRY = {'name': 'CTM v2', 'ref': 'f' * 40, 'oid': 'a' * 64, 'size': 766 << 20}
@@ -315,12 +335,12 @@ class BuildingOnroad(OpenpilotTest):
     super().setUp()
     self.client = mock.Mock()
     self.client.hello.return_value = {'device': 'orin', 'trt_version': '10.3', 'engine_state': 'ready', 'loaded': 'a' * 64}
-    self.spec = mock.Mock(sha256=self.ENTRY['oid'])
+    self.spec = mock.Mock(sha256=self.ENTRY['oid'], extra_input_names=())
     self.link = link.Link(self.op.log)
     self.patch(link, 'connect_patiently', return_value=self.client)
     for target, name, value in ((self.parts.models, 'selected_model', dict(self.ENTRY)),
                                 (self.parts.models, 'shipped_model_path', None),
-                                (self.parts.spec, 'engine_ready_for', False)):
+                                (self.parts.spec, 'ready_spec', None)):
       self.patch(target, name, return_value=value)
     self.ensure = self.patch(link, 'ensure', return_value=self.spec)
 
@@ -330,6 +350,90 @@ class BuildingOnroad(OpenpilotTest):
     assert self.ensure.call_args.args[2:4] == (self.ENTRY['oid'], self.ENTRY['size'])
     assert self.op.log.has('CTM v2 is not built yet, building it with the small model driving')
     assert self.op.log.has(f"orin trt 10.3, engine ready, loaded {'a' * 16}")
+
+  def test_the_hello_carries_our_pick(self):
+    self.patch(self.parts.models, 'hello_pick', return_value={'ref': 'f' * 40, 'age_s': 5.0})
+    link.open_link(self.parts, self.link)
+    self.client.hello.assert_called_once_with(timeout=10.0, pick={'ref': 'f' * 40, 'age_s': 5.0})
+
+  def test_a_newer_pick_on_the_server_is_what_drives_and_is_ours_now(self):
+    # picked on the Jetson's web page while parked: it drives at the next join
+    theirs = {'name': 'Cinque Terre V3', 'ref': 'e' * 40, 'oid': 'e' * 64, 'size': 99}
+    self.parts.models.selected_model.side_effect = [dict(self.ENTRY), theirs]
+    adopt = self.patch(self.parts.models, 'adopt')
+    link.open_link(self.parts, self.link)
+    adopt.assert_called_once_with()
+    self.assertEqual(self.ensure.call_args.args[2:4], ('e' * 64, 99))
+    self.assertEqual(self.ensure.call_args.kwargs['ref'], 'e' * 40)
+
+  def test_only_the_jetson_is_asked_to_download_the_pick(self):
+    # the pick, when neither end has it, the Jetson fetches itself; a
+    # stand-in is a model it has
+    link.open_link(self.parts, self.link)
+    self.assertTrue(self.ensure.call_args.kwargs['fetch'])
+    self.patch(self.parts.spec, 'ready_spec', return_value=mock.Mock(sha256='b' * 64, nbytes=123))
+    self.patch(self.parts.models, 'name_for', return_value='Cinque Terre V3')
+    link.open_link(self.parts, self.link)
+    self.assertFalse(self.ensure.call_args.kwargs['fetch'])
+
+  def test_the_last_model_built_drives_while_the_pick_is_not_ready(self):
+    # by design, not the small model. No upload and no
+    # build here: either would cost the model that is steering
+    standin = mock.Mock(sha256='b' * 64, nbytes=123)
+    self.patch(self.parts.spec, 'ready_spec', return_value=standin)
+    self.patch(self.parts.models, 'name_for', return_value='Cinque Terre V3')
+    self.patch(self.parts.models, 'shipped_model_path', return_value='/data/model.onnx')
+    link.open_link(self.parts, self.link)
+    self.assertEqual(self.ensure.call_args.args[2:5], ('b' * 64, 123, None))
+    assert self.op.log.has('CTM v2 is not ready yet, Cinque Terre V3 drives until it is')
+
+  def test_a_record_of_the_pick_itself_is_no_stand_in(self):
+    self.patch(self.parts.spec, 'ready_spec', return_value=mock.Mock(sha256=self.ENTRY['oid'], nbytes=1))
+    link.open_link(self.parts, self.link)
+    self.assertEqual(self.ensure.call_args.args[2:4], (self.ENTRY['oid'], self.ENTRY['size']))
+
+  RECORD = mock.Mock(sha256='r' * 64, nbytes=7)
+
+  def hello(self, loaded=None, cached=(), record=RECORD):
+    """A server that lists what it has, and the comma's record of the last model built."""
+    self.client.hello.return_value = {'device': 'iPhone', 'engine_state': 'none', 'loaded': loaded,
+                                      'cached_models': list(cached)}
+    self.parts.spec.ready_spec.return_value = record
+
+  def test_the_model_the_server_has_loaded_drives_over_the_record(self):
+    # the comma picked one model, the server has another loaded, and the
+    # comma's record names a third from another server: the server must not
+    # be made to switch to the record's
+    size_for = self.patch(self.parts.models, 'size_for', return_value=99)
+    self.patch(self.parts.models, 'name_for', return_value='Cinque Terre V3')
+    self.hello(loaded='c' * 64, cached=['c' * 64, 'r' * 64])
+    link.open_link(self.parts, self.link)
+    self.assertEqual(self.ensure.call_args.args[2:5], ('c' * 64, 99, None))
+    size_for.assert_called_once_with('c' * 64)
+    assert self.op.log.has('CTM v2 is not ready yet, Cinque Terre V3 drives until it is')
+
+  def test_the_pick_wins_whenever_the_server_has_it(self):
+    for loaded, cached in ((self.ENTRY['oid'], ['r' * 64]), ('c' * 64, [self.ENTRY['oid']])):
+      with self.subTest(loaded=loaded):
+        self.hello(loaded=loaded, cached=cached)
+        link.open_link(self.parts, self.link)
+        self.assertEqual(self.ensure.call_args.args[2:4], (self.ENTRY['oid'], self.ENTRY['size']))
+
+  def test_the_record_stands_in_only_where_the_server_has_it(self):
+    self.hello(cached=['r' * 64])
+    link.open_link(self.parts, self.link)
+    self.assertEqual(self.ensure.call_args.args[2:5], ('r' * 64, 7, None))
+    # a server without it would answer need_upload and cost the record
+    self.hello(cached=['c' * 64])
+    link.open_link(self.parts, self.link)
+    self.assertEqual(self.ensure.call_args.args[2:4], (self.ENTRY['oid'], self.ENTRY['size']))
+
+  def test_a_loaded_model_of_unknown_size_is_passed_over(self):
+    # its size names it to the server; without one it would be need_upload
+    self.patch(self.parts.models, 'size_for', return_value=None)
+    self.hello(loaded='c' * 64, cached=['c' * 64], record=None)
+    link.open_link(self.parts, self.link)
+    self.assertEqual(self.ensure.call_args.args[2:4], (self.ENTRY['oid'], self.ENTRY['size']))
 
   def test_the_frame_deadline_is_set_before_the_link_is_handed_over(self):
     # ensure_engine waits minutes; the frame path must not inherit that
@@ -372,16 +476,19 @@ class BuildingOnroad(OpenpilotTest):
     link.open_link(self.parts, self.link)   # and nothing raised
 
   def test_bytes_neither_end_has_are_a_parked_job(self):
-    # Downloading a gigabyte is the one part of provisioning that needs the
-    # internet, and it is not something to start mid-drive.
+    # A Jetson that could not download the pick itself leaves it to the
+    # comma, and a gigabyte on the comma is not something to start mid-drive.
+    # The link is fine: closing it would cost a gadget bounce per retry for
+    # the whole drive
     from jetlink.client import EngineMissing
     self.ensure.side_effect = EngineMissing('no engine')
     self.link.client = self.client
     with mock.patch.object(self.parts.spec, 'clear_ready') as cleared:
-      with self.assertRaises(EngineMissing):
+      with self.assertRaises(link.ModelMissing):
         link.open_link(self.parts, self.link)
-    cleared.assert_called_once_with()
-    self.client.close.assert_called_once()
+    cleared.assert_called_once_with(self.ensure.call_args.args[2])
+    self.client.close.assert_not_called()
+    self.assertIs(self.link.client, self.client)
 
 
 class FrameDeadline(unittest.TestCase):

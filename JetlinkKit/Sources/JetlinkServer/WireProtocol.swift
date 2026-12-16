@@ -23,10 +23,15 @@ public enum Wire {
   /// TCP keeps the rule so one client speaks to every transport the same way.
   public static let packetMultiple = Pinned.packetMultiple
   /// The gadget pads every message it sends to a whole burst, so none ends on
-  /// a short packet: dwc3 flushed its TX FIFO past one about once in 400
+  /// a short packet: dwc3 flushes its TX FIFO past one about once in 400
   /// frames. A USB host reads each message to that boundary. Host to device
   /// keeps the one-byte pad instead. `protocol.GADGET_TX_ALIGN`.
   public static let gadgetTxAlign = Pinned.gadgetTxAlign
+
+  /// The pad byte a received message's header says follows its payload.
+  static func pad(_ header: Header) -> Int {
+    Flag(rawValue: header.flags).contains(.padded) ? 1 : 0
+  }
 
   /// Does a sent message with a `length` byte payload need the pad byte and
   /// Flag.padded? The rule every sender but the gadget keeps.
@@ -55,6 +60,63 @@ public enum Wire {
     case pong = 16
     case shutdownReq = 17
     case shutdownResp = 18
+    /// The client stops using the link and says why, with what it measured;
+    /// no reply. The connection may stay for a later hello.
+    case leave = 19
+    /// Pieces of the next frame, sent while the camera is still reading it
+    /// out: frame_id, total, count, flags, then (offset, length) per piece, then
+    /// the pieces' bytes. No reply. The INFER_REQ that follows carries
+    /// Flag.framePreloaded and no image.
+    case framePart = 20
+    /// Debug: sums over the frame as staged, to check a streamed frame.
+    case frameSum = 21
+    case frameSumResp = 22
+  }
+
+  /// A FRAME_PART's head, `protocol.pack_frame_part`: '<IIII' (frame id, the
+  /// bytes all the frame's parts carry, how many pieces this one has, flags),
+  /// then '<II' a piece (where it goes in the frame, its length), then the
+  /// pieces' bytes in that order.
+  struct FramePart {
+    let frameID: UInt32
+    let total: Int
+    /// The frame starts over with this part: a frame partly streamed and then
+    /// sent whole. `protocol.FRAME_PART_RESTART`.
+    let restart: Bool
+    private let count: Int
+    private let body: UnsafeRawBufferPointer
+
+    /// Nil for a body that is not one: shorter than its head says, more
+    /// pieces than a part may carry, or pieces that run past its end.
+    init?(_ body: UnsafeRawBufferPointer) {
+      guard body.count >= Pinned.framePartSize, let base = body.baseAddress else { return nil }
+      func word(_ offset: Int) -> UInt32 { UInt32(littleEndian: base.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) }
+      frameID = word(0)
+      total = Int(word(4))
+      count = Int(word(8))
+      restart = word(12) & Pinned.framePartRestart != 0
+      self.body = body
+      guard count <= Pinned.framePartMaxPieces else { return nil }
+      var end = Pinned.framePartSize + count * Pinned.framePieceSize
+      guard end <= body.count else { return nil }
+      for i in 0..<count {
+        end += Int(word(Pinned.framePartSize + i * Pinned.framePieceSize + 4))
+      }
+      guard end <= body.count else { return nil }
+    }
+
+    /// Each piece in turn: where it goes in the frame, its bytes, how many.
+    func pieces(_ take: (_ offset: Int, _ bytes: UnsafeRawPointer, _ count: Int) throws -> Void) rethrows {
+      let base = body.baseAddress!
+      var data = Pinned.framePartSize + count * Pinned.framePieceSize
+      for i in 0..<count {
+        let at = Pinned.framePartSize + i * Pinned.framePieceSize
+        let offset = Int(UInt32(littleEndian: base.loadUnaligned(fromByteOffset: at, as: UInt32.self)))
+        let length = Int(UInt32(littleEndian: base.loadUnaligned(fromByteOffset: at + 4, as: UInt32.self)))
+        try take(offset, base + data, length)
+        data += length
+      }
+    }
   }
 
   public struct Flag: OptionSet, Sendable {
@@ -67,6 +129,8 @@ public enum Wire {
     /// On INFER_REQ: keep hidden_state in the response, for a comma logging
     /// the whole output vector.
     public static let wantHidden = Flag(rawValue: 1 << 2)
+    /// On INFER_REQ: the frame came as FRAME_PARTs; the payload has no image.
+    public static let framePreloaded = Flag(rawValue: 1 << 3)
     /// One pad byte follows the payload; see packetMultiple.
     public static let padded = Flag(rawValue: 1 << 7)
   }
@@ -141,6 +205,34 @@ public enum Wire {
       flags: UInt32(littleEndian: buffer.loadUnaligned(fromByteOffset: 12, as: UInt32.self)),
       length: UInt32(littleEndian: buffer.loadUnaligned(fromByteOffset: 16, as: UInt32.self)),
       reserved: UInt64(littleEndian: buffer.loadUnaligned(fromByteOffset: 20, as: UInt64.self)))
+  }
+
+  // MARK: frames as datagrams
+
+  /// A frame over the phone's cable as UDP datagrams (`FrameDatagrams`): the
+  /// INFER_REQ's stream bytes cut into equal pieces of at most
+  /// `datagramPayload`, each behind a datagram header. `protocol.DATAGRAM_MAGIC`.
+  public static let datagramMagic = Pinned.datagramMagic  // b'JFRM'
+  public static let datagramHeaderSize = Pinned.datagramHeaderSize
+  public static let datagramPayload = Pinned.datagramPayload
+
+  /// '<IIIII': magic, then where this piece goes in a message of `total` bytes,
+  /// for the session `token` the server's hello gave.
+  struct DatagramHeader: Equatable, Sendable {
+    var token: UInt32
+    var seq: UInt32
+    var offset: UInt32
+    var total: UInt32
+  }
+
+  /// The header, or nil for a datagram that is not ours.
+  static func unpackDatagramHeader(_ buffer: UnsafeRawPointer) -> DatagramHeader? {
+    guard UInt32(littleEndian: buffer.loadUnaligned(fromByteOffset: 0, as: UInt32.self)) == datagramMagic else { return nil }
+    return DatagramHeader(
+      token: UInt32(littleEndian: buffer.loadUnaligned(fromByteOffset: 4, as: UInt32.self)),
+      seq: UInt32(littleEndian: buffer.loadUnaligned(fromByteOffset: 8, as: UInt32.self)),
+      offset: UInt32(littleEndian: buffer.loadUnaligned(fromByteOffset: 12, as: UInt32.self)),
+      total: UInt32(littleEndian: buffer.loadUnaligned(fromByteOffset: 16, as: UInt32.self)))
   }
 
   public static func packInferResp(frameID: UInt32, status: Status, gpuUs: UInt32, queueUs: UInt32, totalUs: UInt32, into out: UnsafeMutableRawPointer) {

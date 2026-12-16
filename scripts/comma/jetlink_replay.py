@@ -5,7 +5,7 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of jetlink and is licensed under the MIT License.
 See the LICENSE file in the root directory for more details.
 
-Replay a recorded segment through the real modeld, on the accelerator, via process_replay
+Replay a recorded segment through the real modeld, over Jetlink, via process_replay
 so the code under test is the shipped modeld. Runs on the device against a segment
 already in /data/media, no network needed.
 
@@ -65,21 +65,16 @@ class HevcFrameReader:
 
 
 def disengaged(m):
-  """The joining state only swaps while disengaged, so an engaged segment would replay
-  entirely on the small model. The replay controls nothing."""
-  if m.which() == 'selfdriveState':
-    b = m.as_builder()
-    b.selfdriveState.enabled = False
-    return b.as_reader()
-  if m.which() == 'selfdriveStateSP':
-    b = m.as_builder()
-    b.selfdriveStateSP.mads.enabled = False
-    b.selfdriveStateSP.mads.active = False
-    return b.as_reader()
+  """The joining state only swaps while nothing is in control, so an engaged segment
+  would replay entirely on the small model. The replay controls nothing: clear what
+  the adapter's in_control reads."""
   if m.which() == 'carControl':
     b = m.as_builder()
-    b.carControl.latActive = False
-    b.carControl.longActive = False
+    b.carControl.enabled = False
+    return b.as_reader()
+  if m.which() == 'carControlSP':
+    b = m.as_builder()
+    b.carControlSP.mads.enabled = False
     return b.as_reader()
   return m
 
@@ -115,10 +110,10 @@ def jetlink_params() -> dict:
   the small model, which passes everything except modelV2.big."""
   from openpilot.common.params import Params
   params = Params()
-  out: dict = {'JetlinkLink': 1}   # Accelerator Link USB
-  # the selection is the big-model slot and the identity its pointer, both params
-  for key in ('JetlinkSpec', 'JetlinkModelPointers',
-              'ModelManager_ActiveBundleChestnut', 'ModelManager_ModelsCache_Chestnut'):
+  out: dict = {'JetlinkLink': 1}   # Jetlink USB
+  # the selection is the big-model slot; its identity is the comma's copy of the
+  # model index, a file under the model root rather than a param
+  for key in ('JetlinkSpec', 'ModelManager_ActiveBundleChestnut', 'ModelManager_ModelsCache_Chestnut'):
     value = params.get(key)
     if value is not None:
       out[key] = value
@@ -211,7 +206,7 @@ def summarise(msgs, dump_path: str | None = None) -> int:
   if bad:
     print("\nFAIL: " + "; ".join(bad))
     return 1
-  print("\nOK: every frame ran on the accelerator, inside the frame budget, with finite outputs")
+  print("\nOK: every frame ran over Jetlink, inside the frame budget, with finite outputs")
   return 0
 
 
@@ -234,6 +229,8 @@ def main() -> int:
     replay_process,
   )
   from openpilot.tools.lib.logreader import LogReader
+  from jetlink.openpilot.interface import load_adapter
+  IN_CONTROL = load_adapter(args.adapter).IN_CONTROL_SERVICES
 
   full = list(LogReader(str(rlog)))
   # process_replay's calibration and live-parameter snapshots are scattered through
@@ -262,9 +259,9 @@ def main() -> int:
     unpin()
 
   cfg = get_process_config('modeld')
-  # the joining state swaps only on a disengaged frame and assumes engaged until told;
-  # modeld never subscribes to selfdriveState, so process_replay would not deliver it
-  cfg = replace(cfg, pubs=list(dict.fromkeys([*cfg.pubs, 'selfdriveState', 'selfdriveStateSP', 'carState', 'carControl'])))
+  # the joining state swaps only while nothing is in control and assumes something is
+  # until told; process_replay's modeld config does not deliver carControlSP
+  cfg = replace(cfg, pubs=list(dict.fromkeys([*cfg.pubs, *IN_CONTROL])))
   out = replay_process(cfg, lr, frs, fingerprint=fingerprint, custom_params=custom)
   return summarise(out, args.dump)
 

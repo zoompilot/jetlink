@@ -8,7 +8,6 @@ Framing and transport tests. No Jetson, no CUDA - these run anywhere.
 """
 from __future__ import annotations
 
-import errno
 import json
 import struct
 import threading
@@ -49,7 +48,7 @@ def make_pair() -> tuple[TcpTransport, TcpTransport]:
   srv = TcpTransport.listen('127.0.0.1', 0)
   port = srv.getsockname()[1]
   client = TcpTransport.connect('127.0.0.1', port)
-  server, _ = TcpTransport.accept(srv)
+  server = TcpTransport(srv.accept()[0])
   srv.close()
   return client, server
 
@@ -467,24 +466,17 @@ def test_telemetry_that_is_not_a_json_object_is_refused(tail):
   assert client.dead
 
 
-class _CappedTransport(StreamTransport):
-  """Records the size of every write the framing layer submits."""
-  write_chunk = 64
+class _TimedTransport(StreamTransport):
+  """Records the deadline each write ran under, as TcpTransport's sendmsg
+  loop has it."""
 
-  def __init__(self, fail_over: int | None = None):
+  def __init__(self):
     super().__init__()
-    self.writes: list[int] = []
-    self.fail_over = fail_over
-    self.out = bytearray()
+    self.deadlines: list[float | None] = []
 
   def _write(self, bufs):
-    n = sum(b.nbytes for b in bufs)
-    if self.fail_over is not None and n > self.fail_over:
-      raise OSError(errno.ENOMEM, 'Cannot allocate memory')
-    self.writes.append(n)
-    for b in bufs:
-      self.out += bytes(b)
-    return n
+    self.deadlines.append(self._write_timeout())
+    return sum(b.nbytes for b in bufs)
 
   def _read_into(self, dest, timeout):
     return 0
@@ -493,115 +485,14 @@ class _CappedTransport(StreamTransport):
     pass
 
 
-class TestWriteChunking:
-  """FunctionFS turns one writev into one USB request and has to allocate a
-  contiguous buffer for it, so an uncapped write fails with ENOMEM on a
-  fragmented device. The inference path never hit it; a 4 MB upload chunk did."""
-
-  def test_a_big_message_is_split(self):
-    t = _CappedTransport()
-    t.send(1, 1, (bytes(500),))
-    assert max(t.writes) <= 64
-    assert sum(t.writes) == 500 + P.HEADER_SIZE
-
-  def test_the_bytes_still_arrive_in_order(self):
-    t = _CappedTransport()
-    payload = bytes(range(256)) * 3
-    t.send(1, 1, (payload,))
-    assert bytes(t.out[P.HEADER_SIZE:]) == payload
-
-  def test_an_uncapped_transport_writes_once(self):
-    t = _CappedTransport()
-    t.write_chunk = 0
-    t.send(1, 1, (bytes(500),))
-    assert len(t.writes) == 1
-
-
-class TestEnomemBackoff:
-  """ENOMEM from the gadget is about contiguous DMA memory, not free RAM, so a
-  size that worked at boot can fail after the comma has handled a 1.7 GB model.
-  Both directions back off: writes hit it during an upload, reads after one."""
-
-  def _transport(self):
-    from jetlink.transport.ffs import FfsTransport
-
-    t = _CappedTransport()
-    t.write_chunk = 4096
-    t.read_chunk = 4096
-    t.packet_size = 64
-    t._shrink = FfsTransport._shrink.__get__(t)
-    t._shrink_write = FfsTransport._shrink_write.__get__(t)
-    return t
-
-  def test_writes_halve_until_the_kernel_accepts_them(self):
-    t = self._transport()
-    assert t._shrink_write() and t.write_chunk == 2048
-    assert t._shrink_write() and t.write_chunk == 1024
-
-  def test_reads_halve_too(self):
-    t = self._transport()
-    assert t._shrink('read_chunk') and t.read_chunk == 2048
-    assert t.write_chunk == 4096, "shrinking reads must not touch writes"
-
-  def test_never_below_a_floor(self):
-    # Shrinking towards nothing would stall the link instead of failing it,
-    # which is worse: a stalled provision looks like a hung device.
-    t = self._transport()
-    while t._shrink_write():
-      pass
-    assert t.write_chunk == 64 * 16
-
-
-class _PacketTransport(StreamTransport):
-  """A stream that only ever delivers whole packets, like a bulk IN endpoint."""
-  packet_size = 1024
-  read_chunk = 4096
-
-  def __init__(self, payload: bytes, read_slack: int):
-    super().__init__(rx_size=8192)
-    self.read_slack = read_slack
-    self.pending = bytearray(payload)
-    self.zero_reads = 0
-
-  def _write(self, bufs):
-    return sum(b.nbytes for b in bufs)
-
-  def _read_into(self, dest, timeout):
-    n = self._clamp_read(dest)
-    if n == 0:
-      self.zero_reads += 1
-      if self.zero_reads > 50:
-        raise AssertionError("spinning: _fill made no progress")
-      return 0
-    n = min(n, len(self.pending))
-    dest[:n] = self.pending[:n]
-    del self.pending[:n]
-    return n
-
-  def close(self) -> None:
-    pass
-
-
-class TestOversizeMessageDoesNotStall:
-  """A message that outgrows the buffer and is not a whole number of packets must
-  not round down to zero packets: the reader then spins forever while the writer
-  blocks on the tail. Only the model upload is ever big enough to hit it."""
-
-  def _framed(self, body_len: int) -> bytes:
-    header = P.pack_header(P.Msg.UPLOAD_CHUNK, 1, body_len, 0)
-    return bytes(header) + bytes(body_len)
-
-  def test_a_packet_of_slack_lets_the_tail_arrive(self):
-    payload = self._framed(16384 + 24)
-    t = _PacketTransport(payload, read_slack=1024)
-    msg = t.recv(timeout=None)
-    assert len(msg.payload) == 16384 + 24
-
-  def test_without_slack_it_reports_instead_of_spinning(self):
-    payload = self._framed(16384 + 24)
-    t = _PacketTransport(payload, read_slack=0)
-    with pytest.raises(LinkError, match="read_slack too small"):
-      t.recv(timeout=None)
+def test_a_frame_that_may_be_held_still_goes_out_under_the_clients_deadline():
+  # a transport that cannot tell whether its host is behind sends the frame,
+  # and a phone that stopped reading must not hold the frame loop past it
+  client = JetlinkClient(_TimedTransport(), want_hidden=False)
+  client.spec, client.deadline = _spec(), 0.2
+  spec = client.spec
+  assert client.infer_begin(bytes(spec.warped_nbytes), bytes(spec.packed_nbytes), skip_if_busy=True) is not None
+  assert client.t.deadlines and all(d is not None and 0 < d <= 0.2 for d in client.t.deadlines)
 
 
 def test_a_closed_client_is_dead():
@@ -669,3 +560,22 @@ def test_need_upload_pushed_after_a_preload_uploads_when_the_caller_has_the_file
   client = JetlinkClient(server)
   assert client.ensure_engine(spec.sha256, spec.nbytes, onnx_path=model, build_timeout=30.0) == spec
   assert server.sent == [P.Msg.ENGINE_REQ, P.Msg.UPLOAD_CHUNK, P.Msg.UPLOAD_DONE]
+
+
+def test_a_datagram_header_round_trips_and_rejects_what_is_not_ours():
+  raw = P.pack_datagram_header(77, 2 ** 32 - 1, 65000, 398376)
+  assert len(raw) == P.DATAGRAM_HEADER_SIZE == 20
+  assert P.unpack_datagram_header(raw) == (77, 2 ** 32 - 1, 65000, 398376)
+  with pytest.raises(P.ProtocolError):
+    P.unpack_datagram_header(P.pack_header(P.Msg.PING, 1, 0)[:20])
+
+
+@pytest.mark.parametrize('total', [1, 32, 65000, 65001, 130001, 398376, 16 << 20])
+def test_messages_are_cut_into_as_few_equal_datagrams_as_fit(total):
+  pieces = P.datagram_pieces(total)
+  assert pieces[0][0] == 0 and sum(size for _, size in pieces) == total
+  assert all(a + n == b for (a, n), (b, _) in zip(pieces, pieces[1:], strict=False))
+  sizes = {size for _, size in pieces}
+  assert max(sizes) <= P.DATAGRAM_PAYLOAD and max(sizes) - min(sizes) <= 1
+  assert len(pieces) == -(-total // P.DATAGRAM_PAYLOAD)
+  assert P.DATAGRAM_HEADER_SIZE + max(sizes) <= 65507   # what UDP carries

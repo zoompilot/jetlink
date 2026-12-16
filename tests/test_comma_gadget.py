@@ -160,6 +160,19 @@ class TestTheTwoGadgets(unittest.TestCase):
       self.assertTrue(gadget.built_for_ios())
 
 
+  def test_another_bound_gadget_is_named(self):
+    configfs = Path(tempfile.mkdtemp())
+    ours, adb = configfs / 'jetlink', configfs / 'g1'
+    for g in (ours, adb):
+      g.mkdir()
+      (g / 'UDC').write_text('\n')
+    with unittest.mock.patch.object(gadget, 'GADGET_PATH', ours):
+      self.assertIsNone(gadget.other_gadget())
+      (ours / 'UDC').write_text('a600000.dwc3\n')
+      self.assertIsNone(gadget.other_gadget())
+      (adb / 'UDC').write_text('a600000.dwc3\n')
+      self.assertEqual(gadget.other_gadget(), 'g1')
+
 class TestGadgetSetup(unittest.TestCase):
   """The owner creates the gadget, and brings its network up after a bind,
   through the root script."""
@@ -384,13 +397,25 @@ class TestDormant(unittest.TestCase):
     gadget.finish_shutdown()
     self.assertIsNone(gadget.pending_shutdown())
 
-  def test_a_request_nobody_takes_is_withdrawn(self):
-    # hardwared waits on it, and then goes on without it
-    gadget.request_shutdown('car battery')
-    self.assertFalse(gadget.await_shutdown(0.05, poll=0.01))
-    self.assertIsNone(gadget.pending_shutdown())
+  def test_a_shutdown_request_that_cannot_be_written_whole_is_not_written(self):
+    # a full /dev/shm: write_text truncates, writes part and raises. A partial
+    # request is one the owner cannot read, so it would never take it
+    real = Path.write_text
 
-  def test_a_request_taken_ends_the_wait(self):
-    gadget.request_shutdown('car battery')
-    gadget.finish_shutdown()
-    self.assertTrue(gadget.await_shutdown(0.05, poll=0.01))
+    def full(path, text, *args, **kwargs):
+      real(path, text[:5])
+      raise OSError(28, 'No space left on device')
+
+    with unittest.mock.patch.object(Path, 'write_text', full), \
+         unittest.mock.patch.object(gadget, 'log') as log:
+      self.assertFalse(gadget.request_shutdown('car battery'))
+    log.exception.assert_called_once_with("jetlink: could not write the shutdown request")
+    self.assertFalse(gadget.SHUTDOWN_REQUEST.exists())
+    self.assertEqual(list(self.tmp.iterdir()), [], 'nor its temporary')
+
+  def test_a_shutdown_request_replaces_one_there_whole(self):
+    gadget.SHUTDOWN_REQUEST.write_text('{"rea')
+    self.assertIsNone(gadget.pending_shutdown())
+    self.assertTrue(gadget.request_shutdown('car battery'))
+    self.assertEqual(gadget.pending_shutdown(), 'car battery')
+    self.assertEqual(list(self.tmp.iterdir()), [gadget.SHUTDOWN_REQUEST])
