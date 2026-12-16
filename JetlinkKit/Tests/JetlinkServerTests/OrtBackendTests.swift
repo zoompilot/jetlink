@@ -38,8 +38,10 @@ struct OrtBackendTests {
     #expect(OrtProfile(rawValue: "ane-both") == .aneBoth)
     // The policy's Neural Engine rewrites, and the rebuild they force, are for the profiles that run it there.
     #expect(OrtProfile.allCases.filter(\.policyOnNeuralEngine) == [.aneBoth, .aneWhole])
+    #expect(OrtProfile.allCases.filter(\.prescaleLayerNorm) == [.htp])
     #expect(OrtProfile.aneBoth.prepareVersion == 9 && OrtProfile.aneWhole.prepareVersion == 9)
     #expect(OrtProfile.ane.prepareVersion == 5 && OrtProfile.coreml.prepareVersion == 5)
+    #expect(OrtProfile.htp.prepareVersion == 10 && OrtProfile.htpWhole.prepareVersion == 10 && OrtProfile.gpu.prepareVersion == 5)
     // The trunk is cut for the Neural Engine on iPhone and iPad only, and only where it runs there.
     #if os(iOS)
       #expect(OrtProfile.allCases.filter { $0.visionWeightLimit != nil } == [.ane, .aneBoth])
@@ -148,9 +150,13 @@ struct OrtBackendTests {
   @Test("Each unit's session plan and provider options")
   func plans() {
     let backend = OrtBackend(profile: .htp, preparer: ONNXPreparer())
-    #expect(backend.providerOptions(.htp)["backend_type"] == "htp")
+    #expect(backend.providerOptions(.htp)["backend_path"] == "libJetlinkQnnHtpNoFusion.so")
+    #expect(backend.providerOptions(.htp)["backend_type"] == nil)
     #expect(backend.providerOptions(.htp)["htp_performance_mode"] == "burst")
+    #expect(backend.providerOptions(.htp)["rpc_control_latency"] == "10")
+    #expect(backend.providerOptions(.htp)["qnn_context_priority"] == "high")
     #expect(backend.providerOptions(.qnnGPU)["backend_type"] == "gpu")
+    #expect(backend.providerOptions(.qnnGPU)["qnn_context_priority"] == "high")
     let sustained = OrtBackend(profile: .htp, preparer: ONNXPreparer(), keepAlive: false)
     #expect(sustained.providerOptions(.htp)["htp_performance_mode"] == "sustained_high_performance")
 
@@ -165,6 +171,10 @@ struct OrtBackendTests {
     #expect(coreML.provider == "CoreML" && coreML.label == "CoreML(ALL)" && coreML.usesGPU && coreML.usesNeuralEngine)
     #expect(coreML.options["ModelCacheDirectory"] == "/tmp/coreml-model")
     #expect(coreML.options["SpecializationStrategy"] == "FastPrediction")
+    #expect(coreML.options["RequireStaticInputShapes"] == nil)
+    #expect(coreML.native == nil)
+    #expect(backend.plan(.coreML("ALL"), model: model, cache: nil, native: true).native == true)
+    #expect(backend.plan(.coreML("ALL"), model: model, cache: nil, native: false).native == false)
     #expect(backend.plan(.coreML("CPUAndGPU"), model: model, cache: nil).options["SpecializationStrategy"] == nil)
   }
 
@@ -212,4 +222,84 @@ struct OrtBackendTests {
     warm.workEnded()
     #expect(eventually { warm.looks > rested })
   }
+
+  #if canImport(CoreML)
+    @Test("CoreML sessions run natively on CPUOnly when validated and fall back when disabled")
+    func nativeCoreMLSessionAndManifestDecision() throws {
+      let tmp = try TemporaryDirectory()
+
+      // Split tiny_queued leaves ReduceMean(keepdims=0) outside CoreML, so native validation rejects it.
+      let queued = try Golden("tiny_queued")
+      let queuedDir = tmp.url.appending(path: "queued", directoryHint: .isDirectory)
+      let queuedCache = tmp.url.appending(path: "queued-cache", directoryHint: .isDirectory)
+      try FileManager.default.createDirectory(at: queuedDir, withIntermediateDirectories: true)
+      try FileManager.default.createDirectory(at: queuedCache, withIntermediateDirectories: true)
+      let preparedQueued = try ONNXPreparer().prepare(
+        model: queued.model, into: queuedDir, layout: .whole, policyOnNeuralEngine: false, prescaleLayerNorm: false, visionWeightLimit: nil, cacheKey: { $0 })
+      let queuedModel = queuedDir.appending(path: preparedQueued.parts[0].file)
+      let queuedCompiled = try OrtEngine(
+        plans: [SessionPlan(model: queuedModel, computeUnits: "CPUOnly", cacheDirectory: queuedCache)],
+        device: "coreml-cpu", keepAlive: false, keepCPUWarm: false, nativeCoreML: false)
+      try queuedCompiled.run()
+      queuedCompiled.close()
+      #expect(!CoreMLSession.loadsNatively(SessionPlan(model: queuedModel, computeUnits: "CPUOnly", cacheDirectory: queuedCache)))
+
+      // tiny_stateful's policy part is pure Reshape/Slice/Concat/Gemm and compiles into a single CoreML subgraph.
+      let stateful = try Golden("tiny_stateful")
+      let splitDir = tmp.url.appending(path: "stateful", directoryHint: .isDirectory)
+      let policyCache = tmp.url.appending(path: "policy-cache", directoryHint: .isDirectory)
+      try FileManager.default.createDirectory(at: splitDir, withIntermediateDirectories: true)
+      try FileManager.default.createDirectory(at: policyCache, withIntermediateDirectories: true)
+      let preparedStateful = try ONNXPreparer().prepare(
+        model: stateful.model, into: splitDir, layout: .split, policyOnNeuralEngine: true, prescaleLayerNorm: false, visionWeightLimit: nil, cacheKey: { $0 })
+      let policyPart = try #require(preparedStateful.parts.first { $0.name == "policy" })
+      let policyModel = splitDir.appending(path: policyPart.file)
+
+      let compiled = try OrtEngine(
+        plans: [SessionPlan(model: policyModel, computeUnits: "CPUOnly", cacheDirectory: policyCache)],
+        device: "coreml-cpu", keepAlive: false, keepCPUWarm: false, nativeCoreML: false)
+      try compiled.run()
+      compiled.close()
+
+      #expect(CoreMLSession.loadsNatively(SessionPlan(model: policyModel, computeUnits: "CPUOnly", cacheDirectory: policyCache)))
+
+      let nativeEngine = try OrtEngine(
+        plans: [SessionPlan(model: policyModel, computeUnits: "CPUOnly", cacheDirectory: policyCache, native: true)],
+        device: "coreml-cpu", keepAlive: false, keepCPUWarm: false, nativeCoreML: true)
+      defer { nativeEngine.close() }
+      #expect(nativeEngine.providers == ["CoreML-Native(CPUOnly)"])
+      try nativeEngine.run()
+
+      let legacyEngine = try OrtEngine(
+        plans: [SessionPlan(model: policyModel, computeUnits: "CPUOnly", cacheDirectory: policyCache, native: nil)],
+        device: "coreml-cpu", keepAlive: false, keepCPUWarm: false, nativeCoreML: true)
+      defer { legacyEngine.close() }
+      #expect(legacyEngine.providers == ["CoreML-Native(CPUOnly)"])
+
+      let skippedEngine = try OrtEngine(
+        plans: [SessionPlan(model: policyModel, computeUnits: "CPUOnly", cacheDirectory: policyCache, native: false)],
+        device: "coreml-cpu", keepAlive: false, keepCPUWarm: false, nativeCoreML: true)
+      defer { skippedEngine.close() }
+      #expect(skippedEngine.providers == ["CoreML(CPUOnly)"])
+
+      let flagOffEngine = try OrtEngine(
+        plans: [SessionPlan(model: policyModel, computeUnits: "CPUOnly", cacheDirectory: policyCache, native: true)],
+        device: "coreml-cpu", keepAlive: false, keepCPUWarm: false, nativeCoreML: false)
+      defer { flagOffEngine.close() }
+      #expect(flagOffEngine.providers == ["CoreML(CPUOnly)"])
+
+      // the same inputs give the same bytes either way
+      for engine in [nativeEngine, flagOffEngine] {
+        for (name, spec) in engine.inputs {
+          let input = try #require(engine.hostInput(name))
+          for i in 0..<(spec.byteCount / 4) { input.storeBytes(of: Float(i % 97) / 97 - 0.5, toByteOffset: i * 4, as: Float.self) }
+        }
+        try engine.run()
+      }
+      for (name, spec) in flagOffEngine.outputs {
+        let native = Data(bytes: try #require(nativeEngine.output(name)), count: spec.byteCount)
+        #expect(native == Data(bytes: try #require(flagOffEngine.output(name)), count: spec.byteCount), "\(name)")
+      }
+    }
+  #endif
 }

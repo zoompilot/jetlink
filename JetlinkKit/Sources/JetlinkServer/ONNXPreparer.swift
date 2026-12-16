@@ -30,11 +30,12 @@ public protocol ModelPreparer: Sendable {
   func readSpec(model: URL, sha256: String, nbytes: Int64, frameSkip: Int) throws -> ModelSpec
   /// Writes the parts into `directory` in the device's layout, with the
   /// rewrites the Neural Engine needs to take the policy when it runs there,
-  /// and the vision trunk in pieces of at most `visionWeightLimit` weight
+  /// the policy's LayerNormalizations prescaled for fp16 when asked, and the
+  /// vision trunk in pieces of at most `visionWeightLimit` weight
   /// bytes when one is given.
   func prepare(
     model: URL, into directory: URL, layout: CoreMLPreparation.Layout, policyOnNeuralEngine: Bool,
-    visionWeightLimit: Int64?, cacheKey: @escaping (String) -> String
+    prescaleLayerNorm: Bool, visionWeightLimit: Int64?, cacheKey: @escaping (String) -> String
   ) throws -> PreparedModel
 }
 
@@ -58,16 +59,19 @@ public struct ONNXPreparer: ModelPreparer {
 
   public func prepare(
     model: URL, into directory: URL, layout: CoreMLPreparation.Layout, policyOnNeuralEngine: Bool,
-    visionWeightLimit: Int64?, cacheKey: @escaping (String) -> String
+    prescaleLayerNorm: Bool, visionWeightLimit: Int64?, cacheKey: @escaping (String) -> String
   ) throws -> PreparedModel {
     let report = try CoreMLPreparation.prepare(
       source: model, into: directory, layout: layout, policyOnNeuralEngine: policyOnNeuralEngine,
-      visionWeightLimit: visionWeightLimit, cacheKey: cacheKey)
+      prescaleLayerNorm: prescaleLayerNorm, visionWeightLimit: visionWeightLimit, cacheKey: cacheKey)
     var summary =
       "stripped \(report.stripped) tinygrad op(s), \(report.retypedImages ? "images retyped to fp16" : "inputs left as declared"), "
       + "\(report.gathers) negative Gather index(es) normalized, \(report.gemms) MatMul+Add rewritten as Gemm(transB=1), \(report.tiles) Expand(s) as Tile"
+    if report.norms > 0 {
+      summary += "; \(report.norms) policy LayerNormalization(s) prescaled for fp16"
+    }
     if layout == .aneWhole {
-      summary += "; for the whole Neural Engine: \(report.norms) policy LayerNormalization(s) prescaled, \(report.heads) vision head node(s) in fp32"
+      summary += "; \(report.heads) vision head node(s) in fp32 for the whole Neural Engine"
     }
     if policyOnNeuralEngine {
       summary +=

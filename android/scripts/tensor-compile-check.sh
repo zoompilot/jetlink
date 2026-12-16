@@ -25,7 +25,8 @@ shift 2
 SOCS=("$@")
 [[ ${#SOCS[@]} -gt 0 ]] || SOCS=(Tensor_G3 Tensor_G4 Tensor_G5 Tensor_G6)
 
-# The release the app runs, and the SDK package Google's notebook pairs with it.
+# The SDK package Google's notebook pairs with this LiteRT. The app runs 2.4.2,
+# which PyPI does not have yet; the compiler is the Pixel's either way.
 LITERT=2.2.0
 SDK_PACKAGE=2.1.5
 ENV_DIR=${JETLINK_TENSOR_ENV:-$HOME/.cache/jetlink-tensor}

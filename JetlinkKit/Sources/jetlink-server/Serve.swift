@@ -61,6 +61,11 @@
     var clocks: String?
     @Option(help: "The nvpmodel power mode whose limits --clocks keeps to (MAXN_SUPER).")
     var powerMode: String?
+    @Option(
+      help: ArgumentHelp(
+        "With --clocks, the GPU's top clock in MHz, inside the power mode's own: a lower peak draw, for less coil whine. Frames run slower.",
+        valueName: "MHz"))
+    var gpuMax: Int?
     @Flag(name: .customLong("no-preload"), help: "Do not load the engine loaded last before a comma asks.")
     var noPreload = false
     @Flag(name: .customLong("no-keepalive"), help: "Do not keep the GPU clocked up between frames (a Mac's onnxruntime).")
@@ -81,6 +86,7 @@
       guard clocks == nil || (["on", "off"].contains(clocks) && powerMode != nil) else {
         throw ValidationError("--clocks takes on or off, with --power-mode")
       }
+      guard gpuMax.map({ $0 > 0 && clocks != nil }) ?? true else { throw ValidationError("--gpu-max takes MHz above 0, with --clocks") }
     }
 
     func run() throws {
@@ -96,11 +102,14 @@
         gadget = USBGadget()
       #elseif os(Linux)
         // The gadget through sysfs, and telemetry, the sleeper and poweroff
-        // as hooks; NVML reads the GPU TensorRT runs on.
+        // as hooks; NVML reads the GPU TensorRT runs on, DRM sysfs the one
+        // LiteRT runs on.
         gadget = SysfsGadget()
-        let telemetry = LinuxHost.telemetry(gpu: (backend as? TrtBackend)?.trt.device ?? 0)
-        hooks = LinuxHost.hooks(sleepAfter: sleepAfter, poweroff: poweroff, telemetry: telemetry)
-        let jetsonClocks = powerMode.flatMap { JetsonClocks(modeName: $0) }
+        let gpu = telemetry(for: backend)
+        hooks = LinuxHost.hooks(sleepAfter: sleepAfter, poweroff: poweroff, telemetry: gpu)
+        // MHz as the installer shows a step, rounded down: the cap is the top
+        // of that MHz, so a step such as 624.75 MHz is under a 624 cap
+        let jetsonClocks = powerMode.flatMap { JetsonClocks(modeName: $0, gpuMax: gpuMax.map { ($0 + 1) * 1_000_000 - 1 }) }
       #endif
       hooks.fatal = exitOnFatal
 
@@ -132,7 +141,7 @@
       }
       var hardware: (any PageHardwareSource)?
       #if os(Linux)
-        hardware = PageHardware(cache: root, gpu: telemetry)
+        hardware = PageHardware(cache: root, gpu: gpu)
       #endif
       let page = statusPort > 0 ? startPage(controller, hardware: hardware, log: log) : nil
       stopOnSignals { signal in

@@ -8,15 +8,20 @@ import JetlinkServer
 
 /// LiteRT, through the C shim in CLiteRt.
 public enum LiteRtRuntime {
-  /// The release jetlink builds against and ships: CLiteRt's headers, the
-  /// Mac's ai-edge-litert wheel and Android's AAR. LiteRT's C API reports no
-  /// version of its own.
-  public static let version = "2.4.2"
+  /// The release this platform ships (JL_LITERT_VERSION): Android's AAR,
+  /// elsewhere the ai-edge-litert wheel. LiteRT's C API reports no version of
+  /// its own.
+  public static let version = JL_LITERT_VERSION
 
   /// Where the tests and the command line find LiteRT's libraries when the
   /// host names none: the ai-edge-litert wheel's package directory, which
   /// holds libLiteRt and its GPU accelerator side by side.
   public static let directoryVariable = "JETLINK_LITERT_DIR"
+
+  /// $JETLINK_LITERT_DIR, nil when unset or empty.
+  public static var environmentDirectory: String? {
+    ProcessInfo.processInfo.environment[directoryVariable].flatMap { $0.isEmpty ? nil : $0 }
+  }
 
   /// Opens LiteRT and makes the process's environment, or throws why it
   /// cannot, in words an app can show. `directory` holds LiteRT's
@@ -24,7 +29,7 @@ public enum LiteRtRuntime {
   /// $JETLINK_LITERT_DIR, then to the loader's path. The first open that
   /// succeeds decides for the process; later calls return at once.
   public static func load(directory: URL? = nil) throws {
-    let path = directory?.path ?? ProcessInfo.processInfo.environment[directoryVariable]
+    let path = directory?.path ?? environmentDirectory
     try LiteRtError.check(jl_litert_open(path))
   }
 

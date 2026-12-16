@@ -5,13 +5,14 @@
 // own, and runs.
 //
 // LiteRT is opened at run time everywhere, from a directory the caller names
-// or else the loader's path: on a Mac the ai-edge-litert wheel's
-// libLiteRt.dylib, on Android the LiteRT AAR's libLiteRt.so from the app's
+// or else the loader's path: on a Mac and on Linux the ai-edge-litert wheel's
+// libLiteRt, on Android the LiteRT AAR's libLiteRt.so from the app's
 // nativeLibraryDir. LiteRT then opens its GPU accelerator from the same
-// directory (libLiteRtMetalAccelerator.dylib, libLiteRtClGlAccelerator.so),
+// directory (libLiteRtMetalAccelerator.dylib, libLiteRtClGlAccelerator.so,
+// on Linux libLiteRtWebGpuAccelerator.so, which needs the system's Vulkan),
 // and for an NPU the vendor's dispatch library and compiler plugin
 // (libLiteRtDispatch_GoogleTensor.so, libLiteRtCompilerPlugin_google_tensor.so).
-// The build needs only the 2.2.0 headers in vendor/.
+// The build needs only the 2.2.0 headers in vendor/: 2.4.2 only adds to them.
 //
 // Every call that can fail returns NULL on success, or a message the caller
 // frees with jl_litert_free.
@@ -23,6 +24,15 @@
 
 #ifdef __cplusplus
 extern "C" {
+#endif
+
+// The LiteRT release this platform ships, in every artifact's tag: Android's
+// AAR from Google Maven, and elsewhere the ai-edge-litert wheel, which PyPI has
+// only up to 2.4.1 (whose CPU options are named in a way jl_litert.c's are not).
+#if defined(__ANDROID__)
+#define JL_LITERT_VERSION "2.4.2"
+#else
+#define JL_LITERT_VERSION "2.2.0"
 #endif
 
 // LiteRtHwAccelerators' bits.

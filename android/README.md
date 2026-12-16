@@ -94,7 +94,7 @@ android/scripts/swift-test-device.sh path/to/onnxruntime-android-qnn-1.29.0.aar
 ```
 
 On the emulator they pass, the whole server included, on onnxruntime's CPU
-provider (`LITERT_AAR=path/to/litert-2.2.0.aar` adds the LiteRT suites). Its Android build runs an fp16 graph's MatMul in fp16, so the fp16
+provider (`LITERT_AAR="litert-2.4.2.aar litert-gpu-2.4.2.aar"` adds the LiteRT suites). Its Android build runs an fp16 graph's MatMul in fp16, so the fp16
 golden model lands within a few percent of the golden frames rather than bit
 for bit, and is held to `verify_parity`'s correlation there instead.
 
@@ -121,7 +121,7 @@ adb shell am start -n io.zoompilot.jetlink.android/io.zoompilot.jetlink.MainActi
 
 ## On a phone
 
-Nothing of this has run on a phone yet. What to check first, in order:
+What to check on a new phone, in order:
 
 1. The gadget enumerates, Android asks to open Jetlink, and `adb logcat -s
    jetlink` shows the server's `comma attached` with the endpoints and a hello.
@@ -134,10 +134,11 @@ Nothing of this has run on a phone yet. What to check first, in order:
    on, see above, for the port), which must end with
    OK before a drive, then the comma's live bench
    (`jetlink_repo/scripts/comma/jetlink_live_bench.sh 180`).
-5. On a Snapdragon, the same for **NPU + GPU**: the log names the sessions it
-   built (`QNN(htp) then QNN(gpu)`) and how long the NPU compile took. It runs
-   in float16 on the NPU without the GPU path's LayerNorm rewrite, so
-   `verify_parity.py` decides whether it can be the default there.
+5. On a Snapdragon, the same for **NPU** and **NPU + GPU**: the log names the
+   sessions it built (`QNN(htp)`, or `QNN(htp) then QNN(gpu)`) and how long the
+   NPU compile took. The NPU runs in float16, so `verify_parity.py` decides
+   whether an older chip can join Automatic's NPU list (Hexagon v75 on today,
+   `Chip.hasSnapdragonNpu`).
 6. On a Pixel 8 or later, the same for **NPU** (Automatic's pick there). The
    log says `compiling for the NPU`, how long it took and what runs the model:
    `NPU(Tensor G5)`, or a warning that the NPU's compiler could not take it and
@@ -158,7 +159,7 @@ Jetlink logs "is not in the EdgeTPU allowed list" and "error code 16", and runs
 on the GPU. Google adds an app; the release key's certificate is the one to
 give them (docs/publishing.md#android-release-key).
 
-The NPU path follows LiteRT 2.2.0's source. LiteRT's Google Tensor plugin
+The NPU path follows LiteRT 2.4.2's source. LiteRT's Google Tensor plugin
 (`libLiteRtCompilerPlugin_google_tensor.so`, which the APK carries) hands the
 converted model to `EdgeTpuCompilerCompileFlatbuffer` in the Pixel's
 `/vendor/lib64/libedgetpu_litert.so`. The September 2026 system images of the
@@ -195,12 +196,10 @@ and more for a big model.
 
 ## Licenses
 
-The APK carries LiteRT's C library and GPU accelerator (Apache 2.0, from Maven,
-`com.google.ai.edge.litert:litert`), LiteRT's Google Tensor dispatch library
-and compiler plugin (from LiteRT's v2.2.0 GitHub release,
-`litert_npu_runtime_libraries_jit.zip`; their source directory in LiteRT
-carries Google's Tensor SDK terms beside the Apache license, read them before
-you share a build), onnxruntime (MIT) and Qualcomm's QNN runtime libraries from
+The APK carries LiteRT 2.4.2's C library, GPU accelerator and Google Tensor
+dispatch library and compiler plugin (Apache 2.0, from Google Maven:
+`com.google.ai.edge.litert:litert`, `litert-gpu` and
+`litert-npu-runtime-google-tensor`), onnxruntime (MIT) and Qualcomm's QNN runtime libraries from
 Maven (`com.qualcomm.qti:qnn-runtime`, which `onnxruntime-android-qnn`
 depends on), under Qualcomm's AI Stack License: redistributable only inside an
 app, not on their own. That license also advises against what it calls

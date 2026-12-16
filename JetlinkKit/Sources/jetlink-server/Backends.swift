@@ -9,8 +9,8 @@
     import JetlinkTRT
   #endif
 
-  /// What runs the model. `auto` is TensorRT where it loads, else
-  /// onnxruntime; LiteRT only when named.
+  /// What runs the model. `auto` is TensorRT where it loads; on Linux then
+  /// LiteRT on a Vulkan GPU (AMD, Intel); then onnxruntime.
   enum BackendName: String, CaseIterable, ExpressibleByArgument {
     case auto, trt, ort, litert
   }
@@ -18,11 +18,13 @@
   /// --backend and --device, as every command that runs a model takes them.
   struct BackendArguments: ParsableArguments {
     @Option(
-      help: "auto, trt, ort or litert. auto takes TensorRT where it loads, else onnxruntime; a named one that cannot run here is an error.")
+      help:
+        "auto, trt, ort or litert. auto takes TensorRT where it loads, then on Linux LiteRT on a Vulkan GPU, else onnxruntime; a named one that cannot run here is an error."
+    )
     var backend = BackendName.auto
     @Option(
       help: ArgumentHelp(
-        "trt: a CUDA device index (0). ort: ane (default), ane-both, ane-whole, coreml or cpu on a Mac; cpu on Linux. litert: gpu (default) or cpu, its libraries in $JETLINK_LITERT_DIR (npu is Android's).",
+        "trt: a CUDA device index (0). ort: ane (default), ane-both, ane-whole, coreml or cpu on a Mac; cpu on Linux. litert: gpu (default) or cpu (npu is Android's).",
         valueName: "device"))
     var device: String?
     @Flag(help: "TensorRT: time each launch with CUDA events and log their spread every 1,200 frames.")
@@ -32,12 +34,22 @@
         "TensorRT's libraries, a self-contained copy of libnvinfer, its ONNX parser and plugins. Default: lib/tensorrt beside bin/ when it is there, else the loader path (a Jetson's JetPack).",
         valueName: "dir"))
     var tensorrtLibs: String?
+    @Flag(
+      name: .customLong("no-native-coreml"),
+      help: "Apple platforms: run CoreML through ONNX Runtime instead of loading compiled CoreML models directly.")
+    var noNativeCoreML = false
+    @Option(
+      help: ArgumentHelp(
+        "LiteRT's libraries, libLiteRt and its GPU accelerator (the ai-edge-litert 2.2.0 wheel's). Default: $JETLINK_LITERT_DIR, else lib/litert beside bin/ when it is there.",
+        valueName: "dir"))
+    var litertLibs: String?
 
     /// The options, with "auto" read as each backend's default device.
     func options(keepAlive: Bool = true, keepCPUWarm: Bool = true) -> BackendOptions {
       BackendOptions(
-        device: device == "auto" ? nil : device, keepAlive: keepAlive, keepCPUWarm: keepCPUWarm, gpuTiming: gpuTiming,
-        tensorrtLibs: tensorrtLibs ?? bundledTensorRT())
+        device: device == "auto" ? nil : device, keepAlive: keepAlive, keepCPUWarm: keepCPUWarm, nativeCoreML: !noNativeCoreML, gpuTiming: gpuTiming,
+        tensorrtLibs: tensorrtLibs ?? bundledTensorRT(),
+        litertLibs: litertLibs ?? LiteRtRuntime.environmentDirectory ?? bundled("lib/litert"))
     }
 
     /// The backend asked for; with none, logs why and exits 1. `auto` logs
@@ -67,9 +79,12 @@
     var device: String?
     var keepAlive = true
     var keepCPUWarm = true
+    var nativeCoreML = true
     var gpuTiming = false
     /// Where TensorRT's libraries are; nil for the loader path.
     var tensorrtLibs: String?
+    /// Where LiteRT's libraries are; nil for the loader path.
+    var litertLibs: String?
 
     /// TensorRT, if it loads here and the GPU answers. A build without
     /// TensorRT's headers has the fake shim, which never loads.
@@ -102,18 +117,35 @@
       #if !canImport(Metal)
         try OrtRuntime.load()
       #endif
-      return OrtBackend(profile: profile, preparer: ONNXPreparer(), keepAlive: keepAlive, keepCPUWarm: keepCPUWarm)
+      return OrtBackend(profile: profile, preparer: ONNXPreparer(), keepAlive: keepAlive, keepCPUWarm: keepCPUWarm, nativeCoreML: nativeCoreML)
     }
 
-    /// LiteRT on the GPU or the CPU, its libraries in $JETLINK_LITERT_DIR
-    /// (the ai-edge-litert wheel's package directory): a Mac's way to try
-    /// what the Android app runs on a phone without a Snapdragon.
+    /// LiteRT on the GPU or the CPU, its libraries in `litertLibs` (the
+    /// ai-edge-litert wheel's). On a Linux PC the GPU is Vulkan's, through
+    /// WebGPU: an AMD or Intel GPU's way to drive. On a Mac, a way to try what
+    /// the Android app runs on a phone without a Snapdragon.
     func litert() throws -> any EngineBackend {
       let name = device ?? LiteRtProfile.gpu.rawValue
       guard let profile = LiteRtProfile(rawValue: name) else {
         throw HostError.invalid("LiteRT has no device \(name): \(LiteRtProfile.allCases.map(\.rawValue).joined(separator: " or "))")
       }
-      let backend = LiteRtBackend(profile: profile, preparer: ONNXPreparer())
+      var vulkan: VulkanGPU?
+      #if os(Linux)
+        if profile == .gpu {
+          // Checked before Vulkan is asked, so `auto` on a Jetson or an
+          // NVIDIA PC without LiteRT loads no Vulkan driver.
+          guard let litertLibs, FileManager.default.fileExists(atPath: "\(litertLibs)/libLiteRt.so") else {
+            throw HostError.invalid(
+              "LiteRT's libraries are not \(litertLibs.map { "in \($0)" } ?? "here"): name their directory with --litert-libs (install.sh puts them in /opt/jetlink/litert/\(LiteRtRuntime.version) for an AMD or Intel GPU)"
+            )
+          }
+          let gpu = try VulkanGPU.forLiteRT()
+          ServerLog(category: "litert").info("LiteRT's GPU: \(gpu.summary)")
+          vulkan = gpu
+        }
+      #endif
+      let backend = LiteRtBackend(
+        profile: profile, preparer: ONNXPreparer(), libraries: litertLibs.map { URL(fileURLWithPath: $0, isDirectory: true) }, vulkan: vulkan)
       try backend.open()
       return backend
     }
@@ -129,13 +161,23 @@
       }
     }
 
+    /// What `auto` tries, in order: TensorRT; on Linux LiteRT on a Vulkan
+    /// GPU, an AMD or Intel PC's; then onnxruntime, the CPU on Linux. LiteRT
+    /// only on its default device, the GPU: a --device names one backend's.
+    var autoOrder: [BackendName] {
+      #if os(Linux)
+        device == nil ? [.trt, .litert, .ort] : [.trt, .ort]
+      #else
+        [.trt, .ort]
+      #endif
+    }
+
     /// The backend `name` asks for, or why there is none. `auto` tries
-    /// TensorRT, then onnxruntime, and says why it passed over each one it
-    /// did not take.
+    /// `autoOrder`, and says why it passed over each one it did not take.
     func pick(_ name: BackendName, skipped: (BackendName, any Error) -> Void = { _, _ in }) throws -> any EngineBackend {
       guard name == .auto else { return try make(name).get() }
       var reasons: [String] = []
-      for candidate in [BackendName.trt, .ort] {
+      for candidate in autoOrder {
         switch make(candidate) {
         case .success(let backend): return backend
         case .failure(let why):
@@ -147,10 +189,27 @@
     }
   }
 
+  #if os(Linux)
+    /// The sensors of the GPU `backend` runs on: TensorRT's CUDA device, or
+    /// the Vulkan GPU LiteRT runs on.
+    func telemetry(for backend: any EngineBackend) -> GPUTelemetry? {
+      LinuxHost.telemetry(
+        gpu: (backend as? TrtBackend)?.trt.device ?? 0,
+        drm: (backend as? LiteRtBackend)?.vulkan.map { LinuxHost.DrmGPU(vendorID: $0.vendorID, deviceID: $0.deviceID, name: $0.name) })
+    }
+  #endif
+
   /// lib/tensorrt beside the executable's bin/, where a release can carry
   /// TensorRT, when it is there.
   func bundledTensorRT(executable: URL? = executableURL()) -> String? {
-    guard let directory = executable?.deletingLastPathComponent().deletingLastPathComponent().appending(path: "lib/tensorrt") else { return nil }
+    bundled("lib/tensorrt", executable: executable)
+  }
+
+  /// `path` (lib/tensorrt, lib/litert) beside the executable's bin/, where a
+  /// release or the installer can put a runtime's libraries, when it is a
+  /// directory there.
+  func bundled(_ path: String, executable: URL? = executableURL()) -> String? {
+    guard let directory = executable?.deletingLastPathComponent().deletingLastPathComponent().appending(path: path) else { return nil }
     var isDirectory: ObjCBool = false
     return FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory) && isDirectory.boolValue ? directory.path : nil
   }
@@ -168,7 +227,7 @@
     func run() throws {
       let options = chosen.options()
       var usable = false
-      for name in chosen.backend == .auto ? [BackendName.trt, .ort] : [chosen.backend] {
+      for name in chosen.backend == .auto ? options.autoOrder : [chosen.backend] {
         switch options.make(name) {
         case .success(let backend):
           let runtime = [BackendName.trt: "TensorRT", .litert: "LiteRT"][name] ?? "onnxruntime"
@@ -178,6 +237,9 @@
               line += ", libraries in \(URL(fileURLWithPath: trt.library).deletingLastPathComponent().path)"
             }
           #endif
+          if let gpu = (backend as? LiteRtBackend)?.vulkan {
+            line += " (\(gpu.summary))"
+          }
           print(line)
           usable = true
         case .failure(let why):

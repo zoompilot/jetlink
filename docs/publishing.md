@@ -57,7 +57,7 @@ git push origin v0.7.0
 - The release waits for both Linux servers: the installer takes the newest
   release, so one without them would stop every install and update.
 - Each push to `main` refreshes the `edge` prerelease with
-  `jetlink-server-edge-linux-aarch64.tar.gz` and `-x86_64`, which the installer
+  `jetlink-server-edge-linux-aarch64.tar.gz`, `-aarch64-trt11` and `-x86_64`, which the installer
   takes with `--ref main`. A push that changes only the comma's side (the
   `changes` job in `.github/workflows/ci.yml` lists the paths) builds nothing:
   the comma takes jetlink as a git pin, and edge keeps the server it has.

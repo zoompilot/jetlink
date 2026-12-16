@@ -15,6 +15,7 @@ struct RootView: View {
   @State private var shutdownAlert = false
 
   var body: some View {
+    @Bindable var app = app
     TabView(selection: $tab) {
       SwiftUI.Tab("Status", systemImage: "gauge.with.needle.fill", value: .status) {
         StatusScreen(tab: $tab)
@@ -33,6 +34,9 @@ struct RootView: View {
     .tabViewBottomAccessory(isEnabled: tab != .status) {
       StatusAccessory(state: app.status)
         .onTapGesture { tab = .status }
+    }
+    .fullScreenCover(isPresented: $app.drivingMode) {
+      DrivingModeView(state: app.status) { app.drivingMode = false }
     }
     .onChange(of: app.server.state.shutdownRequests) { _, count in
       shutdownAlert = count > 0
@@ -88,5 +92,78 @@ struct StatusAccessory: View {
       return FrameBudgetView.headroomText(p99: recent.servedMs.p99)
     }
     return state.modelName ?? ""
+  }
+}
+
+/// A black screen for the drive: the state in dim text, the display at its
+/// lowest (JetlinkPhoneApp's `updateScreen`), for less heat.
+struct DrivingModeView: View {
+  let state: StatusState
+  let onExit: () -> Void
+
+  /// With no comma for this long, Driving Mode ends on its own: the car is
+  /// parked, and the screen should not stay on all night.
+  private static let idleExit: Duration = .seconds(300)
+
+  var body: some View {
+    ZStack {
+      Color.black.ignoresSafeArea()
+      VStack(spacing: 24) {
+        Spacer()
+        VStack(spacing: 10) {
+          HStack(spacing: 8) {
+            Circle()
+              .fill(state.summary.tone.color.opacity(0.6))
+              .frame(width: 8, height: 8)
+            Text(state.headline)
+              .font(.headline)
+              .foregroundStyle(textColor)
+          }
+          if let modelName = state.modelName {
+            Text(modelName)
+              .font(.subheadline)
+              .foregroundStyle(Color.white.opacity(0.24))
+          }
+          if let recent = state.servedStats {
+            Text(
+              "\(recent.fps.formatted(.number.precision(.fractionLength(1)))) fps · \(FrameBudgetView.ms(recent.servedMs.p99)) P99"
+            )
+            .font(.subheadline.monospacedDigit())
+            .foregroundStyle(Color.white.opacity(0.32))
+          }
+          if state.health.thermal.note != nil {
+            Label(
+              "Phone \(state.health.thermal.title)",
+              systemImage: state.health.thermal.symbol
+            )
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(state.health.thermal.tone.opacity(0.7))
+          }
+        }
+        Spacer()
+        Button(action: onExit) {
+          Label("Turn Off Driving Mode", systemImage: "sun.max.fill")
+            .font(.body.weight(.semibold))
+            .foregroundStyle(Color.white.opacity(0.55))
+            .frame(maxWidth: 300, minHeight: 52)
+            .background(
+              RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Color.white.opacity(0.2), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .padding(.bottom, 24)
+      }
+      .padding(.horizontal, 24)
+    }
+    .statusBarHidden(true)
+    .preferredColorScheme(.dark)
+    .task(id: state.link.state == .connected) {
+      guard state.link.state != .connected, (try? await Task.sleep(for: Self.idleExit)) != nil else { return }
+      onExit()
+    }
+  }
+
+  private var textColor: Color {
+    state.link.state == .connected ? Color.white.opacity(0.42) : Color.orange.opacity(0.65)
   }
 }

@@ -337,9 +337,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # the Jetson build (TensorRT 10) and the PC build (TensorRT 11.3),
-          # each on a native runner; 22.04's glibc runs on 22.04 and 24.04
+          # the Jetson builds (TensorRT 10 for JetPack 6.2 to 7.2.1, TensorRT 11
+          # for JetPack 7.2.2) and the PC build (TensorRT 11.3), each on a native
+          # runner; 22.04's glibc runs on 22.04 and 24.04
           - flavor: linux-aarch64
+            runner: ubuntu-22.04-arm
+          - flavor: linux-aarch64-trt11
             runner: ubuntu-22.04-arm
           - flavor: linux-x86_64
             runner: ubuntu-22.04
@@ -433,7 +436,7 @@ jobs:
           set -euo pipefail
           # Fixed names: the installer finds main's build without knowing its
           # version.
-          for arch in aarch64 x86_64; do
+          for arch in aarch64 aarch64-trt11 x86_64; do
             found=(jetlink-server-*-linux-"$arch".tar.gz)
             if [ "${#found[@]}" != 1 ] || [ ! -f "${found[0]}" ]; then
               echo "error: wanted one linux-$arch tarball, found: ${found[*]}" >&2
@@ -544,7 +547,7 @@ jobs:
             printf 'Android 12 or later: [%s](https://github.com/%s/releases/download/%s/%s) ([how to install](https://github.com/%s/blob/%s/docs/android-app.md#install))\n\n' "$APK" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$APK" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
             printf 'Jetson or Linux PC:\n\n'
             printf '```bash\ncurl -fsSL https://raw.githubusercontent.com/zoompilot/jetlink/main/install.sh | bash\n```\n\n'
-            printf 'It picks the server build: `jetlink-server-%s-linux-aarch64` for a Jetson, `-linux-x86_64` for a PC.\n\n' "$VERSION"
+            printf 'It picks the server build: `jetlink-server-%s-linux-aarch64` for a Jetson (`-linux-aarch64-trt11` on JetPack 7.2.2), `-linux-x86_64` for a PC.\n\n' "$VERSION"
             if [ "${MAC%.zip}" != "$MAC" ]; then
               printf '## Mac app is unsigned\n\n'
               printf 'macOS blocks the first open. Right-click Jetlink in Applications > **Open**, or **System Settings > Privacy & Security > Open Anyway**. Or:\n\n'

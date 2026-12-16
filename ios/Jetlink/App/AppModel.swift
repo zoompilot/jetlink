@@ -16,6 +16,8 @@ final class AppModel {
   /// Whether the scene is in front. A suspended app serves nothing, so the
   /// Status tab says so as soon as the scene is not active.
   var sceneActive = true
+  /// A black, dimmed screen while driving, for less heat from the display.
+  var drivingMode = false
   @ObservationIgnored private var launched = false
 
   init() {

@@ -187,9 +187,10 @@ public final class Server: @unchecked Sendable {
     thread.start()
   }
 
-  /// Whether the listener is still accepting. iOS takes a suspended app's
-  /// listening socket away, so the app asks this when it comes back.
-  public var isListening: Bool {
+  /// Whether a listener is open, for the tests. Not whether it accepts: iOS
+  /// can leave a suspended app's socket defunct with nothing for `poll` to
+  /// see, so the app reopens on every return instead of asking this.
+  var isListening: Bool {
     lock.lock()
     defer { lock.unlock() }
     return listener != nil
