@@ -558,7 +558,8 @@ STAGE=''
 LITERT_PRESENT=0 VULKAN_PRESENT=0
 # the flags that point the server at LiteRT; none for TensorRT
 LITERT_ARGS=()
-# FLAVOR names the server build: linux-aarch64 (Jetson) or linux-x86_64 (PC)
+# FLAVOR names the server build: linux-aarch64 (Jetson, TensorRT 10),
+# linux-aarch64-trt11 (JetPack 7.2.2 and later) or linux-x86_64 (PC)
 FLAVOR='' PLATFORM_NAME=''
 TRT_GB=0 TRT_PRESENT=0 TRT_VERSION='' TRT_MAJOR=10 TRT_MIN=$JP7_MIN_TRT
 # the flags that point the server at a PC's TensorRT; none on a Jetson
