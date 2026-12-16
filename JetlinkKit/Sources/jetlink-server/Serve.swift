@@ -107,7 +107,9 @@
         gadget = SysfsGadget()
         let gpu = telemetry(for: backend)
         hooks = LinuxHost.hooks(sleepAfter: sleepAfter, poweroff: poweroff, telemetry: gpu)
-        let jetsonClocks = powerMode.flatMap { JetsonClocks(modeName: $0, gpuMax: gpuMax.map { $0 * 1_000_000 }) }
+        // MHz as the installer shows a step, rounded down: the cap is the top
+        // of that MHz, so a step such as 624.75 MHz is under a 624 cap
+        let jetsonClocks = powerMode.flatMap { JetsonClocks(modeName: $0, gpuMax: gpuMax.map { ($0 + 1) * 1_000_000 - 1 }) }
       #endif
       hooks.fatal = exitOnFatal
 

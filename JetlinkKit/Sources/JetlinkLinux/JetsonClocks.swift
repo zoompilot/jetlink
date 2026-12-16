@@ -95,20 +95,19 @@
       }
     }
 
-    /// Every clock keeps the mode's top as its highest, written once; held
-    /// raises its lowest to that top, free puts it back at the bottom.
+    /// Every clock keeps the mode's top as its highest, written each time:
+    /// nvpmodel at boot or a `jetson_clocks` by hand rewrites it, and would
+    /// otherwise lift a GPU cap until the server restarts. Held raises its
+    /// lowest to that top, free puts it back at the bottom.
     private func apply(_ hold: Bool) {
       guard hold != held else { return }
-      let first = held == nil
       var failed: [String] = []
       for node in nodes {
         do throws(KernelError) {
-          if first {
-            // down first, so the top is never under the lowest
-            try Sysfs.write(node.minFile, "\(node.clock.bottom)")
-            try Sysfs.write(node.maxFile, "\(node.clock.top)")
-          }
-          if hold || !first { try Sysfs.write(node.minFile, "\(hold ? node.clock.top : node.clock.bottom)") }
+          // down first, so the top is never under the lowest
+          try Sysfs.write(node.minFile, "\(node.clock.bottom)")
+          try Sysfs.write(node.maxFile, "\(node.clock.top)")
+          if hold { try Sysfs.write(node.minFile, "\(node.clock.top)") }
         } catch {
           failed.append("\(node.name): \(error)")
         }

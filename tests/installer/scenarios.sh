@@ -898,7 +898,6 @@ scenario "jetlink setup --set gpu_max caps the GPU inside the power mode, and an
 reset_box; jetson 39 2.1
 run_installer curl '' --yes
 expect_in /etc/jetlink/install.conf "JETLINK_GPU_MAX=full"
-expect_in /etc/jetlink/install.conf 'JETLINK_GPU_STEPS=306\ 408\ 510\ 612\ 714\ 816\ 918\ 1020'
 expect_in /etc/jetlink/server.env 'JETLINK_CLOCK_FLAGS="--clocks on --power-mode MAXN_SUPER"'
 : >"$FAKE_LOG"
 cli setup --set gpu_max=510 </dev/null
@@ -916,13 +915,11 @@ expect_in /etc/jetlink/server.env 'JETLINK_CLOCK_FLAGS="--clocks on --power-mode
 run_installer curl '' --update
 expect_rc 0
 expect_in /etc/jetlink/install.conf "JETLINK_GPU_MAX=510"
-# a step the GPU no longer has goes back to full
+# a step the GPU no longer has stays: the server rounds it down to one it has
 echo '306000000 612000000 1020000000' >/tmp/devfreq/17000000.gpu/available_frequencies
 run_installer curl '' --update
 expect_rc 0
-expect_out "This Jetson's GPU has no 510 MHz clock now"
-expect_in /etc/jetlink/install.conf "JETLINK_GPU_MAX=full"
-expect_in /etc/jetlink/server.env 'JETLINK_CLOCK_FLAGS="--clocks on --power-mode 15W"'
+expect_in /etc/jetlink/server.env 'JETLINK_CLOCK_FLAGS="--clocks on --power-mode 15W --gpu-max 510"'
 # the fastest step is no cap, and a clock the GPU does not have is refused
 cli setup --set gpu_max=612 </dev/null
 expect_rc 0
@@ -933,6 +930,8 @@ expect_in /etc/jetlink/install.conf "JETLINK_GPU_MAX=full"
 cli setup --set gpu_max=500 </dev/null
 expect_rc 1
 expect_out "--set gpu_max takes full or one of this GPU's clocks in MHz (306, 612, 1020), not '500'."
+cli setup --set "gpu_max=306 612" </dev/null
+expect_rc 1
 
 scenario "--set with an unknown key, a bad value or the other computer's key fails and changes nothing"
 cp /etc/jetlink/install.conf /tmp/install.conf.before

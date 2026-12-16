@@ -323,8 +323,13 @@ power_usage() {
   local modes="${JETLINK_POWER_MODES:-}"
   modes="${modes// /, }"
   [ -n "$modes" ] || modes="the modes this Jetson has"
-  local steps="${JETLINK_GPU_STEPS:-}"
-  steps="${steps// /, }"
+  # the GPU's clock steps in MHz, as devfreq lists them in hertz
+  local f hz hzs steps=''
+  for f in /sys/class/devfreq/*.gpu/available_frequencies; do
+    [ -r "$f" ] || continue
+    read -r -a hzs <"$f"
+    for hz in "${hzs[@]}"; do steps+="${steps:+, }$((hz / 1000000))"; done
+  done
   [ -n "$steps" ] || steps="its clocks"
   cat <<EOF
 ${B}jetlink power${N}: a Jetson's power mode and clocks

@@ -701,12 +701,15 @@ detect_power_modes() {
   return 0
 }
 
-# The GPU's devfreq steps, in hertz there, in MHz here.
+# The GPU's devfreq steps, in hertz there, in MHz here: what --set gpu_max
+# is checked against. Read each run, never recorded: the server rounds a cap
+# down to a step the GPU has, so a JetPack update that changes them is safe.
 detect_gpu_steps() {
-  local f hz
+  local f hz hzs
   for f in "$DEVFREQ"/*.gpu/available_frequencies; do
     [ -r "$f" ] || continue
-    GPU_STEPS="$(for hz in $(cat "$f"); do [[ $hz =~ ^[0-9]+$ ]] && echo $((hz / 1000000)); done | sort -n -u | paste -sd ' ' -)"
+    read -r -a hzs <"$f"
+    GPU_STEPS="$(for hz in "${hzs[@]}"; do [[ $hz =~ ^[0-9]+$ ]] && echo $((hz / 1000000)); done | sort -n -u | paste -sd ' ' -)"
     return 0
   done
 }
@@ -1030,7 +1033,7 @@ check_set() {
         SET_POWER_MODE=$value ;;
       gpu_max=*)
         [ -n "$GPU_STEPS" ] || die "--set gpu_max needs the GPU's clock steps, and this Jetson does not list them."
-        [ "$value" = full ] || [[ " $GPU_STEPS " == *" $value "* ]] \
+        [ "$value" = full ] || { [[ $value =~ ^[0-9]+$ ]] && [[ " $GPU_STEPS " == *" $value "* ]]; } \
           || die "--set gpu_max takes full or one of this GPU's clocks in MHz (${GPU_STEPS// /, }), not '$value'."
         # its fastest step is no cap
         [ "$value" != "${GPU_STEPS##* }" ] || value=full
@@ -1114,7 +1117,6 @@ set_always_on() {
 jetson_musts() {
   [ "$JETSON" = 1 ] || return 0
   want_power_mode
-  want_gpu_max
   if [ -n "$PM_BEST_NAME" ]; then
     if [ "$PM_BEST_NAME" != MAXN_SUPER ] && [[ "$MODEL" == *"Orin Nano"* ]]; then
       note "This JetPack install does not offer the Orin Nano's Super modes; JetPack 7.2.1's"
@@ -1139,16 +1141,6 @@ want_power_mode() {
   done
   [ -z "$PM_MODES" ] || note "This Jetson has no power mode $POWER_MODE now, so Jetlink uses the fastest, $PM_BEST_NAME."
   POWER_MODE=fastest
-}
-
-# A GPU cap this Jetson's GPU has no step for (a JetPack update changed them)
-# goes back to full. Without the steps to check against it stays: the server
-# keeps it inside the mode either way.
-want_gpu_max() {
-  [ "$GPU_MAX" != full ] && [ -n "$GPU_STEPS" ] || return 0
-  [[ " $GPU_STEPS " != *" $GPU_MAX "* ]] || return 0
-  note "This Jetson's GPU has no $GPU_MAX MHz clock now, so Jetlink lets it run at the power mode's top."
-  GPU_MAX=full
 }
 
 # Jetlink's swap file tops up the swap this Jetson has to what building the
@@ -2619,7 +2611,6 @@ write_conf() {
     printf 'JETLINK_POWER_MODES=%q\n' "$PM_NAMES"
     printf 'JETLINK_CLOCKS=%q\n' "$CLOCKS"
     printf 'JETLINK_GPU_MAX=%q\n' "$GPU_MAX"
-    printf 'JETLINK_GPU_STEPS=%q\n' "$GPU_STEPS"
     printf 'JETLINK_SWAP=%q\n' "$SWAP"
     printf 'JETLINK_SWAP_FILE=%q\n' "$SWAP_FILE"
     printf 'JETLINK_SWAP_GB=%q\n' "$SWAP_FILE_GB"

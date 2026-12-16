@@ -170,7 +170,7 @@
       #expect(plain.host.info()["settings"] as? [String: String] == ["power": "always", "comma_poweroff": "yes", "desktop": "on"])
     }
 
-    @Test("The GPU cap: full or one of the GPU's steps, and each mode's own GPU limit beside them")
+    @Test("The GPU cap: full or one of the GPU's steps from sysfs, and each mode's own GPU limit beside them")
     func gpuMax() throws {
       let installed = Installed(
         conf: #"""
@@ -178,9 +178,11 @@
           JETLINK_POWER_MODES=15W\ 25W\ MAXN_SUPER
           JETLINK_CLOCKS=on
           JETLINK_GPU_MAX=510
-          JETLINK_GPU_STEPS=306\ 408\ 510\ 612\ 714\ 816\ 918\ 1020
           JETLINK_DEFAULTS=power=always\ comma_poweroff=yes\ desktop=off\ swap=on\ power_mode=fastest\ clocks=on\ gpu_max=full
           """#)
+      installed.tree.write(
+        "/sys/class/devfreq/17000000.gpu/available_frequencies",
+        "306000000 408000000 510000000 612000000 714000000 816000000 918000000 1020000000\n")
       installed.tree.write(
         "/etc/nvpmodel.conf",
         """
@@ -202,10 +204,10 @@
       #expect(installed.commands.ran.all.last?.suffix(2) == ["--set", "gpu_max=408"])
       #expect(throws: PageSystemError.self) { try installed.host.apply(["gpu_max": "500"]) }
       #expect(throws: PageSystemError.self) { try installed.host.apply(["gpu_max": "max"]) }
-      // an installer that did not record the steps offers no cap
-      let older = Installed(conf: #"JETLINK_POWER_MODES=15W\ 25W\ MAXN_SUPER"#)
-      #expect((older.host.info()["settings"] as? [String: String])?["gpu_max"] == nil)
-      #expect(throws: PageSystemError.self) { try older.host.apply(["gpu_max": "full"]) }
+      // a GPU that lists no steps offers no cap
+      let none = Installed(conf: #"JETLINK_POWER_MODES=15W\ 25W\ MAXN_SUPER"#)
+      #expect((none.host.info()["settings"] as? [String: String])?["gpu_max"] == nil)
+      #expect(throws: PageSystemError.self) { try none.host.apply(["gpu_max": "full"]) }
     }
 
     @Test("Settings become one installer run, as its own unit, its output beside it")
