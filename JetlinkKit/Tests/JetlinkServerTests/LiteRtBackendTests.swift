@@ -205,7 +205,7 @@ struct LiteRtProfileTests {
     let backend = LiteRtBackend(profile: .gpu, preparer: ONNXPreparer(), chip: "Tensor G5")
     #expect(backend.name == "litert" && backend.suffix == ".litertcache")
     #expect(backend.deviceTag() == "gpu-Tensor_G5")
-    #expect(backend.tag() == "litert2.2.0.gpu-Tensor_G5")
+    #expect(backend.tag() == "litert\(LiteRtRuntime.version).gpu-Tensor_G5")
     #expect(LiteRtBackend(profile: .cpu, preparer: ONNXPreparer()).deviceTag() == sanitize("cpu-\(HostChip.name())"))
     #expect(LiteRtBackend(profile: .gpu, preparer: ONNXPreparer(), chip: "").deviceTag() == "gpu-unknown")
     #expect(LiteRtBackend(profile: .npu, preparer: ONNXPreparer(), chip: "Tensor G5").deviceTag() == "npu-Tensor_G5")

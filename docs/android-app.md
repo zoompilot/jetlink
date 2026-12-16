@@ -15,7 +15,7 @@ before use. Set up offroad with the comma and phone online.
 
 Leave **Processor** on **Automatic** for initial setup. GPU performance varies
 by phone; a compatible phone may still be too slow. Pixel NPU access is not
-available to Jetlink. On a Snapdragon 8 Gen 3 or newer, Automatic runs the
+available to Jetlink. On a Snapdragon 8 Gen 2 or newer, Automatic runs the
 model on the NPU; on older Snapdragons it uses the GPU, and the NPU modes need
 output validation before use; see [device validation](../android/README.md#on-a-phone).
 

@@ -10,7 +10,8 @@
 # the Mac, so the device gets a copy of those folders and JETLINK_TEST_ROOT
 # points the tests at it (Tests/JetlinkTestSupport/SourceTree.swift).
 #
-# LITERT_AAR=path/to/litert-2.2.0.aar pushes LiteRT's libraries as well and
+# LITERT_AARS="litert-2.4.2.aar litert-gpu-2.4.2.aar" pushes LiteRT's libraries
+# (the runtime and, since 2.3, its GPU accelerator in an AAR of its own) and
 # points the LiteRT suites at them ($JETLINK_LITERT_DIR), which otherwise skip;
 # with JETLINK_LITERT_BENCH=DIR, a directory already on the device, the bench
 # runs the model there too (LiteRtBackendTests.swift).
@@ -52,9 +53,9 @@ for fixtures in JetlinkServerTests JetlinkONNXTests; do
 done
 cp -R "$REPO/tests/fixtures" "$STAGE/repo/tests/"
 LITERT=""
-if [[ -n "${LITERT_AAR:-}" ]]; then
+if [[ -n "${LITERT_AARS:-}" ]]; then
   mkdir -p "$STAGE/litert"
-  unzip -o -q -j "$LITERT_AAR" 'jni/arm64-v8a/*.so' -d "$STAGE/litert"
+  for aar in $LITERT_AARS; do unzip -o -q -j "$aar" 'jni/arm64-v8a/*.so' -d "$STAGE/litert"; done
   LITERT="JETLINK_LITERT_DIR=$DEVICE_DIR/litert${JETLINK_LITERT_BENCH:+ JETLINK_LITERT_BENCH=$JETLINK_LITERT_BENCH}"
 fi
 
