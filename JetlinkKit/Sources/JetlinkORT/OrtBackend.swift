@@ -94,6 +94,11 @@ public enum OrtProfile: String, CaseIterable, Sendable {
     self == .aneBoth || self == .aneWhole
   }
 
+  /// Whether the policy's LayerNormalizations are prescaled for fp16 beyond
+  /// the `ane-whole` layout, which always has them: `htp`'s policy runs on
+  /// the GPU.
+  var prescaleLayerNorm: Bool { self == .htp }
+
   /// The most weight bytes one piece of the vision trunk may hold, where the
   /// trunk runs on the Neural Engine of an iPhone or iPad: Apple documents
   /// that the Neural Engine there needs models of under 1 GB of weights
@@ -116,11 +121,16 @@ public enum OrtProfile: String, CaseIterable, Sendable {
   /// What a build writes: 5 is every graph split on `ane` and Expand as Tile
   /// on both, 6 the plain graph, 7 the policy rewritten for the Neural
   /// Engine, 8 its constant gathers as slices too, 9 the hidden state read
-  /// from where it is made. An artifact prepared under another rebuilds.
+  /// from where it is made, 10 the NPU compiled without advanced activation
+  /// fusion (`htp`'s policy norms prescaled too). An artifact prepared under
+  /// another rebuilds.
   public var prepareVersion: Int {
+    if usesHTP { return 10 }
     if layout == .plain { return 6 }
     return policyOnNeuralEngine ? 9 : 5
   }
+
+  var usesHTP: Bool { sessions.contains { $0.unit == .htp } }
 
   var usesCoreML: Bool {
     sessions.contains { if case .coreML = $0.unit { true } else { false } }
@@ -234,16 +244,21 @@ public final class OrtBackend: EngineBackend {
     switch unit {
     case .htp:
       [
-        "backend_type": "htp",
+        // libQnnHtp.so with advanced activation fusion off
+        // (android/qnn/htp_no_activation_fusion.c): fused, the fp16 NPU
+        // failed verify_parity on six slices on an SM8650 (#18).
+        "backend_path": "libJetlinkQnnHtpNoFusion.so",
         // burst holds the clocks up between frames, the counterpart of the
         // Mac's GPU keep-alive; sustained trades speed for less heat.
         "htp_performance_mode": keepAlive ? "burst" : "sustained_high_performance",
         // the slowest finalization and the fastest graph: it runs once, at build
         "htp_graph_finalization_optimization_mode": "3",
         "enable_htp_fp16_precision": "1",
+        // the NPU's wake between frames, in microseconds
+        "rpc_control_latency": "10",
         "qnn_context_priority": "high",
       ]
-    case .qnnGPU: ["backend_type": "gpu"]
+    case .qnnGPU: ["backend_type": "gpu", "qnn_context_priority": "high"]
     case .coreML, .cpu: [:]
     }
   }
@@ -278,7 +293,7 @@ public final class OrtBackend: EngineBackend {
       report("patch", 0, profile.usesCoreML ? "preparing the model for CoreML" : "preparing the model")
       let prepared = try preparer.prepare(
         model: model, into: staged, layout: profile.layout, policyOnNeuralEngine: profile.policyOnNeuralEngine,
-        visionWeightLimit: profile.visionWeightLimit
+        prescaleLayerNorm: profile.prescaleLayerNorm, visionWeightLimit: profile.visionWeightLimit
       ) {
         CoreMLPreparation.cacheKey(stem: artifact.deletingPathExtension().lastPathComponent, part: $0)
       }

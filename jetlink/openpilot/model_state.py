@@ -180,6 +180,13 @@ class JetlinkModelState:
     # prev_feat too
     self.packed = np.zeros(spec.packed_nelem, dtype=np.float32)
     self.npy = {k: self.packed[at].reshape(shape) for k, (at, shape) in spec.packed_layout.items()}
+    # Inputs beyond the three (spec.ModelSpec.extra_input_names, behavior_cond):
+    # what comma's modeld gives them at the model's commit (spec.input_values,
+    # link.extra_input_values), kept until modeld's own inputs bring a value,
+    # as its ModelState keeps one
+    self.extra_inputs = tuple(spec.extra_inputs or ())
+    for name in self.extra_inputs:
+      self.npy[name][:] = spec.input_values[name]
 
     self.prev_desire = np.zeros(face.desire_len, dtype=np.float32)
     self.parser = face.parser()
@@ -262,6 +269,9 @@ class JetlinkModelState:
     self.prev_desire[:] = desire
     self.npy['traffic_convention'][:] = inputs['traffic_convention']
     self.npy['action_t'][:] = inputs['action_t']
+    for name in self.extra_inputs:
+      if name in inputs:
+        self.npy[name][:] = np.asarray(inputs[name], dtype=np.float32).reshape(-1)
 
     # free again once infer_begin returns: the gadget's io_submit and the
     # cable's sendmsg have copied it by then, before the next warp writes it

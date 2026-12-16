@@ -60,20 +60,38 @@
       }
     }
 
-    /// Tegra sysfs on a Jetson, else NVML for CUDA device `gpu` where the
-    /// driver has it, else none, which the comma is told as `{}` rather than
-    /// zeros.
-    public static func telemetry(gpu: Int) -> GPUTelemetry? {
-      telemetry(tegra: Platform.isTegra(), root: .system, gpu: gpu, nvml: NvmlTelemetry.open, log: ServerLog(category: "linux"))
+    /// A GPU the server runs on through Vulkan (LiteRT), by its PCI IDs:
+    /// whose DRM sysfs `DrmTelemetry` reads.
+    public struct DrmGPU: Sendable {
+      public let vendorID: UInt32
+      public let deviceID: UInt32
+      public let name: String
+
+      public init(vendorID: UInt32, deviceID: UInt32, name: String) {
+        self.vendorID = vendorID
+        self.deviceID = deviceID
+        self.name = name
+      }
+    }
+
+    /// Tegra sysfs on a Jetson; else the DRM sysfs of `drm`, the AMD or Intel
+    /// GPU LiteRT runs on; else NVML for CUDA device `gpu` where the driver
+    /// has it; else none, which the comma is told as `{}` rather than zeros.
+    public static func telemetry(gpu: Int, drm: DrmGPU? = nil) -> GPUTelemetry? {
+      telemetry(tegra: Platform.isTegra(), root: .system, gpu: gpu, drm: drm, nvml: NvmlTelemetry.open, log: ServerLog(category: "linux"))
     }
 
     static func telemetry(
-      tegra: Bool, root: HostRoot, gpu: Int, nvml: (Int) -> Result<NvmlTelemetry, NvmlUnavailable>, log: ServerLog
+      tegra: Bool, root: HostRoot, gpu: Int, drm: DrmGPU? = nil, nvml: (Int) -> Result<NvmlTelemetry, NvmlUnavailable>, log: ServerLog
     ) -> GPUTelemetry? {
       if tegra {
         let telemetry = TegraTelemetry(root: root)
         log.info("telemetry from Tegra sysfs")
         return GPUTelemetry(read: { telemetry.read() }, name: nil, tegra: true)
+      }
+      if let drm, let telemetry = DrmTelemetry(vendorID: drm.vendorID, deviceID: drm.deviceID, root: root) {
+        log.info("telemetry from \(telemetry.driver) sysfs for \(drm.name)")
+        return GPUTelemetry(read: { telemetry.read() }, name: drm.name, tegra: false)
       }
       switch nvml(gpu) {
       case .success(let telemetry):

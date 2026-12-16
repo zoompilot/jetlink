@@ -69,6 +69,9 @@ class Keys:
   select: str | None = None
   # API 3's kept pointers, unread since the model index: until the next minor release
   pointers: str | None = None
+  # JSON: the comma's own download of the pick, for the panels (fetch.FetchRun).
+  # Without the key the download goes on unseen
+  fetch: str | None = None
 
 
 @dataclass(frozen=True)

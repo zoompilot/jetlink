@@ -59,7 +59,10 @@ export ANDROID_NDK_HOME
 if [[ ! -d "$BUNDLE/ndk-sysroot" ]]; then
   bash "$BUNDLE/scripts/setup-android-sdk.sh"
 fi
-LIBCXX="$(echo "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so)"
+NDK_BIN="$(echo "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin)"
+LIBCXX="$NDK_BIN/../sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"
+NDK_CLANG="$NDK_BIN/aarch64-linux-android$API-clang"
+[[ -x "$NDK_CLANG" ]] || fail "no $NDK_CLANG in the NDK"
 
 # onnxruntime's C headers, from the AAR the app ships, under DIR/onnxruntime.
 onnxruntime_headers() {

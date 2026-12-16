@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Jetlink installer, for an NVIDIA Jetson or a Linux PC with an NVIDIA GPU.
+# Jetlink installer, for an NVIDIA Jetson or a Linux PC with an NVIDIA, AMD or
+# Intel GPU.
 #
 #   curl -fsSL https://raw.githubusercontent.com/zoompilot/jetlink/main/install.sh | bash
 #
-# It checks the computer, asks a few questions, installs NVIDIA's TensorRT if
-# it is missing, gets the Jetlink server, and starts it at boot. Running it
+# It checks the computer, asks a few questions, installs what runs the model
+# if it is missing (NVIDIA's TensorRT; for an AMD or Intel GPU, the Vulkan
+# driver and Google's LiteRT), gets the Jetlink server, and starts it at boot. Running it
 # again is safe: it offers to keep your answers and brings everything up to
 # date. An install that ran the server in Docker moves to the native server
 # and keeps its answers, models and engines. Afterwards the `jetlink` command
@@ -58,8 +60,10 @@ DOCKER_ERA_UNITS="$UNIT.service $UNIT.service.d jetlink-poweroff.path jetlink-po
 # older (a drop-in): the server sets the clocks itself now, so both go
 CLOCKS_UNIT=jetlink-clocks.service
 CLOCKS_DROPIN="$UNIT_DIR/$UNIT.service.d/20-jetson-clocks.conf"
-# on a Jetson the server waits for the GPU's driver instead
+# on a Jetson the server waits for the GPU's driver instead, and on a PC with
+# an AMD or Intel GPU for that card's
 GPU_DROPIN="$UNIT_DIR/$UNIT.service.d/20-jetson-gpu.conf"
+DRM_DROPIN="$UNIT_DIR/$UNIT.service.d/20-gpu.conf"
 WAKE_RULE=/etc/udev/rules.d/99-jetlink-usb-wakeup.rules
 JOURNALD_DROPIN=/etc/systemd/journald.conf.d/60-jetlink.conf
 # the last release that ran in Docker: `jetlink update --ref` it to go back
@@ -78,8 +82,11 @@ BUILD_MB=5800 SYSTEM_MB=2048 SWAP_MARGIN_MB=512
 # its engine and the patched copy a build makes
 KEEP_FREE_GB=6
 # JetPack 7.2 runs the newest TensorRT the Jetson repository has, and nothing
-# older than this.
+# older than this. JetPack 7.2.0 and 7.2.1 have TensorRT 10; JetPack 7.2.2
+# (Jetson Linux 39.2.2) moved to TensorRT 11, which the server is a build of
+# its own for: the shim is compiled against one TensorRT major.
 JP7_MIN_TRT=10.16.2.10
+JP7_MIN_TRT11=11.4.1.31
 # PCs get no TensorRT package: NVIDIA's x86_64 runtime wheel of the build the
 # server is compiled against (what pip's tensorrt-cu13==11.3.0.99 fetches from
 # NVIDIA's index) is unpacked into a directory of its own, which every server
@@ -89,6 +96,17 @@ PC_TRT_WHEEL=https://pypi.nvidia.com/tensorrt-cu13-libs/tensorrt_cu13_libs-11.3.
 PC_TRT_SHA256="${JETLINK_TEST_TRT_SHA256:-cef957e0b48a525f2bcc8849742de06883cedcc6b96185b9cf0b17c9c75a858a}"
 TRT_ROOT="$SRC_ROOT/tensorrt"
 PC_TRT_DIR="$TRT_ROOT/$PC_TRT"
+# An AMD or Intel GPU runs the model through LiteRT on Vulkan (its WebGPU
+# accelerator, Dawn, on Mesa's RADV or ANV driver). libLiteRt and that
+# accelerator come from Google's ai-edge-litert wheel of the release the server
+# is built against: every CPython build of it carries the same two libraries,
+# which need only glibc 2.27. They are unpacked into a directory of their own,
+# which every server version shares and the unit names with --litert-libs.
+LITERT=2.2.0
+LITERT_WHEEL=https://files.pythonhosted.org/packages/fa/bc/c4788c401cbe1bb082cb09220b1e35ae8a8f89451b494f4e151a8c93bf4f/ai_edge_litert-2.2.0-cp312-cp312-manylinux_2_27_x86_64.whl
+LITERT_SHA256="${JETLINK_TEST_LITERT_SHA256:-4e151f07229b2f714f9b34ea42a9cacffc98953b1f6e832adee4479f6b81f50a}"
+LITERT_ROOT="$SRC_ROOT/litert"
+LITERT_DIR="$LITERT_ROOT/$LITERT"
 # free space that installing TensorRT takes, the download and the files
 # together: NVIDIA's package indexes give libnvinfer, its ONNX parser and its
 # plugins as 2.33 GB + 3.05 GB on JetPack 7.2 and 0.11 + 0.40 on 6.2; a PC's
@@ -111,6 +129,8 @@ SWAPS="${JETLINK_TEST_SWAPS:-/proc/swaps}"
 MEMINFO="${JETLINK_TEST_MEMINFO:-/proc/meminfo}"
 PROC_VERSION="${JETLINK_TEST_PROC_VERSION:-/proc/version}"
 SYSTEMD_RUN="${JETLINK_TEST_SYSTEMD_RUN:-/run/systemd/system}"
+PCI_DEVICES="${JETLINK_TEST_PCI:-/sys/bus/pci/devices}"
+VULKAN_ICDS="${JETLINK_TEST_VULKAN_ICDS:-/usr/share/vulkan/icd.d}"
 AWAKE_LOCK="${JETLINK_TEST_AWAKE_LOCK:-/run/jetlink-awake.lock}"
 EXTLINUX="${JETLINK_TEST_EXTLINUX:-/boot/extlinux/extlinux.conf}"
 EFIVARS="${JETLINK_TEST_EFIVARS:-/sys/firmware/efi/efivars}"
@@ -522,9 +542,24 @@ free_gb() {
 ARCH='' OS_ID='' OS_LIKE='' OS_VERSION_ID='' OS_NAME='' OS_FAMILY=''
 JETSON=0 L4T='' L4T_MAJOR=0 L4T_MINOR=0 JETPACK='' JP_MAJOR=0 MODEL='' WSL=0
 GPU_NAME='' DRIVER='' DRIVER_MAJOR=0 GPU_CC=0 GPU_PRESENT=0
-# FLAVOR names the server build: linux-aarch64 (Jetson) or linux-x86_64 (PC)
+# what runs the model: the unit's --backend, trt or, on a PC with an AMD or
+# Intel GPU, litert
+BACKEND=trt
+# an AMD or Intel GPU's Mesa driver (radeon, intel), PCI address and kernel
+# driver
+GPU_MESA='' GPU_SLOT='' GPU_KDRIVER=''
+# the installer's own downloads stage here; a failure removes it
+STAGE=''
+
+# an AMD or Intel GPU's runtime: LiteRT's libraries, and the Vulkan loader and
+# the vendor's Mesa driver
+LITERT_PRESENT=0 VULKAN_PRESENT=0
+# the flags that point the server at LiteRT; none for TensorRT
+LITERT_ARGS=()
+# FLAVOR names the server build: linux-aarch64 (Jetson, TensorRT 10),
+# linux-aarch64-trt11 (JetPack 7.2.2 and later) or linux-x86_64 (PC)
 FLAVOR='' PLATFORM_NAME=''
-TRT_GB=0 TRT_PRESENT=0 TRT_VERSION=''
+TRT_GB=0 TRT_PRESENT=0 TRT_VERSION='' TRT_MAJOR=10 TRT_MIN=$JP7_MIN_TRT
 # the flags that point the server at a PC's TensorRT; none on a Jetson
 TRT_ARGS=()
 DISK_GB=0
@@ -552,12 +587,15 @@ detect() {
   if [ -f /etc/nv_tegra_release ] || grep -qa tegra /proc/device-tree/compatible 2>/dev/null; then
     JETSON=1
     detect_jetson
-    if has_lib libnvinfer.so.10 && has_lib libnvonnxparser.so.10; then
-      TRT_PRESENT=1 TRT_VERSION="$(pkg_version libnvinfer10)"
+    if has_lib "libnvinfer.so.$TRT_MAJOR" && has_lib "libnvonnxparser.so.$TRT_MAJOR"; then
+      TRT_PRESENT=1 TRT_VERSION="$(pkg_version "libnvinfer$TRT_MAJOR")"
     fi
   else
     detect_pc
-    if [ -f "$PC_TRT_DIR/libnvinfer.so.11" ] && [ -f "$PC_TRT_DIR/libnvonnxparser.so.11" ]; then
+    if [ "$BACKEND" = litert ]; then
+      if [ -f "$LITERT_DIR/libLiteRt.so" ] && [ -f "$LITERT_DIR/libLiteRtWebGpuAccelerator.so" ]; then LITERT_PRESENT=1; fi
+      if vulkan_present; then VULKAN_PRESENT=1; fi
+    elif [ -f "$PC_TRT_DIR/libnvinfer.so.11" ] && [ -f "$PC_TRT_DIR/libnvonnxparser.so.11" ]; then
       TRT_PRESENT=1 TRT_VERSION=$PC_TRT
     fi
   fi
@@ -608,7 +646,9 @@ detect_jetson() {
     39)
       [ "$L4T_MINOR" -ge 2 ] || die "This Jetson runs Jetson Linux $L4T; Jetlink needs JetPack 7.2 (Jetson Linux 39.2) or newer." \
         "Flash JetPack 7.2.1: https://developer.nvidia.com/embedded/jetpack"
-      JP_MAJOR=7 JETPACK="JetPack 7" TRT_GB=$TRT_GB_JP7 ;;
+      JP_MAJOR=7 JETPACK="JetPack 7" TRT_GB=$TRT_GB_JP7
+      # 39.2.2 and later: TensorRT 11, and the server built for it
+      if version_ge "$rev" 2.2; then TRT_MAJOR=11 TRT_MIN=$JP7_MIN_TRT11 FLAVOR=linux-aarch64-trt11; fi ;;
     36)
       [ "$L4T_MINOR" -ge 4 ] || die "This Jetson runs JetPack 6 with Jetson Linux $L4T, which is too old." \
         "Update to JetPack 7.2.1 (recommended) or 6.2: https://developer.nvidia.com/embedded/jetpack"
@@ -621,8 +661,9 @@ detect_jetson() {
         "Flash JetPack 7.2.1 (recommended) or 6.2: https://developer.nvidia.com/embedded/jetpack" ;;
   esac
   [ "$ARCH" = aarch64 ] || die "Unexpected: a Jetson that is not aarch64 ($ARCH)."
-  # TensorRT 10 from JetPack's own package source, on both JetPacks
-  FLAVOR=linux-aarch64
+  # TensorRT from JetPack's own package source: 10 on JetPack 6 and 7.2.0/7.2.1,
+  # 11 from 7.2.2, each with the server build compiled against that major
+  FLAVOR=${FLAVOR:-linux-aarch64}
   PLATFORM_NAME="$MODEL, $JETPACK (Jetson Linux $L4T)"
 
   if grep -qw deep "$MEM_SLEEP" 2>/dev/null; then DEEP_SLEEP=1; fi
@@ -663,7 +704,7 @@ power_mode_now() {
 detect_pc() {
   [ "$ARCH" = x86_64 ] || die "On an Arm computer, Jetlink supports NVIDIA Jetson only." \
     "This one is $ARCH and does not look like a Jetson."
-  FLAVOR=linux-x86_64 TRT_GB=$TRT_GB_PC TRT_ARGS=(--tensorrt-libs "$PC_TRT_DIR")
+  FLAVOR=linux-x86_64
   local q smi=nvidia-smi
   # WSL keeps the Windows driver's tools here, not always on the PATH
   if ! command -v nvidia-smi >/dev/null 2>&1 && [ -x /usr/lib/wsl/lib/nvidia-smi ]; then smi=/usr/lib/wsl/lib/nvidia-smi; fi
@@ -677,15 +718,24 @@ detect_pc() {
     GPU_CC="$(printf '%s' "$q" | cut -d, -f3 | tr -d ' .')"
   else
     local dev
-    for dev in /sys/bus/pci/devices/*; do
+    for dev in "$PCI_DEVICES"/*; do
       if [ "$(cat "$dev/vendor" 2>/dev/null)" = 0x10de ] && grep -q '^0x03' "$dev/class" 2>/dev/null; then
         GPU_PRESENT=1
       fi
     done
     GPU_NAME="NVIDIA GPU"
   fi
-  [ "$GPU_PRESENT" = 1 ] || die "No NVIDIA GPU found." \
-    "Jetlink needs an NVIDIA GPU (GeForce RTX 20 series or newer) or a Jetson."
+  if [ "$GPU_PRESENT" = 0 ]; then
+    if [ "$WSL" = 0 ] && detect_amd_intel; then
+      BACKEND=litert LITERT_ARGS=(--litert-libs "$LITERT_DIR")
+      PLATFORM_NAME="$GPU_NAME, $OS_NAME"
+      return 0
+    fi
+    [ "$WSL" = 0 ] || die "No NVIDIA GPU found." "In Windows (WSL), Jetlink needs an NVIDIA GPU (GeForce RTX 20 series or newer)."
+    die "No NVIDIA, AMD or Intel GPU found." \
+      "Jetlink needs an NVIDIA GPU (GeForce RTX 20 series or newer), an AMD or Intel GPU, or a Jetson."
+  fi
+  TRT_GB=$TRT_GB_PC TRT_ARGS=(--tensorrt-libs "$PC_TRT_DIR")
   [[ "$DRIVER_MAJOR" =~ ^[0-9]+$ ]] || DRIVER_MAJOR=0
   [[ "$GPU_CC" =~ ^[0-9]+$ ]] || GPU_CC=0
   if [ "$GPU_CC" -gt 0 ] && [ "$GPU_CC" -lt "$MIN_CC" ]; then
@@ -694,6 +744,61 @@ detect_pc() {
   PLATFORM_NAME="$GPU_NAME, $OS_NAME"
   [ "$WSL" = 1 ] && PLATFORM_NAME="$PLATFORM_NAME (WSL)"
   return 0
+}
+
+# An AMD or Intel GPU, found by its PCI display class. A computer with both an
+# integrated GPU and a card gets the card: an Intel GPU anywhere but 00:02.0,
+# where Intel's integrated one always is, or an AMD GPU with 2 GB or more of
+# its own memory. The server picks again from what Vulkan lists, and this one
+# is only what the installer names and checks the kernel driver of.
+detect_amd_intel() {
+  local dev vendor slot best='' best_vendor='' best_score=-1 score vram
+  for dev in "$PCI_DEVICES"/*; do
+    grep -q '^0x03' "$dev/class" 2>/dev/null || continue
+    vendor="$(cat "$dev/vendor" 2>/dev/null || true)"
+    slot="$(basename "$dev")"
+    case "$vendor" in
+      0x8086) score=0; [ "$slot" = 0000:00:02.0 ] || score=1 ;;
+      0x1002)
+        score=0
+        vram="$(cat "$dev/mem_info_vram_total" 2>/dev/null || echo 0)"
+        [[ $vram =~ ^[0-9]+$ ]] || vram=0
+        [ "$vram" -lt 2147483648 ] || score=1 ;;
+      *) continue ;;
+    esac
+    if [ "$score" -gt "$best_score" ]; then best=$dev best_vendor=$vendor best_score=$score; fi
+  done
+  [ -n "$best" ] || return 1
+  GPU_SLOT="$(basename "$best")"
+  case "$best_vendor" in 0x1002) GPU_MESA=radeon ;; *) GPU_MESA=intel ;; esac
+  if [ -L "$best/driver" ]; then GPU_KDRIVER="$(basename "$(readlink "$best/driver")")"; fi
+  local ids
+  ids="${best_vendor#0x}:$(sed 's/^0x//' "$best/device" 2>/dev/null)"
+  # lspci's name when it is installed: "Intel Corporation Battlemage G21 [Arc B580]"
+  GPU_NAME=''
+  if command -v lspci >/dev/null 2>&1; then
+    GPU_NAME="$(lspci -s "$GPU_SLOT" 2>/dev/null | sed -n '1s/^[^:]*: [^:]*: //p' | sed 's/ (rev [0-9a-f]*)$//')"
+  fi
+  if [ -z "$GPU_NAME" ]; then
+    case "$GPU_MESA" in radeon) GPU_NAME="AMD GPU ($ids)" ;; *) GPU_NAME="Intel GPU ($ids)" ;; esac
+  fi
+  return 0
+}
+
+# The Vulkan loader, and the vendor's Mesa driver beside it: radeon_icd for
+# AMD (RADV), intel_icd for Intel (ANV)
+vulkan_present() {
+  has_lib libvulkan.so.1 && compgen -G "$VULKAN_ICDS/${GPU_MESA}_icd.*.json" >/dev/null
+}
+
+# those, as this package manager names them
+vulkan_packages() {
+  case "$PKG" in
+    apt) echo libvulkan1 mesa-vulkan-drivers ;;
+    dnf) echo vulkan-loader mesa-vulkan-drivers ;;
+    pacman) echo vulkan-icd-loader "vulkan-$GPU_MESA" ;;
+    zypper) echo libvulkan1 "libvulkan_$GPU_MESA" ;;
+  esac
 }
 
 # ---------------------------------------------------------------------------
@@ -1068,6 +1173,17 @@ show_found() {
   if [ "$JETSON" = 1 ]; then
     good "$MODEL"
     good "$JETPACK (Jetson Linux $L4T)"
+  elif [ "$BACKEND" = litert ]; then
+    good "$GPU_NAME"
+    if [ -n "$GPU_KDRIVER" ]; then
+      good "Kernel driver $GPU_KDRIVER"
+    else
+      bad "No kernel driver for it ${D}(needs a newer kernel)${N}"
+    fi
+    good "$OS_NAME"
+    note "AMD and Intel GPUs are new in Jetlink: time a model before you drive on it (jetlink logs)."
+    [ "$OS_ID" = ubuntu ] || note "Jetlink is untested on $OS_NAME (Ubuntu is tested); please report how it goes."
+    if [ "$LITERT_PRESENT" = 1 ]; then good "LiteRT $LITERT"; fi
   else
     good "$GPU_NAME"
     if [ "$DRIVER_MAJOR" -ge "$MIN_DRIVER" ]; then
@@ -1118,10 +1234,41 @@ preflight() {
       && ! curl -fsS --max-time 15 -o /dev/null https://github.com 2>/dev/null; then
     die "No internet connection." "The installer downloads TensorRT and the Jetlink server; connect and try again."
   fi
-  if [ "$JETSON" = 0 ] && [ "$DRIVER_MAJOR" -lt "$MIN_DRIVER" ]; then
+  if [ "$JETSON" = 0 ] && [ "$BACKEND" = trt ] && [ "$DRIVER_MAJOR" -lt "$MIN_DRIVER" ]; then
     offer_driver
   fi
+  if [ "$BACKEND" = litert ]; then
+    case "$GPU_KDRIVER" in
+      amdgpu|xe|i915) ;;
+      '') offer_kernel ;;
+      *) die "The $GPU_NAME runs on the $GPU_KDRIVER kernel driver, which has no Vulkan." \
+        "Jetlink needs a GPU that amdgpu, xe or i915 drives: an AMD Radeon from 2014 on, or an Intel Arc or Xe." ;;
+    esac
+  fi
   return 0
+}
+
+# A GPU no kernel driver took: a card newer than the kernel (Intel's Arc B
+# series needs 6.12, which Ubuntu 24.04 has as its hardware enablement
+# kernel). Ubuntu's own kernel package is installed on the user's yes;
+# anywhere else the way there is the distribution's.
+offer_kernel() {
+  local pkg=''
+  [ "$OS_ID" = ubuntu ] && [ -n "$OS_VERSION_ID" ] && pkg="linux-generic-hwe-$OS_VERSION_ID"
+  [ -n "$pkg" ] || die "No kernel driver has taken the $GPU_NAME: this kernel ($(uname -r)) is older than the GPU." \
+    "Update to a newer kernel (Intel's Arc B series needs 6.12 or newer), restart, and run the installer again."
+  local go
+  ask_yn go y "No kernel driver has taken the $GPU_NAME: this kernel ($(uname -r)) is older than the GPU. Install Ubuntu's newer kernel ($pkg) now?" \
+    "A restart is needed afterwards."
+  [ "$go" = y ] || die "Jetlink cannot use the $GPU_NAME without a kernel driver for it." \
+    "Install a newer kernel ($pkg), restart, and run the installer again."
+  [ "$OPT_DRY_RUN" = 1 ] && { step "Install $pkg" true; return 0; }
+  get_root
+  apt_update
+  if ! run_step "Installing $pkg" apt_get install --install-recommends "$pkg"; then
+    die "Installing the newer kernel failed." "Install $pkg yourself, restart, and run the installer again."
+  fi
+  restart_and_rerun "The newer kernel is installed."
 }
 
 offer_driver() {
@@ -1154,7 +1301,12 @@ offer_driver() {
   [ "$OPT_DRY_RUN" = 1 ] && { step "Install NVIDIA driver $MIN_DRIVER" true; return 0; }
   get_root
   "$how"
-  heading "The NVIDIA driver is installed."
+  restart_and_rerun "The NVIDIA driver is installed."
+}
+
+# After a driver or kernel install: how to carry on once restarted.
+restart_and_rerun() {
+  heading "$1"
   say "  Restart the computer, then run the installer again:"
   if [ "$REF" = latest ]; then
     say "    curl -fsSL $RAW_URL/main/install.sh | bash"
@@ -1255,7 +1407,14 @@ show_plan() {
   if [ "$DOCKER_ERA" = 1 ]; then
     say "  • Move Jetlink out of Docker ${D}(your settings, models and engines stay)${N}"
   fi
-  if [ "$TRT_PRESENT" = 0 ]; then
+  if [ "$BACKEND" = litert ]; then
+    if [ "$VULKAN_PRESENT" = 0 ]; then
+      say "  • Install the Vulkan driver ${D}($(vulkan_packages))${N}"
+    fi
+    if [ "$LITERT_PRESENT" = 0 ]; then
+      say "  • Download Google's LiteRT $LITERT into $LITERT_DIR ${D}(21 MB)${N}"
+    fi
+  elif [ "$TRT_PRESENT" = 0 ]; then
     if [ "$JP_MAJOR" = 7 ]; then
       say "  • Install NVIDIA TensorRT from JetPack's package source ${D}(about 2.3 GB)${N}"
     elif [ "$JETSON" = 1 ]; then
@@ -1349,7 +1508,7 @@ check_binary() {
   [ -f "$OPT_BINARY" ] || die "No such file: $OPT_BINARY"
   OPT_BINARY="$(cd "$(dirname "$OPT_BINARY")" && pwd)/$(basename "$OPT_BINARY")"
   case "$(basename "$OPT_BINARY")" in
-    *-linux-aarch64.tar.gz|*-linux-x86_64.tar.gz)
+    *-linux-*.tar.gz)
       [[ "$(basename "$OPT_BINARY")" == *"-$FLAVOR.tar.gz" ]] \
         || die "$(basename "$OPT_BINARY") is for another kind of computer; this one needs a $FLAVOR build." ;;
   esac
@@ -1608,7 +1767,7 @@ stop_running_server() {
 # After a failed update: the previous files and settings, and the previous
 # server running if it was.
 restore_previous_server() {
-  if [ -n "$TRT_STAGE" ]; then as_root rm -rf "$TRT_STAGE" >>"$LOG" 2>&1 || true; fi
+  if [ -n "$STAGE" ]; then as_root rm -rf "$STAGE" >>"$LOG" 2>&1 || true; fi
   [ "$CHANGED" = 1 ] || [ "$SERVER_STOPPED" = 1 ] || [ "$SLEEP_HELD" = 1 ] || return 0
   local changed=$CHANGED was_running=$SERVER_STOPPED held=$SLEEP_HELD
   CHANGED=0 SERVER_STOPPED=0 SLEEP_HELD=0
@@ -1697,6 +1856,10 @@ apt_trt_packages() {
 }
 
 ensure_runtime() {
+  if [ "$BACKEND" = litert ]; then
+    vulkan_runtime
+    return 0
+  fi
   if [ "$JETSON" = 0 ]; then
     pc_trt
     good "TensorRT $PC_TRT"
@@ -1710,17 +1873,17 @@ ensure_runtime() {
   fi
   # what apt downloaded is as big again as what it installed
   if [ "$APT_UPDATED" = 1 ]; then apt_get clean >>"$LOG" 2>&1 || true; fi
-  if ! { has_lib libnvinfer.so.10 && has_lib libnvonnxparser.so.10; }; then
-    die "TensorRT 10 is not where the server can load it." \
-      "Check that libnvinfer.so.10 appears in: ldconfig -p"
+  if ! { has_lib "libnvinfer.so.$TRT_MAJOR" && has_lib "libnvonnxparser.so.$TRT_MAJOR"; }; then
+    die "TensorRT $TRT_MAJOR is not where the server can load it." \
+      "Check that libnvinfer.so.$TRT_MAJOR appears in: ldconfig -p"
   fi
-  TRT_VERSION="$(pkg_version libnvinfer10)"
+  TRT_VERSION="$(pkg_version "libnvinfer$TRT_MAJOR")"
   printf '\n==> TensorRT %s\n' "${TRT_VERSION:-from outside the package manager}" >>"$LOG"
-  if [ "$JP_MAJOR" = 7 ] && [ -n "$TRT_VERSION" ] && ! version_ge "${TRT_VERSION%%-*}" "$JP7_MIN_TRT"; then
-    die "This Jetson has TensorRT ${TRT_VERSION%%-*}, and Jetlink needs $JP7_MIN_TRT or newer." \
+  if [ "$JP_MAJOR" = 7 ] && [ -n "$TRT_VERSION" ] && ! version_ge "${TRT_VERSION%%-*}" "$TRT_MIN"; then
+    die "This Jetson has TensorRT ${TRT_VERSION%%-*}, and Jetlink needs $TRT_MIN or newer." \
       "Update JetPack (sudo apt update && sudo apt upgrade) and run the installer again."
   fi
-  if [ -n "$TRT_VERSION" ]; then good "TensorRT ${TRT_VERSION%%-*}"; else good "TensorRT 10"; fi
+  if [ -n "$TRT_VERSION" ]; then good "TensorRT ${TRT_VERSION%%-*}"; else good "TensorRT $TRT_MAJOR"; fi
 }
 
 jetson_trt() {
@@ -1731,16 +1894,16 @@ jetson_trt() {
   make_room_for_trt
   apt_update
   # shellcheck disable=SC2046
-  step "Installing TensorRT" apt_get install --no-install-recommends $(trt_packages 10)
+  step "Installing TensorRT" apt_get install --no-install-recommends $(trt_packages "$TRT_MAJOR")
 }
 
-# JetPack 7.2 follows the newest TensorRT 10 in NVIDIA's Jetson repository; a
+# JetPack 7.2 follows the newest TensorRT of its major in NVIDIA's Jetson repository; a
 # plan built by the one before fails to load and is built again, once.
 newest_jetson_trt() {
   local have want
   apt_update
-  have="$(pkg_version libnvinfer10)"
-  want="$(apt-cache policy libnvinfer10 2>/dev/null | sed -n 's/^ *Candidate: *//p' | head -n 1 || true)"
+  have="$(pkg_version "libnvinfer$TRT_MAJOR")"
+  want="$(apt-cache policy "libnvinfer$TRT_MAJOR" 2>/dev/null | sed -n 's/^ *Candidate: *//p' | head -n 1 || true)"
   if [ -z "$have" ] || [ -z "$want" ] || [ "$want" = '(none)' ] || version_ge "$have" "$want"; then
     return 0
   fi
@@ -1749,7 +1912,7 @@ newest_jetson_trt() {
     return 0
   fi
   # shellcheck disable=SC2046
-  if ! run_step "Updating TensorRT to ${want%%-*}" apt_get install --only-upgrade --no-install-recommends $(trt_packages 10); then
+  if ! run_step "Updating TensorRT to ${want%%-*}" apt_get install --only-upgrade --no-install-recommends $(trt_packages "$TRT_MAJOR"); then
     note "Could not update TensorRT; staying on ${have%%-*}."
   fi
 }
@@ -1759,26 +1922,59 @@ newest_jetson_trt() {
 # plans) into $PC_TRT_DIR, which later versions reuse. It downloads beside
 # that directory, whose filesystem the space check was for, and appears whole
 # or not at all. A TensorRT an earlier installer put in with apt stays, unused.
-TRT_STAGE=''
 pc_trt() {
   local old wheel
   old="$(apt_trt_packages 11)"
   [ -z "$old" ] || note "TensorRT from apt is no longer used here; to remove it: sudo apt remove$old"
   [ "$TRT_PRESENT" = 1 ] && return 0
   make_room_for_trt
-  # owned by the user, who downloads into it; a failure removes it
-  TRT_STAGE="$TRT_ROOT/.new" wheel="$TRT_ROOT/.new/${PC_TRT_WHEEL##*/}"
-  as_root rm -rf "$TRT_STAGE"
-  as_root install -d -m 755 -o "$(id -u)" -g "$(id -g)" "$TRT_STAGE"
-  step "Downloading TensorRT $PC_TRT (3.8 GB)" download "$PC_TRT_WHEEL" "$wheel"
-  printf '%s  %s\n' "$PC_TRT_SHA256" "$wheel" | sha256sum -c --status \
-    || die "The TensorRT download is damaged: its checksum does not match." "Run the installer again."
-  step "Unpacking TensorRT" as_root unzip -q -j -o "$wheel" 'tensorrt_libs/lib*.so*' '*/LICENSE.txt' \
-    -x '*_win_*' -d "$TRT_STAGE/lib"
-  as_root rm -rf "$PC_TRT_DIR"
-  as_root mv -T "$TRT_STAGE/lib" "$PC_TRT_DIR"
-  as_root rm -rf "$TRT_STAGE"
-  TRT_STAGE=''
+  unpack_wheel "TensorRT $PC_TRT" "3.8 GB" "$PC_TRT_WHEEL" "$PC_TRT_SHA256" "$TRT_ROOT" "$PC_TRT_DIR" \
+    'tensorrt_libs/lib*.so*' '*/LICENSE.txt' -x '*_win_*'
+}
+
+# A wheel's files, those unzip's `patterns` match, into `dir`: downloaded
+# into a stage under `root` (whose filesystem the space check was for),
+# owned by the user, checked against its sha256, and moved into place whole.
+unpack_wheel() {
+  local what=$1 size=$2 url=$3 sha=$4 root=$5 dir=$6 wheel
+  shift 6
+  STAGE="$root/.new" wheel="$root/.new/${url##*/}"
+  as_root rm -rf "$STAGE"
+  as_root install -d -m 755 -o "$(id -u)" -g "$(id -g)" "$STAGE"
+  step "Downloading $what ($size)" download "$url" "$wheel"
+  printf '%s  %s\n' "$sha" "$wheel" | sha256sum -c --status \
+    || die "The ${what% *} download is damaged: its checksum does not match." "Run the installer again."
+  step "Unpacking ${what% *}" as_root unzip -q -j -o "$wheel" "$@" -d "$STAGE/lib"
+  as_root rm -rf "$dir"
+  as_root mv -T "$STAGE/lib" "$dir"
+  as_root rm -rf "$STAGE"
+  STAGE=''
+}
+
+# An AMD or Intel GPU's: the Vulkan loader and Mesa's driver from the
+# package manager, and LiteRT. --set keeps what there is, and needs no network.
+vulkan_runtime() {
+  if [ "$KEEP_INSTALLED" = 1 ] && [ "$LITERT_PRESENT" = 1 ]; then
+    good "LiteRT $LITERT"
+    return 0
+  fi
+  if [ "$VULKAN_PRESENT" = 0 ]; then
+    [ -n "$PKG" ] || die "Jetlink needs the Vulkan loader and Mesa's Vulkan driver for the $GPU_NAME, and this system's package manager is not one the installer knows." \
+      "Install them and run the installer again."
+    pkg_refresh
+    # shellcheck disable=SC2046
+    step "Installing the Vulkan driver" pkg_install $(vulkan_packages)
+  fi
+  pc_litert
+  good "LiteRT $LITERT"
+}
+
+# LiteRT's two libraries from the wheel into $LITERT_DIR, which later
+# versions reuse; it appears whole or not at all, as TensorRT's does.
+pc_litert() {
+  [ "$LITERT_PRESENT" = 1 ] && return 0
+  unpack_wheel "LiteRT $LITERT" "21 MB" "$LITERT_WHEEL" "$LITERT_SHA256" "$LITERT_ROOT" "$LITERT_DIR" \
+    'ai_edge_litert/libLiteRt.so' 'ai_edge_litert/libLiteRtWebGpuAccelerator.so'
 }
 
 # TensorRT's plugin library, where TensorRT came without it: the servers in
@@ -1787,13 +1983,13 @@ pc_trt() {
 # plugin, so doing without is not an error.
 trt_plugins() {
   local have
-  has_lib libnvinfer_plugin.so.10 && return 0
-  have="$(pkg_version libnvinfer10)"
+  has_lib "libnvinfer_plugin.so.$TRT_MAJOR" && return 0
+  have="$(pkg_version "libnvinfer$TRT_MAJOR")"
   # a TensorRT from outside the package manager brings its own, or none
   [ -n "$have" ] || return 0
   apt_update
   if ! run_step "Installing TensorRT's plugins" \
-      apt_get install --no-install-recommends "libnvinfer-plugin10=$have"; then
+      apt_get install --no-install-recommends "libnvinfer-plugin$TRT_MAJOR=$have"; then
     note "Could not install TensorRT's plugins; Jetlink's models do not need them."
   fi
 }
@@ -1943,7 +2139,8 @@ unpack_server() {
   if [ -z "$ver" ]; then
     ver="$(basename "$tarball" | sed -n 's/^jetlink-server-\(.*\)-linux-[a-z0-9_]*\.tar\.gz$/\1/p')"
   fi
-  if ! [[ $ver =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]] || [ "$ver" = current ] || [ "$ver" = previous ] || [ "$ver" = src ] || [ "$ver" = tensorrt ]; then
+  if ! [[ $ver =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]] || [ "$ver" = current ] || [ "$ver" = previous ] || [ "$ver" = src ] \
+      || [ "$ver" = tensorrt ] || [ "$ver" = litert ]; then
     as_root rm -rf "$stage"
     die "Cannot tell which version $(basename "$tarball") is."
   fi
@@ -1953,25 +2150,39 @@ unpack_server() {
   as_root rm -rf "$stage"
 }
 
-# The installer's GPU check is the server's own: TensorRT has to load and see
-# a GPU. It runs before the old server stops, so a server that cannot work
-# never replaces one that does.
+# The installer's GPU check is the server's own: TensorRT, or on an AMD or
+# Intel GPU LiteRT, has to load and see the GPU. It runs before the old
+# server stops, so a server that cannot work never replaces one that does.
 check_gpu() {
-  local out rc=0 trt
-  printf '\n==> %s/bin/jetlink-server backends --backend trt %s\n' "$NEW_DIR" "${TRT_ARGS[*]}" >>"$LOG"
-  out="$(as_root "$NEW_DIR/bin/jetlink-server" backends --backend trt "${TRT_ARGS[@]}" 2>&1)" || rc=$?
+  local out rc=0 line args=("${TRT_ARGS[@]}" "${LITERT_ARGS[@]}")
+  if [ "$BACKEND" = litert ]; then
+    # a server from before LiteRT ran on Linux GPUs has no --litert-libs
+    grep -qs 'JETLINK_LITERT' "$NEW_DIR/$SHARE/systemd/$UNIT.service" \
+      || die "The Jetlink server $SERVER_VERSION runs on NVIDIA GPUs only." \
+        "AMD and Intel GPUs need a newer one: run the installer without --ref, or with --ref main."
+  fi
+  printf '\n==> %s/bin/jetlink-server backends --backend %s %s\n' "$NEW_DIR" "$BACKEND" "${args[*]}" >>"$LOG"
+  out="$(as_root "$NEW_DIR/bin/jetlink-server" backends --backend "$BACKEND" "${args[@]}" 2>&1)" || rc=$?
   printf '%s\n' "$out" >>"$LOG"
-  # "trt: usable: TensorRT 10.16.2.10 on Orin-sm87", or "trt: not usable: why"
-  trt="$(printf '%s\n' "$out" | sed -n 's/^trt: //p' | head -n 1)"
+  # "trt: usable: TensorRT 10.16.2.10 on Orin-sm87", "litert: usable: LiteRT
+  # 2.2.0 on gpu-... (AMD Radeon RX 7800 XT (RADV NAVI32), discrete, ...)", or
+  # "<backend>: not usable: why"
+  line="$(printf '%s\n' "$out" | sed -n "s/^$BACKEND: //p" | head -n 1)"
   if [ "$rc" = 0 ]; then
-    good "The server can use the GPU: ${trt#usable: }"
+    good "The server can use the GPU: ${line#usable: }"
     return 0
   fi
-  if [ -n "$trt" ]; then
-    bad "The Jetlink server cannot use the GPU: ${trt#not usable: }"
+  if [ -n "$line" ]; then
+    bad "The Jetlink server cannot use the GPU: ${line#not usable: }"
   else
     bad "The Jetlink server did not start."
     printf '%s\n' "$out" | tail -n 5 | sed 's/^/    /'
+  fi
+  if [ "$BACKEND" = litert ]; then
+    die "LiteRT cannot run on the $GPU_NAME." \
+      "Check that Vulkan lists it: vulkaninfo --summary (in the vulkan-tools package)." \
+      "A GPU newer than the system's Mesa (Intel's Arc B series, AMD's RX 9000 series on Ubuntu 24.04) needs a newer Mesa," \
+      "such as the one in ppa:kisak/kisak-mesa; then run the installer again."
   fi
   local hint="Restart the computer and run the installer again: a new driver needs a restart."
   [ "$JETSON" = 1 ] && hint="Check that JetPack installed completely (sudo apt install nvidia-jetpack), then run the installer again."
@@ -2006,9 +2217,12 @@ keep_previous() {
     as_root rm -rf "$d"
     printf '\n==> removed the old server %s\n' "$d" >>"$LOG"
   done
-  # a PC's TensorRT from before the one this server uses
+  # a PC's TensorRT or LiteRT from before the one this server uses
   for d in "$TRT_ROOT"/*; do
     if [ -d "$d" ] && [ "$d" != "$PC_TRT_DIR" ]; then as_root rm -rf "$d"; fi
+  done
+  for d in "$LITERT_ROOT"/*; do
+    if [ -d "$d" ] && [ "$d" != "$LITERT_DIR" ]; then as_root rm -rf "$d"; fi
   done
 }
 
@@ -2237,6 +2451,11 @@ install_files() {
   if [ "$JETSON" = 1 ]; then
     gpu_dropin | root_write "$GPU_DROPIN"
   fi
+  if [ "$BACKEND" = litert ]; then
+    drm_dropin | root_write "$DRM_DROPIN"
+  else
+    as_root rm -f "$DRM_DROPIN"
+  fi
   if [ "$DOCKER_ERA" = 1 ]; then set_aside_docker_dropins; fi
 
   # the hubs are armed for remote wakeup at boot by the rule, and again by
@@ -2271,6 +2490,16 @@ ExecStartPre=/bin/sh -c 'n=0; until [ -e /dev/nvhost-ctrl-gpu ] || [ -e /dev/nvg
 EOF
 }
 
+# An AMD or Intel GPU's driver can come up after the server starts, and Vulkan
+# then lists no GPU: the server waits for the card's DRM device, at most 30 s.
+drm_dropin() {
+  cat <<EOF
+# Written by the Jetlink installer: the server starts once the GPU's driver is up
+[Service]
+ExecStartPre=/bin/sh -c 'n=0; until [ -e /sys/bus/pci/devices/$GPU_SLOT/drm ] || [ \$\$n -ge 300 ]; do sleep 0.1; n=\$\$((n + 1)); done'
+EOF
+}
+
 # the unit of the server in directory $1, so the two always match
 install_unit() {
   as_root install -D -m 644 "$1/$SHARE/systemd/$UNIT.service" "$UNIT_DIR/$UNIT.service"
@@ -2282,7 +2511,7 @@ set_aside_docker_dropins() {
   local f
   for f in "$UNIT_DIR/$UNIT.service.d"/*.conf; do
     [ -f "$f" ] || continue
-    case "$f" in */10-cache.conf|"$GPU_DROPIN") continue ;; esac
+    case "$f" in */10-cache.conf|"$GPU_DROPIN"|"$DRM_DROPIN") continue ;; esac
     grep -qi docker "$f" || continue
     as_root rm -f "$f"
     note "Your drop-in $(basename "$f") runs Docker, so it is set aside in $DOCKER_ERA_DIR/systemd/$UNIT.service.d"
@@ -2317,7 +2546,9 @@ write_env() {
     # flags the unit passes as they are, or nothing when empty
     printf 'JETLINK_POWEROFF="%s"\n' "$poweroff"
     printf 'JETLINK_CLOCK_FLAGS="%s"\n' "$clocks"
+    printf 'JETLINK_BACKEND=%q\n' "$BACKEND"
     printf 'JETLINK_TENSORRT="%s"\n' "${TRT_ARGS[*]}"
+    printf 'JETLINK_LITERT="%s"\n' "${LITERT_ARGS[*]}"
     printf 'JETLINK_JETSON=%q\n' "$JETSON"
     printf 'JETLINK_FLAVOR=%q\n' "$FLAVOR"
     printf 'JETLINK_SERVER_VERSION=%q\n' "$SERVER_VERSION"

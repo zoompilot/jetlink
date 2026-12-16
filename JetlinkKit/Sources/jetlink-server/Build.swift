@@ -169,7 +169,7 @@
         var hooks = ServerHooks()
         #if os(Linux)
           // The report's temperature, from the GPU's
-          hooks.thermal = LinuxHost.thermal(LinuxHost.telemetry(gpu: (backend as? TrtBackend)?.trt.device ?? 0))
+          hooks.thermal = LinuxHost.thermal(telemetry(for: backend))
         #endif
         let server = try Server(
           configuration: Server.Configuration(cacheRoot: cache.root, preload: false, listen: false), backend: backend, hooks: hooks)

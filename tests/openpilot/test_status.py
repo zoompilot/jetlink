@@ -514,7 +514,7 @@ class TestTheSnapshot(OpenpilotTest):
   def test_its_fields_are_only_ever_added(self):
     self.assertEqual(Status._fields, ('enabled', 'mode', 'transport', 'present', 'port', 'ready', 'reason', 'progress',
                                       'model', 'default_model', 'standin', 'running', 'active', 'running_sha256',
-                                      'running_checkpoint'))
+                                      'running_checkpoint', 'fetch', 'downloaded', 'standin_ref'))
 
   def test_a_model_in_the_list_says_whether_it_is_built_or_downloaded(self):
     models = [{'name': 'Built', 'ref': 'r1', 'oid': 'b' * 64, 'size': 10},
@@ -703,6 +703,7 @@ class TestCodes(unittest.TestCase):
           given.append(node.args[0])
         reported |= {g.value for g in given if isinstance(g, ast.Constant) and g.value}
     reported.add(link.ModelMissing.code)
+    reported.add(link.ModelUnsupported.code)
     if not SWIFT_SOURCES.is_dir():
       self.assertLessEqual(reported, set(status.PROGRESS_CODES))
       self.skipTest('no JetlinkKit checkout: its stages are not checked')

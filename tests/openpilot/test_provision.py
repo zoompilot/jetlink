@@ -303,8 +303,9 @@ class TestFetching(OpenpilotTest):
     progress = self.patch(self.parts, 'progress', mock.Mock())
     with mock.patch.object(self.parts.models, 'fetch_shipped_model', return_value=Path('/x')) as fetch:
       self.assertEqual(d.fetch_model(), Path('/x'))
-    fetch.call_args.kwargs['progress'](0.5)
-    progress.report.assert_called_once_with('download', 0.5, 'downloading', code='downloading', args=None)
+    fetch.call_args.kwargs['transfer']('downloading', 50 << 20, 100 << 20, 3e6)
+    progress.report.assert_called_once_with('download', 0.5, 'downloading 50 of 100 MB', code='downloading',
+                                            args={'got_mb': 50, 'total_mb': 100, 'speed': 3000000})
     self.assertFalse(fetch.call_args.kwargs['should_stop']())
     d.request_stop()
     self.assertTrue(fetch.call_args.kwargs['should_stop']())
@@ -319,6 +320,17 @@ class TestFetching(OpenpilotTest):
     fetch.assert_called_once()
     progress.report.assert_called_once_with('failed', 1.0, 'download failed, retrying later',
                                             code='download_failed')
+
+
+class TestTheNetwork(OpenpilotTest):
+  def test_parked_offline_it_leaves_the_download_to_the_fetch_run(self):
+    from jetlink.openpilot.fetch import NotAllowed
+    d = provision.ProvisioningRun(self.parts)
+    progress = self.patch(self.parts, 'progress', mock.Mock())
+    with mock.patch.object(self.parts.models, 'fetch_shipped_model', side_effect=NotAllowed('offline')) as fetch:
+      self.assertIsNone(d.fetch_model())
+    self.assertIsNotNone(fetch.call_args.kwargs['block'])
+    progress.report.assert_called_once_with('waiting', 0.0, 'offline', code='offline')
 
 
 class TestTheLoan(OpenpilotTest):
@@ -426,11 +438,11 @@ class TestTheRun(OpenpilotTest):
     assert d.run() is True
     self.assertEqual(order, ['borrow', 'provision'])
 
-  def test_with_no_jetson_the_comma_downloads_only_for_one_that_cannot(self):
+  def test_with_no_jetson_the_fetch_run_downloads_it(self):
     # a car whose Jetson is switched with the ignition has none while parked:
-    # one that downloads for itself gets the model when it is on, and one
-    # with no internet (or too old to say) gets it from the comma, fetched now
-    for heard, fetched in (({'fetches': True}, False), ({'fetches': False}, True), ({}, True), (None, True)):
+    # the comma's fetch run, which the owner starts once this run is over, gets
+    # the model whatever the server said last, and this run holds no download
+    for heard in ({'fetches': True}, {'fetches': False}, {}, None):
       with self.subTest(heard=heard):
         d = self.worker()
         self.patch(d, 'needs_download', mock.Mock(return_value=True))
@@ -441,26 +453,20 @@ class TestTheRun(OpenpilotTest):
         else:
           gadget.write_record(gadget.SERVER, heard)
         assert d.run() is False
-        self.assertIs(d.fetch_model.called, fetched)
+        d.fetch_model.assert_not_called()
         d.provision.assert_not_called()
-        if fetched:
-          self.parts.progress.report.assert_called_with('waiting', 0.0, 'downloaded, builds when the jetson is on',
-                                                        code='downloaded_waiting_host')
-        else:
-          self.parts.progress.report.assert_called_with('waiting', 0.0, 'the jetson downloads it when it is on',
-                                                        code='waiting_for_host')
+        self.parts.progress.report.assert_called_with('waiting', 0.0, 'the comma downloads it, builds when the device is on',
+                                                      code='waiting_for_host')
 
-  def test_the_download_waits_until_the_link_is_let_go(self):
-    # minutes on LTE: the loan goes back to the owner first
+  def test_the_link_is_let_go_before_saying_so(self):
     d = self.worker()
     order = []
     self.patch(d, 'needs_download', mock.Mock(return_value=True))
-    self.patch(d, 'fetch_model', mock.Mock(side_effect=lambda: order.append('fetch') or None))
     self.patch(d, 'close_link', mock.Mock(side_effect=lambda: order.append('close')))
+    self.parts.progress.report.side_effect = lambda *a, **k: order.append('report')
     gadget.wait_for_host.return_value = False
     assert d.run() is False
-    self.assertEqual(order[:2], ['close', 'fetch'])
-    self.parts.progress.report.assert_not_called()
+    self.assertEqual(order[:2], ['close', 'report'])
 
   def test_downloaded_with_no_jetson_says_it_builds_when_one_is_on(self):
     d = self.worker()
@@ -469,7 +475,7 @@ class TestTheRun(OpenpilotTest):
     gadget.wait_for_host.return_value = False
     assert d.run() is False
     d.fetch_model.assert_not_called()
-    self.parts.progress.report.assert_called_with('waiting', 0.0, 'downloaded, builds when the jetson is on',
+    self.parts.progress.report.assert_called_with('waiting', 0.0, 'downloaded, builds when the device is on',
                                                   code='downloaded_waiting_host')
 
   def test_a_jetson_awake_on_the_bus_is_asked_for_its_pick(self):

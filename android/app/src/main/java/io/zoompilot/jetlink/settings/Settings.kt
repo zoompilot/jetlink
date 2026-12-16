@@ -24,7 +24,7 @@ enum class Processor(val backend: Backend, val device: String, val title: String
 
     /**
      * The whole model on the NPU, prepared as the iPhone's. QNN, a Snapdragon's: the fastest
-     * choice measured on an 8+ Gen 1, several times the GPU's speed.
+     * choice measured on an 8+ Gen 1, several times the GPU's speed, and 33 ms a frame on an 8 Gen 3.
      */
     Npu(Backend.Ort, "htp-whole", "NPU"),
 
@@ -40,7 +40,8 @@ enum class Processor(val backend: Backend, val device: String, val title: String
 
     /**
      * The vision trunk on the NPU, the rest on the GPU: the Mac's split. QNN, a Snapdragon's.
-     * Listed after the GPU: the slowest of the three measured on an 8+ Gen 1.
+     * Listed after the GPU: the slowest of the three measured on an 8+ Gen 1, and 115 ms a frame
+     * on an 8 Gen 3 (#18), its GPU half over the budget alone.
      */
     NpuGpu(Backend.Ort, "htp", "NPU + GPU"),
 
@@ -97,15 +98,16 @@ enum class Processor(val backend: Backend, val device: String, val title: String
 
         /**
          * Automatic's pick: a Google Tensor's NPU, which runs on the GPU any
-         * model it cannot compile; the CPU on the emulator; else the GPU. A
-         * Snapdragon stays on the GPU: QNN's NPU has run on no phone, and 20
-         * of Cinque Terre V3's 44 vision LayerNorms overflow float16 when
-         * computed step by step, which would give wrong outputs rather than
-         * an error to fall back on.
+         * model it cannot compile; a Snapdragon 8 Gen 3 or newer's NPU (Hexagon
+         * v75 on), whose fp16 outputs pass verify_parity with QNN's advanced
+         * activation fusion off (SM8650, #18; SM8750, #19); the CPU on the
+         * emulator; else the GPU. Older Snapdragons stay on the GPU until a
+         * parity run on one says otherwise.
          */
-        fun automatic(tensorNpu: Boolean, emulator: Boolean): Processor = when {
+        fun automatic(tensorNpu: Boolean, snapdragonNpu: Boolean, emulator: Boolean): Processor = when {
             emulator -> Cpu
             tensorNpu -> TensorNpu
+            snapdragonNpu -> Npu
             else -> Gpu
         }
 

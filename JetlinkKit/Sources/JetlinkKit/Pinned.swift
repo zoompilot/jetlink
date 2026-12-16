@@ -7,7 +7,7 @@
 /// tested against these, and the Python tests that this file is current.
 public enum Pinned {
   /// jetlink.__version__
-  public static let productVersion: String = "0.10.4"
+  public static let productVersion: String = "0.11.1"
   /// jetlink.protocol.MAGIC
   public static let magic: UInt32 = 0x4B4E_4C4A
   /// jetlink.protocol.VERSION
@@ -107,6 +107,12 @@ public enum Pinned {
   public static let defaultFrameSkip: Int = 4
   /// jetlink.spec.CHUNK
   public static let uploadChunk: Int = 4194304
+  /// jetlink.spec.STATEFUL_INPUTS
+  public static let statefulInputs: [String] = ["action_t", "desire", "new_img", "traffic_convention"]
+  /// jetlink.spec.QUEUED_INPUTS
+  public static let queuedInputs: [String] = ["action_t", "big_img", "desire_pulse", "features_buffer", "img", "traffic_convention"]
+  /// jetlink.spec.MAX_EXTRA_ELEMENTS
+  public static let maxExtraElements: Int = 64
   /// JetlinkKit/Scripts/fixture-pins.txt: onnxruntime
   public static let onnxruntimeVersion: String = "1.29.0"
 }

@@ -1,7 +1,8 @@
 # Backends and performance
 
 A backend prepares and runs the model. Every platform runs the same Swift
-server: TensorRT on a Jetson or NVIDIA PC, ONNX Runtime everywhere else. Setup:
+server: TensorRT on a Jetson or NVIDIA PC, LiteRT on a PC with an AMD or Intel
+GPU, ONNX Runtime everywhere else. Setup:
 [setup guides](README.md#set-up). Mac detail:
 [performance reference](mac-performance.md).
 
@@ -10,11 +11,18 @@ server: TensorRT on a Jetson or NVIDIA PC, ONNX Runtime everywhere else. Setup:
 | Backend | Where | Prepared files | Runtime |
 | --- | --- | --- | --- |
 | `trt` | Jetson, NVIDIA PC | `.plan` | TensorRT 10 on a Jetson (10.16 on JetPack 7.2, 10.3 on 6.2), JetPack's own; 11.3.0.99 on a PC, the installer's copy in `/opt/jetlink/tensorrt` (`--tensorrt-libs`). Loaded at run time |
+| `litert` | Linux PC with an AMD or Intel GPU (Vulkan); Android phones without a Snapdragon | `.litertcache/` | LiteRT 2.2.0: on Linux the `ai-edge-litert` wheel's libraries, the installer's copy in `/opt/jetlink/litert/2.2.0` (`--litert-libs`); the whole graph on the GPU in fp16 through its WebGPU accelerator (Dawn) on Vulkan |
 | `ort` | Mac, iPhone and iPad (CoreML); Android (QNN); Linux without a GPU (CPU) | `.ortcache/` | ONNX Runtime 1.29.0 |
 
-- `--backend auto`: TensorRT if it loads, else ONNX Runtime. The installed
-  service asks for `trt`, so a Jetson or PC without TensorRT fails loudly
-  instead of serving from the CPU.
+- `--backend auto`: TensorRT if it loads; on Linux then LiteRT on a Vulkan
+  GPU; else ONNX Runtime. The installed service asks for `trt` (`litert` on
+  an AMD or Intel GPU), so a computer without it fails loudly instead of
+  serving from the CPU.
+- LiteRT on Linux picks its GPU from what Vulkan lists: a card before an
+  integrated GPU, never Mesa's CPU renderer (llvmpipe), unless
+  `MESA_VK_DEVICE_SELECT` already names one. Its prepared files are named for
+  the GPU and its driver's pipeline cache, so another card or a driver update
+  prepares the model again.
 - Prepared files are cached per runtime version and device. A TensorRT plan
   that no longer loads (after a TensorRT update) is prepared again, once.
 - Options: [the server command](installation-reference.md#the-server-command).
@@ -60,12 +68,12 @@ The Android app's **Processor**, on the same preparation:
 
 | Device | Layout |
 | --- | --- |
-| `htp` (NPU + GPU, default) | vision trunk on the NPU in fp16, the rest on the GPU, as `ane` splits it; the NPU part compiled once into onnxruntime's EP context |
-| `htp-whole` (NPU) | the whole graph on the NPU, prepared as `ane-whole`; fp16 throughout, heads included |
-| `gpu` | everything on the Adreno GPU |
+| `htp` (NPU + GPU) | vision trunk on the NPU in fp16, the rest on the GPU, as `ane` splits it; the NPU part compiled once into onnxruntime's EP context |
+| `htp-whole` (NPU) | the whole graph on the NPU, prepared as `ane-whole`; fp16 throughout, heads included. Automatic's pick on a Snapdragon 8 Gen 3 or newer (Hexagon v75 on) |
+| `gpu` | everything on the Adreno GPU; Automatic's pick on older Snapdragons is LiteRT's GPU |
 | `cpu` | onnxruntime's CPU provider, for the emulator |
 
-None of the Android layouts has run on a Snapdragon yet.
+The NPU compiles with QNN's advanced activation fusion off, through a small wrapper around `libQnnHtp.so` (`android/qnn/htp_no_activation_fusion.c`): fused, `htp-whole` failed `verify_parity` on six slices on an SM8650 (Snapdragon 8 Gen 3), and unfused it passes all 15 (#18). `htp` was 115 ms a frame there, against 33 ms for `htp-whole`.
 
 ## Platform matrix
 
@@ -73,6 +81,7 @@ None of the Android layouts has run on a Snapdragon yet.
 | --- | --- | --- | --- | --- |
 | Jetson Orin | TensorRT | USB-A host through usbfs | Tegra sensors | Suspend, USB wake and poweroff |
 | Linux with NVIDIA GPU | TensorRT 11.3 | usbfs; `scripts/99-jetlink-host.rules` without root | NVML | `--sleep-after` needs `/sys/power`; USB wake depends on hardware |
+| Linux with AMD or Intel GPU (new) | LiteRT 2.2.0 on Vulkan (Mesa's RADV, ANV) | usbfs; `scripts/99-jetlink-host.rules` without root | sysfs of amdgpu, xe or i915 | As NVIDIA |
 | Windows with NVIDIA GPU (untested) | TensorRT 11.3 in WSL2 | `usbipd-win` | NVML | None |
 | macOS with Apple silicon | ONNX Runtime with CoreML on the Neural Engine and GPU | IOKit; a USB 3 USB-C cable | Not available | The app prevents idle sleep on power |
 | iPhone and iPad | ONNX Runtime with CoreML | TCP over the comma's USB network interface | Not available | Keep the app on screen |

@@ -360,9 +360,12 @@ def make_coherent(out) -> None:
   would keep writing the memory this frees."""
   from tinygrad.device import Device
   dev = Device[out.device]
-  mem = dev._gpu_alloc(out.nbytes, flags=COHERENT_WRITEBACK)
+  # tinygrad moved KGSL allocation from QCOMDevice._gpu_alloc to its iface (2026-11)
+  iface = getattr(dev, 'iface', None)
+  alloc, free = (iface.alloc, iface.free) if iface is not None else (dev._gpu_alloc, dev._gpu_free)
+  mem = alloc(out.nbytes, flags=COHERENT_WRITEBACK)
   if mem.meta[0].flags & COHERENT_WRITEBACK != COHERENT_WRITEBACK:
-    dev._gpu_free(mem)
+    free(mem)
     raise RuntimeError(f"the GPU driver kept back IO-coherent memory (flags {mem.meta[0].flags:#x})")
   out.deallocate()
   out.allocate(opaque=mem)

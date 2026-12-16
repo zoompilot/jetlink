@@ -45,6 +45,26 @@
       #expect(bundledTensorRT(executable: nil) == nil)
     }
 
+    @Test func litertLibrariesFromTheFlagElseLibBesideBin() throws {
+      let named = try #require(try root(["--backend", "litert", "--litert-libs", "/opt/jetlink/litert/2.2.0"]) as? Serve)
+      #expect(named.chosen.options().litertLibs == "/opt/jetlink/litert/2.2.0")
+      let tmp = try TemporaryDirectory()
+      let binary = tmp.url.appending(path: "bin/jetlink-server")
+      #expect(bundled("lib/litert", executable: binary) == nil)
+      try FileManager.default.createDirectory(at: tmp.url.appending(path: "lib/litert"), withIntermediateDirectories: true)
+      #expect(bundled("lib/litert", executable: binary) == tmp.url.appending(path: "lib/litert").path)
+    }
+
+    @Test func autoTriesLiteRTsGpuBetweenTensorRTAndOnnxruntimeOnLinux() {
+      #if os(Linux)
+        #expect(BackendOptions().autoOrder == [.trt, .litert, .ort])
+        // a --device is one backend's: LiteRT's GPU is not what "cpu" asks for
+        #expect(BackendOptions(device: "cpu").autoOrder == [.trt, .ort])
+      #else
+        #expect(BackendOptions().autoOrder == [.trt, .ort])
+      #endif
+    }
+
     @Test func usageMistakesAreRefused() {
       for arguments in [
         ["--sleep-after", "900"],  // without --usb

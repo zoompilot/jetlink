@@ -206,9 +206,10 @@ jobs:
             JetlinkKit/.build
           key: swift-linux-${{ matrix.arch }}-${{ hashFiles('scripts/build-linux.sh', 'JetlinkKit/Package.resolved') }}
 
-      - name: Install curl
-        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl
-        # The swift image has no curl, which build-linux.sh fetches with.
+      - name: Install curl and unzip
+        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip
+        # The swift image has neither: build-linux.sh fetches with curl, and
+        # LiteRT comes as a wheel, a zip.
 
       - name: Fetch onnxruntime
         run: |
@@ -229,6 +230,18 @@ jobs:
         # macOS. The golden frames are held to a 0.999 correlation here, as on
         # Android: onnxruntime's Linux build computes fp16 MatMul in fp16.
 
+      - name: Run LiteRT's GPU on Mesa's software Vulkan
+        if: matrix.arch == 'x86_64'
+        run: |
+          apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers
+          litert=$(scripts/build-linux.sh linux-x86_64 litert)
+          export JETLINK_LITERT_DIR="$litert" JETLINK_LITERT_SOFTWARE_VULKAN=1 LD_LIBRARY_PATH="$ORT/lib"
+          swift test --package-path JetlinkKit -Xcc -I"$ORT/include" --filter 'LiteRt|VulkanGPU'
+          JetlinkKit/.build/debug/jetlink-server backends --backend litert --litert-libs "$litert"
+        # What an AMD or Intel PC runs, LiteRT's WebGPU accelerator (Dawn) on
+        # Vulkan, from the wheel install.sh unpacks, on llvmpipe: the runner
+        # has no GPU, so the server's llvmpipe refusal is lifted for the job.
+
       - name: Install numpy and pytest
         run: |
           apt-get install -y --no-install-recommends python3-pip
@@ -248,6 +261,7 @@ jobs:
       matrix:
         include:
           - {flavor: linux-aarch64, runner: ubuntu-22.04-arm}
+          - {flavor: linux-aarch64-trt11, runner: ubuntu-22.04-arm}
           - {flavor: linux-x86_64, runner: ubuntu-22.04}
     runs-on: ${{ matrix.runner }}
     steps:

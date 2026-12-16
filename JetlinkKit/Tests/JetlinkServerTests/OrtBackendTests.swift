@@ -38,8 +38,10 @@ struct OrtBackendTests {
     #expect(OrtProfile(rawValue: "ane-both") == .aneBoth)
     // The policy's Neural Engine rewrites, and the rebuild they force, are for the profiles that run it there.
     #expect(OrtProfile.allCases.filter(\.policyOnNeuralEngine) == [.aneBoth, .aneWhole])
+    #expect(OrtProfile.allCases.filter(\.prescaleLayerNorm) == [.htp])
     #expect(OrtProfile.aneBoth.prepareVersion == 9 && OrtProfile.aneWhole.prepareVersion == 9)
     #expect(OrtProfile.ane.prepareVersion == 5 && OrtProfile.coreml.prepareVersion == 5)
+    #expect(OrtProfile.htp.prepareVersion == 10 && OrtProfile.htpWhole.prepareVersion == 10 && OrtProfile.gpu.prepareVersion == 5)
     // The trunk is cut for the Neural Engine on iPhone and iPad only, and only where it runs there.
     #if os(iOS)
       #expect(OrtProfile.allCases.filter { $0.visionWeightLimit != nil } == [.ane, .aneBoth])
@@ -148,9 +150,13 @@ struct OrtBackendTests {
   @Test("Each unit's session plan and provider options")
   func plans() {
     let backend = OrtBackend(profile: .htp, preparer: ONNXPreparer())
-    #expect(backend.providerOptions(.htp)["backend_type"] == "htp")
+    #expect(backend.providerOptions(.htp)["backend_path"] == "libJetlinkQnnHtpNoFusion.so")
+    #expect(backend.providerOptions(.htp)["backend_type"] == nil)
     #expect(backend.providerOptions(.htp)["htp_performance_mode"] == "burst")
+    #expect(backend.providerOptions(.htp)["rpc_control_latency"] == "10")
+    #expect(backend.providerOptions(.htp)["qnn_context_priority"] == "high")
     #expect(backend.providerOptions(.qnnGPU)["backend_type"] == "gpu")
+    #expect(backend.providerOptions(.qnnGPU)["qnn_context_priority"] == "high")
     let sustained = OrtBackend(profile: .htp, preparer: ONNXPreparer(), keepAlive: false)
     #expect(sustained.providerOptions(.htp)["htp_performance_mode"] == "sustained_high_performance")
 
@@ -229,7 +235,7 @@ struct OrtBackendTests {
       try FileManager.default.createDirectory(at: queuedDir, withIntermediateDirectories: true)
       try FileManager.default.createDirectory(at: queuedCache, withIntermediateDirectories: true)
       let preparedQueued = try ONNXPreparer().prepare(
-        model: queued.model, into: queuedDir, layout: .whole, policyOnNeuralEngine: false, visionWeightLimit: nil, cacheKey: { $0 })
+        model: queued.model, into: queuedDir, layout: .whole, policyOnNeuralEngine: false, prescaleLayerNorm: false, visionWeightLimit: nil, cacheKey: { $0 })
       let queuedModel = queuedDir.appending(path: preparedQueued.parts[0].file)
       let queuedCompiled = try OrtEngine(
         plans: [SessionPlan(model: queuedModel, computeUnits: "CPUOnly", cacheDirectory: queuedCache)],
@@ -245,7 +251,7 @@ struct OrtBackendTests {
       try FileManager.default.createDirectory(at: splitDir, withIntermediateDirectories: true)
       try FileManager.default.createDirectory(at: policyCache, withIntermediateDirectories: true)
       let preparedStateful = try ONNXPreparer().prepare(
-        model: stateful.model, into: splitDir, layout: .split, policyOnNeuralEngine: true, visionWeightLimit: nil, cacheKey: { $0 })
+        model: stateful.model, into: splitDir, layout: .split, policyOnNeuralEngine: true, prescaleLayerNorm: false, visionWeightLimit: nil, cacheKey: { $0 })
       let policyPart = try #require(preparedStateful.parts.first { $0.name == "policy" })
       let policyModel = splitDir.appending(path: policyPart.file)
 

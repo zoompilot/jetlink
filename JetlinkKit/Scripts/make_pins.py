@@ -45,7 +45,7 @@ def values() -> list[tuple[str, str, str, str]]:
   """(swift name, swift type, swift literal, where it is kept)."""
   from jetlink import __version__
   from jetlink import protocol as P
-  from jetlink.spec import CHUNK, DEFAULT_FRAME_SKIP, MODEL_CONTEXT_FREQ, MODEL_RUN_FREQ
+  from jetlink.spec import CHUNK, DEFAULT_FRAME_SKIP, MAX_EXTRA_ELEMENTS, MODEL_CONTEXT_FREQ, MODEL_RUN_FREQ, QUEUED_INPUTS, STATEFUL_INPUTS
   from jetlink.transport import base, tcp
 
   def hex32(v: int) -> str:
@@ -90,6 +90,9 @@ def values() -> list[tuple[str, str, str, str]]:
     ('modelContextFrequency', 'Int', str(MODEL_CONTEXT_FREQ), 'jetlink.spec.MODEL_CONTEXT_FREQ'),
     ('defaultFrameSkip', 'Int', str(DEFAULT_FRAME_SKIP), 'jetlink.spec.DEFAULT_FRAME_SKIP'),
     ('uploadChunk', 'Int', str(CHUNK), 'jetlink.spec.CHUNK'),
+    ('statefulInputs', '[String]', '[' + ', '.join(f'"{n}"' for n in sorted(STATEFUL_INPUTS)) + ']', 'jetlink.spec.STATEFUL_INPUTS'),
+    ('queuedInputs', '[String]', '[' + ', '.join(f'"{n}"' for n in sorted(QUEUED_INPUTS)) + ']', 'jetlink.spec.QUEUED_INPUTS'),
+    ('maxExtraElements', 'Int', str(MAX_EXTRA_ELEMENTS), 'jetlink.spec.MAX_EXTRA_ELEMENTS'),
     ('onnxruntimeVersion', 'String', f'"{fixture_pins()["onnxruntime"]}"',
      f'{FIXTURE_PINS.relative_to(ROOT)}: onnxruntime'),
   ]

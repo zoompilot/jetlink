@@ -45,8 +45,14 @@ that ships a prebuilt params library must rebuild it.
     {"JetlinkProgress", {CLEAR_ON_MANAGER_START, JSON}},
     {"JetlinkSpec", {PERSISTENT, JSON}},
     {"JetlinkChargePhone", {PERSISTENT, BOOL, "0"}},
+    {"JetlinkFetch", {CLEAR_ON_MANAGER_START, JSON}},
     {"Offroad_JetlinkUnavailable", {CLEAR_ON_MANAGER_START, JSON}},
 ```
+
+`JetlinkFetch` is the comma's own download of the pick, for the panels:
+`{state, pid, name, got, total, speed, retry_s}`, with `state` one of
+downloading, verifying, retrying, offline or failed. A downloading record
+whose `pid` is gone is stale; `Status.fetch` leaves those out.
 
 `JetlinkLink` is the setting: 0 off, 1 USB (a Jetson, PC, Mac or Android
 phone), 2 iOS (an iPhone or iPad), 3 Wi-Fi (an iPhone's hotspot, for testing:
