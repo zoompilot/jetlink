@@ -189,7 +189,7 @@ final class PhoneServer: ServerControlling {
   /// while every connect is refused. A fresh socket costs nothing, and the
   /// session being served, if any, is on a socket of its own.
   func becameActive() {
-    guard runState == .serving, let server, settings.listening else { return }
+    guard runState == .serving, let server else { return }
     do {
       try server.reopenListener()
       log.info("listening again after the app was suspended")
