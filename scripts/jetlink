@@ -106,12 +106,15 @@ version_line() {
 # Intel GPU, else the TensorRT it loads, a PC's copy, whose directory is named
 # for its version, else JetPack's package.
 server_line() {
-  local version trt="${JETLINK_TENSORRT##*/}" runtime
+  local version trt="${JETLINK_TENSORRT##*/}" runtime lib
   version="$("$SERVER" --version 2>/dev/null | head -n 1 || true)"
   if [ -n "${JETLINK_LITERT:-}" ]; then
     runtime="LiteRT ${JETLINK_LITERT##*/}"
   else
-    [ -n "$trt" ] || trt="$(dpkg-query -W -f '${Version}\n' libnvinfer10 2>/dev/null | head -n 1 || true)"
+    # JetPack 7.2.2 keeps libnvinfer10 beside 11: the one this build opens
+    lib=libnvinfer10
+    [ "${JETLINK_FLAVOR:-}" != linux-aarch64-trt11 ] || lib=libnvinfer11
+    [ -n "$trt" ] || trt="$(dpkg-query -W -f '${Version}\n' "$lib" 2>/dev/null | head -n 1 || true)"
     runtime="${trt:+TensorRT ${trt%%-*}}"
   fi
   echo "${version:-missing from $SERVER}${runtime:+ ${D}($runtime)${N}}"

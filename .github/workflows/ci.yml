@@ -261,6 +261,7 @@ jobs:
       matrix:
         include:
           - {flavor: linux-aarch64, runner: ubuntu-22.04-arm}
+          - {flavor: linux-aarch64-trt11, runner: ubuntu-22.04-arm}
           - {flavor: linux-x86_64, runner: ubuntu-22.04}
     runs-on: ${{ matrix.runner }}
     steps:

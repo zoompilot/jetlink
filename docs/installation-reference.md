@@ -12,8 +12,11 @@ the [server command](#the-server-command) and custom integrations.
 
 - Installs TensorRT if it is missing:
   - Jetson: JetPack's `libnvinfer10`, `libnvonnxparsers10` and
-    `libnvinfer-plugin10` from its package source (on JetPack 7.2 the newest
-    there, at least 10.16.2.10; a 2.3 GB download).
+    `libnvinfer-plugin10` from its package source (on JetPack 7.2.0 and 7.2.1
+    the newest there, at least 10.16.2.10; a 2.3 GB download). On JetPack 7.2.2
+    (Jetson Linux 39.2.2 or newer) JetPack ships TensorRT 11, so the same three
+    packages with `11` in their names, at least 11.4.1.31, and the
+    `linux-aarch64-trt11` server build.
   - PC and WSL2: no system package. NVIDIA's TensorRT 11.3.0.99 runtime wheel,
     the build the server is compiled against (3.8 GB, checked against its
     sha256), unpacked to `/opt/jetlink/tensorrt/11.3.0.99` (2.7 GB). The
@@ -81,7 +84,8 @@ any systemd distribution with glibc 2.35 or newer:
 
 1. libcurl (`libcurl4` on apt and zypper, `libcurl` on dnf, in `curl` on
    pacman), and TensorRT, or for an AMD or Intel GPU, LiteRT:
-   - Jetson: `sudo apt install libnvinfer10 libnvonnxparsers10 libnvinfer-plugin10`.
+   - Jetson: `sudo apt install libnvinfer10 libnvonnxparsers10 libnvinfer-plugin10`
+     (`11` instead of `10` on JetPack 7.2.2).
    - PC: NVIDIA driver 580 or newer, and TensorRT 11.3.0.99's libraries from
      NVIDIA's wheel. Its sha256 must equal `PC_TRT_SHA256` at the top of
      `install.sh`:

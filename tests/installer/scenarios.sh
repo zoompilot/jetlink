@@ -88,7 +88,7 @@ reset_box() {
     ln -sf "$SRC/tests/installer/fake.sh" "$FAKE_BIN/$c"
   done
   unset FAKE_ARCH FAKE_SMI FAKE_PUBLISHED FAKE_PM_REBOOT FAKE_SERVER_BROKEN FAKE_GPU_BROKEN \
-    FAKE_TRT10 FAKE_NO_CURL FAKE_ROOT_FREE_GB FAKE_IMAGE_GB FAKE_DOWNLOAD_FAILS FAKE_BAD_SUM FAKE_NO_PLUGIN \
+    FAKE_TRT10 FAKE_TRT11 FAKE_NO_CURL FAKE_ROOT_FREE_GB FAKE_IMAGE_GB FAKE_DOWNLOAD_FAILS FAKE_BAD_SUM FAKE_NO_PLUGIN \
     FAKE_DOCKER_STUCK FAKE_BAD_WHEEL FAKE_SERVER_CRASHLOOP FAKE_PRELOAD FAKE_SERVER_OLD FAKE_DOWNLOAD_HANG \
     FAKE_DOCKER_ROOT FAKE_OTHER_FS FAKE_KERNEL FAKE_GLIBC FAKE_PACMAN_STALE FAKE_UEFI_LOCKED JETLINK_TEST_PRELOAD_S \
     FAKE_LITERT_BROKEN FAKE_BAD_LITERT_WHEEL
@@ -313,7 +313,7 @@ show_on_failure() {
 make_release() {  # make_release TAG VERSION [ASSET]: a tarball per arch with its .sha256, as CI publishes
   local tag=$1 ver=$2 asset=${3:-$2} arch d name
   mkdir -p "/tmp/releases/$tag"
-  for arch in aarch64 x86_64; do
+  for arch in aarch64 aarch64-trt11 x86_64; do
     d="$(mktemp -d)"
     mkdir -p "$d/bin" "$d/share/jetlink/systemd" "$d/share/jetlink/udev"
     ln -s "$SRC/tests/installer/fake.sh" "$d/bin/jetlink-server"
@@ -1080,6 +1080,63 @@ expect_rc 1
 expect_out "Jetlink needs 10.16.2.10 or newer"
 expect_no_file "$UNITS/jetlink-server.service"
 
+scenario "JetPack 7.2.2 Jetson: TensorRT 11 and the server built for it"
+reset_box; jetson 39 2.2
+run_installer curl '' --yes
+expect_rc 0
+expect_out "JetPack 7 (Jetson Linux 39.2.2)"
+expect_out "Install NVIDIA TensorRT from JetPack's package source"
+expect_ran "$(apt_install "libnvinfer11 libnvonnxparsers11 libnvinfer-plugin11")"
+expect_not_ran "libnvinfer10"
+expect_not_ran "libnvinfer-plugin11="
+expect_out "TensorRT 11.4.1.31"
+expect_ran "https://github.com/zoompilot/jetlink/releases/download/v0.10.0/jetlink-server-0.10.0-linux-aarch64-trt11.tar.gz.sha256"
+expect_ran "https://github.com/zoompilot/jetlink/releases/download/v0.10.0/jetlink-server-0.10.0-linux-aarch64-trt11.tar.gz"
+expect_not_ran "jetlink-server-0.10.0-linux-aarch64.tar.gz"
+expect_out "The server can use the GPU: TensorRT 11.4.1.31 on Orin-sm87"
+expect_in /etc/jetlink/server.env "JETLINK_FLAVOR=linux-aarch64-trt11"
+expect_in /etc/jetlink/server.env 'JETLINK_TENSORRT=""'
+# the TensorRT 11 build is what the Jetson TensorRT 11 pin was compiled against
+JP7_MIN_TRT11="$(sed -n 's/^JP7_MIN_TRT11=//p' "$SRC/install.sh")"
+check "install.sh's JP7_MIN_TRT11 $JP7_MIN_TRT11 is not the build build-linux.sh compiles linux-aarch64-trt11 against" \
+  grep -qF "libnvinfer-headers-dev_${JP7_MIN_TRT11}-" "$SRC/scripts/build-linux.sh"
+
+scenario "JetPack 7.2.2 follows the newest TensorRT 11, and refuses one too old"
+reset_box; jetson 39 2.2
+with_trt 11.4.1.31-1+cuda13.4 11
+FAKE_TRT11=11.4.2.1-1+cuda13.4 run_installer curl '' --yes
+expect_rc 0
+expect_out "Updating TensorRT to 11.4.2.1"
+expect_ran "apt-get -o DPkg::Lock::Timeout=900 -y install --only-upgrade --no-install-recommends libnvinfer11 libnvonnxparsers11 libnvinfer-plugin11"
+expect_out "TensorRT 11.4.2.1"
+expect_ran "$(apt_install "libnvinfer-plugin11=11.4.2.1-1+cuda13.4")"
+expect_in /etc/jetlink/server.env "JETLINK_FLAVOR=linux-aarch64-trt11"
+reset_box; jetson 39 2.2
+with_trt 11.3.0.99-1+cuda13.2 11
+FAKE_TRT11=11.3.0.99-1+cuda13.2 run_installer curl '' --yes
+expect_rc 1
+expect_out "Jetlink needs 11.4.1.31 or newer"
+expect_no_file "$UNITS/jetlink-server.service"
+
+scenario "JetPack 7.2.2 upgraded in place: TensorRT 10 left behind is not the one used"
+reset_box; jetson 39 2.2
+with_trt 10.16.2.10-1+cuda13.2 10
+run_installer curl '' --yes
+expect_rc 0
+expect_ran "$(apt_install "libnvinfer11 libnvonnxparsers11 libnvinfer-plugin11")"
+expect_in /etc/jetlink/server.env "JETLINK_FLAVOR=linux-aarch64-trt11"
+expect_out "TensorRT 11.4.1.31"
+
+scenario "JetPack 7.2.1 keeps the TensorRT 10 build"
+reset_box; jetson 39 2.1
+run_installer curl '' --yes
+expect_rc 0
+expect_ran "$(apt_install "libnvinfer10 libnvonnxparsers10 libnvinfer-plugin10")"
+expect_not_ran "libnvinfer11"
+expect_ran "jetlink-server-0.10.0-linux-aarch64.tar.gz"
+expect_not_ran "linux-aarch64-trt11"
+expect_in /etc/jetlink/server.env "JETLINK_FLAVOR=linux-aarch64"
+
 scenario "JetPack 6.2 Jetson, switched power"
 reset_box; jetson 36 4.3
 # questions: power (2 = switched), keep the desktop, the web page's port
@@ -1816,6 +1873,17 @@ expect_out "From a checkout, the installer installs a server you built"
 run_installer checkout '' --yes --binary /tmp/releases/v0.10.0/jetlink-server-0.10.0-linux-x86_64.tar.gz
 expect_rc 1
 expect_out "is for another kind of computer; this one needs a linux-aarch64 build"
+# a JetPack 7.2.2 Jetson takes the TensorRT 11 build, and no other
+reset_box; jetson 39 2.2
+run_installer checkout '' --yes --binary /tmp/releases/v0.10.0/jetlink-server-0.10.0-linux-aarch64.tar.gz
+expect_rc 1
+expect_out "this one needs a linux-aarch64-trt11 build"
+run_installer checkout '' --yes --binary /tmp/releases/v0.10.0/jetlink-server-0.10.0-linux-aarch64-trt11.tar.gz
+expect_rc 0
+reset_box; jetson 39 2.1
+run_installer checkout '' --yes --binary /tmp/releases/v0.10.0/jetlink-server-0.10.0-linux-aarch64-trt11.tar.gz
+expect_rc 1
+expect_out "this one needs a linux-aarch64 build"
 run_installer checkout '' --yes --binary /tmp/releases/v0.10.0/jetlink-server-0.10.0-linux-aarch64.tar.gz
 expect_rc 0
 expect_out "Install the Jetlink server from /tmp/releases/v0.10.0/jetlink-server-0.10.0-linux-aarch64.tar.gz"
