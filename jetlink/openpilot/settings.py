@@ -101,8 +101,12 @@ class Settings:
 
   def marks(self) -> dict[str, int]:
     """When each watched param last changed, by key; 0 for one that is unset."""
+    return self._marks(self._watched)
+
+  @staticmethod
+  def _marks(watched: dict[str, str]) -> dict[str, int]:
     out = {}
-    for key, path in self._watched.items():
+    for key, path in watched.items():
       try:
         out[key] = os.stat(path).st_mtime_ns
       except OSError:

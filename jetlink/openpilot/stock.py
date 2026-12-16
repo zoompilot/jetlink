@@ -57,7 +57,7 @@ class Stock:
   # the canonical names, which a fork declares in params_keys.h. No model
   # manager upstream: no big-model slot or catalog, so jetlink runs its default
   KEYS = Keys(link='JetlinkLink', offroad='IsOffroad', progress='JetlinkProgress', spec='JetlinkSpec',
-              charge_phone='JetlinkChargePhone')
+              charge_phone='JetlinkChargePhone', fetch='JetlinkFetch')
   # comma's chestnut, running and in its ROM (common.hardware.usb's
   # CHESTNUT_USB_IDS + CHESTNUT_ROM_USB_IDS, which CI holds this to): written
   # out, as the owner cannot import that package

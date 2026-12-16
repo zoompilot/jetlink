@@ -1,4 +1,24 @@
 <!-- Each release: a "Jetlink vX.Y.Z" heading underlined with =, newest first. A release that changes the fork contract ends with a **Forks** group (docs/publishing.md). -->
+Jetlink v0.11.1
+===============
+**Linux PC**
+* **AMD and Intel graphics cards are supported.** Models now run on PCs without an NVIDIA card, through Vulkan. Thanks @a_wild_noah on Discord!
+* The installer sets up AMD and Intel cards, so Vulkan and LiteRT need no manual install.
+* The installer offers a newer kernel when the card has no driver yet.
+* The web page and the comma show the card's temperature, clocks and fan, the same as on NVIDIA.
+* Models are rebuilt after you change graphics cards or update drivers.
+* `jetlink status` shows LiteRT when it is the backend in use.
+
+Jetlink v0.11.0
+===============
+**Models**
+* **Fixed the Behavior Conditioning Model.** comma added a new setting to it that Jetlink was not sending, which changed how it drove.
+* Update the comma and the Jetson or app together. Until both are updated, this model does not run and the small model drives.
+* **New settings are handled automatically.** When comma adds settings to future models, Jetlink picks them up on its own.
+
+**Forks**
+* API stays 4. New and optional: `Keys.fetch` (`JetlinkFetch`); `Status` gains `fetch`, `downloaded`, `standin_ref` and the progress code `model_unsupported`.
+
 Jetlink v0.10.4
 ===============
 **Mac**

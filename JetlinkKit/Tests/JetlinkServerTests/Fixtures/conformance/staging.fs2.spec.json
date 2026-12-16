@@ -1,5 +1,6 @@
 {
   "checkpoint": "tiny-test",
+  "extra_inputs": [],
   "frame_skip": 2,
   "input_shapes": {
     "action_t": [

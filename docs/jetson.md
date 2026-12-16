@@ -41,8 +41,15 @@ the screen shows a text login. Use `jetlink setup` to restore the desktop.
 
 ## 2. Install Jetlink
 
-Needs **JetPack 7.2.1** (tested) or **6.2** (untested with this release).
-JetPack 7.0 and 7.1 do not work.
+Needs **JetPack 7.2.1** or **7.2.2** (both tested) or **6.2** (untested with
+this release). JetPack 7.0 and 7.1 do not work. JetPack 7.2.2 ships TensorRT
+11, so the installer takes the server build made for it.
+
+To move a Jetson from 7.2.1 to 7.2.2, run `sudo apt update && sudo apt
+full-upgrade`, then `sudo apt install nvidia-jetpack`. If apt keeps NVIDIA's
+packages back, `sudo apt-mark unhold` them first. Then run `jetlink update`:
+it installs TensorRT 11 and the matching server build, and prepares each model
+again, once.
 
 <details>
 <summary>New Jetson? Install JetPack first</summary>

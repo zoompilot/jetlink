@@ -4,18 +4,24 @@
 # ubuntu-22.04 and ubuntu-22.04-arm runners), local Docker or podman, and a
 # device.
 #
-#   scripts/build-linux.sh [--container] <linux-aarch64|linux-x86_64> [step...]
+#   scripts/build-linux.sh [--container] <linux-aarch64|linux-aarch64-trt11|linux-x86_64> [step...]
 #
 # Steps, run in the order given (default: server):
 #   headers    fetch and unpack the flavor's pinned TensorRT + CUDA headers
 #   ort        fetch onnxruntime's pinned CPU tarball for the tests and print
 #              its directory: include/ for -Xcc -I, lib/ for LD_LIBRARY_PATH
+#   litert     fetch LiteRT's pinned wheel, the one install.sh unpacks for an
+#              AMD or Intel GPU, and print the directory of its two libraries
+#              (--litert-libs, $JETLINK_LITERT_DIR)
 #   shim       compile CTrt/jl_trt.cpp against them, and check it links
 #              nothing of NVIDIA's (everything is dlopened at run time)
 #   server     dist/jetlink-server-<version>-<flavor>.tar.gz and .sha256
 #
 # linux-aarch64 is TensorRT 10 for the Jetson, compiled against 10.3 (JetPack
-# 6.2's, the oldest it runs on); linux-x86_64 is TensorRT 11.3 for PCs.
+# 6.2's, the oldest it runs on); linux-aarch64-trt11 is TensorRT 11 for a
+# Jetson on JetPack 7.2.2 or later, compiled against 11.4.1; linux-x86_64 is
+# TensorRT 11.3 for PCs. A build is for one TensorRT major: the shim's code and
+# the library it opens are fixed when it is compiled.
 #
 # The version is jetlink/__init__.py's __version__ when HEAD is tagged
 # v<__version__>, else <__version__>-dev.<short sha>; $JETLINK_VERSION wins.
@@ -44,7 +50,7 @@ die() {
 }
 
 usage() {
-  sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -62,23 +68,45 @@ ORT_VERSION=$(sed -n 's/^onnxruntime==//p' "$ROOT/JetlinkKit/Scripts/fixture-pin
 # Microsoft.ML.OnnxRuntime, repacked in the layout of the official tarball.
 ORT_RELEASES=https://github.com/zoompilot/jetlink/releases/download/onnxruntime-$ORT_VERSION
 
+# Google's ai-edge-litert wheels of the release CLiteRt's headers are, from
+# PyPI. The x86_64 one is install.sh's own pin, read from there so CI tests
+# the wheel users get.
+LITERT_PYPI=https://files.pythonhosted.org/packages
+LITERT_X86="$(sed -n 's/^LITERT_WHEEL=//p' "$ROOT/install.sh") $(sed -n 's/^LITERT_SHA256=.*:-\([0-9a-f]*\)}"$/\1/p' "$ROOT/install.sh")"
+
 # Sets BUNDLE (its cache directory's name) and DEBS ("url sha256" each), and
 # ORT: onnxruntime's tarball ("url sha256"), whose C headers COrt
-# compiles against; the server opens the library at run time.
+# compiles against; the server opens the library at run time. LITERT is
+# LiteRT's wheel ("url sha256").
 pins() {
-  case $FLAVOR in
+  case $ARCH in
   aarch64)
     ORT="$ORT_RELEASES/onnxruntime-linux-aarch64-$ORT_VERSION.tgz 648e7019bf746e86105c2cf934673c4bb5e2f6d4dc2ecc8367159bd447fed232"
-    BUNDLE=trt10.3.0.30-cuda12.6-aarch64
-    DEBS=(
-      "$JETSON/t/tensorrt/libnvinfer-headers-dev_10.3.0.30-1+cuda12.5_arm64.deb 40a4fa566218f71176144a0eafa5aef8cf0af7ee9211b20487f1970d5344bbb8"
-      "$JETSON/t/tensorrt/libnvonnxparsers-dev_10.3.0.30-1+cuda12.5_arm64.deb 8a6675f3d444dead0e0430fb4e7e6b546af9d9a72414ee8964b18edf1fb28756"
-      "$JETSON/c/cuda-cudart/cuda-cudart-dev-12-6_12.6.68-1_arm64.deb 2ddcaeec93f2c508533f52bea7ad3f339d223d8724537e4695cf14a034b65193"
-      "$JETSON/c/cuda-nvcc/cuda-crt-12-6_12.6.68-1_arm64.deb b95d26f0e63f113e6e2f5b8578841644de549293679d65c70e112164d2080311"
-    )
+    LITERT="$LITERT_PYPI/4f/ef/be6341bb3cc935e47a521ea1a173a022d1680d309545579a12dbc739df40/ai_edge_litert-2.2.0-cp312-cp312-manylinux_2_27_aarch64.whl 6d3fe2047461fbdd251425960be7a3674dbbf707bd019a01ffe6eb43cc653434"
+    if [[ $FLAVOR == aarch64-trt11 ]]; then
+      # JetPack 7.2.2's TensorRT. The Jetson repository has no CUDA 13.4 runtime
+      # headers (JetPack 7.2.2 ships CUDA 13.2.2), and the shim only needs
+      # cuda.h and cuda_runtime_api.h, so 13.2's go with it.
+      BUNDLE=trt11.4.1.31-cuda13.2-aarch64
+      DEBS=(
+        "$JETSON/t/tensorrt/libnvinfer-headers-dev_11.4.1.31-1+cuda13.4_arm64.deb 5c203314e4bb4cc1ef19025dede71de251437ca77f8852fa77d2663fd45f7f3b"
+        "$JETSON/t/tensorrt/libnvonnxparsers-dev_11.4.1.31-1+cuda13.4_arm64.deb f91f9b87dd3f45b7b3d12a86373835a08e69cebe01f416a6aacc53ecbf84ea37"
+        "$JETSON/c/cuda-cudart/cuda-cudart-dev-13-2_13.2.86-1_arm64.deb a9d556536583e12d1662afc930883dd3b3f2a56389081a7d101a44dac1576e45"
+        "$JETSON/c/cuda-crt/cuda-crt-13-2_13.2.86-1_arm64.deb ef5928592f8bc74eddf141f9a9dfb75c7de865985c525e12ad81a32c3832c18f"
+      )
+    else
+      BUNDLE=trt10.3.0.30-cuda12.6-aarch64
+      DEBS=(
+        "$JETSON/t/tensorrt/libnvinfer-headers-dev_10.3.0.30-1+cuda12.5_arm64.deb 40a4fa566218f71176144a0eafa5aef8cf0af7ee9211b20487f1970d5344bbb8"
+        "$JETSON/t/tensorrt/libnvonnxparsers-dev_10.3.0.30-1+cuda12.5_arm64.deb 8a6675f3d444dead0e0430fb4e7e6b546af9d9a72414ee8964b18edf1fb28756"
+        "$JETSON/c/cuda-cudart/cuda-cudart-dev-12-6_12.6.68-1_arm64.deb 2ddcaeec93f2c508533f52bea7ad3f339d223d8724537e4695cf14a034b65193"
+        "$JETSON/c/cuda-nvcc/cuda-crt-12-6_12.6.68-1_arm64.deb b95d26f0e63f113e6e2f5b8578841644de549293679d65c70e112164d2080311"
+      )
+    fi
     ;;
   x86_64)
     ORT="$ORT_RELEASES/onnxruntime-linux-x64-$ORT_VERSION.tgz 8378a201a9081f5f203242589f8897aa4bcfc0f5f1da05253b682f80ac4cb884"
+    LITERT=$LITERT_X86
     # 11.x keeps NvOnnxParser.h in libnvonnxparsers-dev, not the headers package
     BUNDLE=trt11.3.0.99-cuda13.4-x86_64
     DEBS=(
@@ -145,6 +173,20 @@ ort_headers() {
 step_ort() {
   ort_headers
   ort_dir
+}
+
+# libLiteRt.so and its WebGPU accelerator, out of the wheel, which is a zip
+step_litert() {
+  local url=${LITERT% *} file dir
+  dir=$CACHE/$(basename "$url" .whl)
+  if [[ ! -f $dir/.complete || $(cat "$dir/.complete") != "$LITERT" ]]; then
+    file=$(fetch_pinned "$url" "${LITERT#* }")
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    unzip -q -j -o "$file" ai_edge_litert/libLiteRt.so ai_edge_litert/libLiteRtWebGpuAccelerator.so -d "$dir"
+    echo "$LITERT" >"$dir/.complete"
+  fi
+  echo "$dir"
 }
 
 step_headers() {
@@ -252,13 +294,13 @@ native_c() {
   local arch
   arch=$(uname -m)
   [[ ${JETLINK_IN_CONTAINER:-} == 1 ]] ||
-    { [[ $(uname -s) == Linux && ${arch/arm64/aarch64} == "$FLAVOR" ]] && command -v "${CXX:-g++}" >/dev/null; }
+    { [[ $(uname -s) == Linux && ${arch/arm64/aarch64} == "$ARCH" ]] && command -v "${CXX:-g++}" >/dev/null; }
 }
 
 # The image a step needs, or "" to run it here.
 image_for() {
   case $1 in
-  headers | ort) echo "" ;;
+  headers | ort | litert) echo "" ;;
   server) in_swift_container && echo "" || echo "$SWIFT_IMAGE" ;;
   *) [[ $FORCE_CONTAINER == 0 ]] && native_c && echo "" || echo "$C_IMAGE" ;;
   esac
@@ -268,10 +310,10 @@ container() {
   local image=$1 engine platform=linux/arm64 swift=()
   shift
   engine=$(command -v docker || command -v podman) || die "$* needs docker or podman, or a matching host"
-  [[ $FLAVOR == x86_64 ]] && platform=linux/amd64
+  [[ $ARCH == x86_64 ]] && platform=linux/amd64
   if [[ $image == "$C_IMAGE" ]]; then
     # the compilers installed once, not at every run
-    image=$C_IMAGE-$FLAVOR
+    image=$C_IMAGE-$ARCH
     if ! "$engine" image inspect "$image" >/dev/null 2>&1; then
       printf 'FROM %s\nRUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends g++ binutils >/dev/null && rm -rf /var/lib/apt/lists/*\n' \
         "$C_BASE" | "$engine" build -q --platform "$platform" -t "$image" - >/dev/null
@@ -293,18 +335,21 @@ if [[ ${1:-} == --container ]]; then
   FORCE_CONTAINER=1
   shift
 fi
-case ${1:-} in
-linux-aarch64 | aarch64) FLAVOR=aarch64 ;;
-linux-x86_64 | x86_64) FLAVOR=x86_64 ;;
+FLAVOR=${1:-}
+FLAVOR=${FLAVOR#linux-}
+case $FLAVOR in
+aarch64 | aarch64-trt11 | x86_64) ;;
 *) usage ;;
 esac
+# the flavor's CPU: the TensorRT 11 Jetson build is an aarch64 one
+ARCH=${FLAVOR%%-*}
 shift
 pins
 STEPS=("$@")
 [[ ${#STEPS[@]} -gt 0 ]] || STEPS=(server)
 for step in "${STEPS[@]}"; do
   case $step in
-  headers | ort | shim | server) ;;
+  headers | ort | litert | shim | server) ;;
   *) usage ;;
   esac
 done

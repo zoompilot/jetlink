@@ -53,6 +53,13 @@ see [From a checkout](#from-a-checkout).
 
 <a id="docker-nvidia-laptops-and-desktops"></a>
 
+## Linux (AMD or Intel GPU)
+
+The installer sets this up too: [AMD and Intel GPUs](linux-pc.md#amd-and-intel-gpus).
+From a checkout, LiteRT's libraries come from its wheel:
+`scripts/build-linux.sh linux-x86_64 litert` fetches the installer's pinned one
+and prints the folder to pass as `--litert-libs`.
+
 ## Windows (NVIDIA GPU)
 
 Untested. Run the Linux installer in Ubuntu 22.04 or 24.04 on WSL2:
@@ -81,7 +88,7 @@ For development on Linux. Build the server tarball (in a Docker or podman
 container, or natively on a Jetson or PC), then install it:
 
 ```bash
-scripts/build-linux.sh linux-x86_64       # linux-aarch64 for a Jetson
+scripts/build-linux.sh linux-x86_64       # linux-aarch64 for a Jetson (linux-aarch64-trt11 on JetPack 7.2.2)
 sudo ./install.sh --binary dist/jetlink-server-<version>-linux-x86_64.tar.gz
 ```
 

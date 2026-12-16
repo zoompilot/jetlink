@@ -102,10 +102,11 @@
         gadget = USBGadget()
       #elseif os(Linux)
         // The gadget through sysfs, and telemetry, the sleeper and poweroff
-        // as hooks; NVML reads the GPU TensorRT runs on.
+        // as hooks; NVML reads the GPU TensorRT runs on, DRM sysfs the one
+        // LiteRT runs on.
         gadget = SysfsGadget()
-        let telemetry = LinuxHost.telemetry(gpu: (backend as? TrtBackend)?.trt.device ?? 0)
-        hooks = LinuxHost.hooks(sleepAfter: sleepAfter, poweroff: poweroff, telemetry: telemetry)
+        let gpu = telemetry(for: backend)
+        hooks = LinuxHost.hooks(sleepAfter: sleepAfter, poweroff: poweroff, telemetry: gpu)
         let jetsonClocks = powerMode.flatMap { JetsonClocks(modeName: $0, gpuMax: gpuMax.map { $0 * 1_000_000 }) }
       #endif
       hooks.fatal = exitOnFatal
@@ -138,7 +139,7 @@
       }
       var hardware: (any PageHardwareSource)?
       #if os(Linux)
-        hardware = PageHardware(cache: root, gpu: telemetry)
+        hardware = PageHardware(cache: root, gpu: gpu)
       #endif
       let page = statusPort > 0 ? startPage(controller, hardware: hardware, log: log) : nil
       stopOnSignals { signal in

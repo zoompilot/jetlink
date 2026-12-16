@@ -77,7 +77,7 @@ reduce overheating.
 
 <a id="prepare-a-model-before-you-drive"></a>
 
-To download a model ahead of time, see [Models](models.md#prepare-ahead-of-time-optional).
+To download a model ahead of time, see [Models](models.md#pick-on-the-jetson-or-in-the-app).
 
 <a id="storage"></a>
 ## Storage

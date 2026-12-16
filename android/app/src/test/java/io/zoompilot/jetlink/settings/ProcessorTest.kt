@@ -38,11 +38,12 @@ class ProcessorTest {
     }
 
     @Test
-    fun automaticPicksATensorsNpuAndElseTheGpu() {
-        assertEquals(Processor.TensorNpu, Processor.automatic(tensorNpu = true, emulator = false))
-        // a Snapdragon too, until QNN's NPU outputs are checked on a phone
-        assertEquals(Processor.Gpu, Processor.automatic(tensorNpu = false, emulator = false))
-        assertEquals(Processor.Cpu, Processor.automatic(tensorNpu = false, emulator = true))
+    fun automaticPicksAnNpuThatPassesParityAndElseTheGpu() {
+        assertEquals(Processor.TensorNpu, Processor.automatic(tensorNpu = true, snapdragonNpu = false, emulator = false))
+        assertEquals(Processor.Npu, Processor.automatic(tensorNpu = false, snapdragonNpu = true, emulator = false))
+        // an older Snapdragon too, until its NPU passes a parity run
+        assertEquals(Processor.Gpu, Processor.automatic(tensorNpu = false, snapdragonNpu = false, emulator = false))
+        assertEquals(Processor.Cpu, Processor.automatic(tensorNpu = false, snapdragonNpu = true, emulator = true))
         assertEquals(Processor.TensorNpu, Processor.Auto.resolved(Processor.TensorNpu))
         assertEquals(Processor.Gpu, Processor.Gpu.resolved(Processor.TensorNpu))
     }
