@@ -31,7 +31,10 @@ object Chip {
     fun processors(current: Processor): List<Processor> = Processor.choices(isQualcomm, hasTensorNpu, isEmulator, current)
 
     /** What Automatic runs on here. */
-    val automatic: Processor by lazy { Processor.automatic(hasTensorNpu, isEmulator) }
+    val automatic: Processor by lazy { Processor.automatic(hasTensorNpu, hasSnapdragonNpu, isEmulator) }
+
+    /** A Snapdragon whose NPU passes the parity check: Hexagon v75 (8 Gen 3) or later. */
+    val hasSnapdragonNpu: Boolean by lazy { isQualcomm && (hexagon ?: 0) >= 75 }
 
     val isEmulator: Boolean
         get() = Build.HARDWARE.contains("ranchu") || Build.HARDWARE.contains("goldfish") || Build.PRODUCT.contains("sdk")

@@ -121,7 +121,7 @@ adb shell am start -n io.zoompilot.jetlink.android/io.zoompilot.jetlink.MainActi
 
 ## On a phone
 
-Nothing of this has run on a phone yet. What to check first, in order:
+What to check on a new phone, in order:
 
 1. The gadget enumerates, Android asks to open Jetlink, and `adb logcat -s
    jetlink` shows the server's `comma attached` with the endpoints and a hello.
@@ -134,10 +134,11 @@ Nothing of this has run on a phone yet. What to check first, in order:
    on, see above, for the port), which must end with
    OK before a drive, then the comma's live bench
    (`jetlink_repo/scripts/comma/jetlink_live_bench.sh 180`).
-5. On a Snapdragon, the same for **NPU + GPU**: the log names the sessions it
-   built (`QNN(htp) then QNN(gpu)`) and how long the NPU compile took. It runs
-   in float16 on the NPU without the GPU path's LayerNorm rewrite, so
-   `verify_parity.py` decides whether it can be the default there.
+5. On a Snapdragon, the same for **NPU** and **NPU + GPU**: the log names the
+   sessions it built (`QNN(htp)`, or `QNN(htp) then QNN(gpu)`) and how long the
+   NPU compile took. The NPU runs in float16, so `verify_parity.py` decides
+   whether an older chip can join Automatic's NPU list (Hexagon v75 on today,
+   `Chip.hasSnapdragonNpu`).
 6. On a Pixel 8 or later, the same for **NPU** (Automatic's pick there). The
    log says `compiling for the NPU`, how long it took and what runs the model:
    `NPU(Tensor G5)`, or a warning that the NPU's compiler could not take it and
