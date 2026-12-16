@@ -1,7 +1,6 @@
 import JetlinkKit
 import JetlinkUI
 import SwiftUI
-import UIKit
 
 /// Four tabs: Status, Models, Benchmark and Settings. Away from Status, the state rides
 /// along in a pill above the tab bar, the way Music keeps what is playing in
@@ -39,7 +38,6 @@ struct RootView: View {
     .fullScreenCover(isPresented: $app.drivingMode) {
       DrivingModeView(state: app.status) { app.drivingMode = false }
     }
-    .onAppear { DrivingModeView.restoreBrightness() }
     .onChange(of: app.server.state.shutdownRequests) { _, count in
       shutdownAlert = count > 0
     }
@@ -97,39 +95,15 @@ struct StatusAccessory: View {
   }
 }
 
-/// A black screen for the drive: the state in dim text and the display at
-/// its lowest, for less heat. The brightness it found is kept in the
-/// defaults until it is put back, so a crash or the system ending the app
-/// does not leave the screen dark; the next launch restores it.
+/// A black screen for the drive: the state in dim text, the display at its
+/// lowest (JetlinkPhoneApp's `updateScreen`), for less heat.
 struct DrivingModeView: View {
   let state: StatusState
   let onExit: () -> Void
-  @Environment(\.scenePhase) private var scenePhase
 
   /// With no comma for this long, Driving Mode ends on its own: the car is
   /// parked, and the screen should not stay on all night.
-  static let idleExit: Duration = .seconds(300)
-  private static let savedKey = "drivingModeBrightness"
-
-  private static var screen: UIScreen? {
-    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-    return (scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)?.screen
-  }
-
-  private static func dim() {
-    guard let screen else { return }
-    if UserDefaults.standard.object(forKey: savedKey) == nil {
-      UserDefaults.standard.set(Double(screen.brightness), forKey: savedKey)
-    }
-    screen.brightness = min(screen.brightness, 0.05)
-  }
-
-  /// Back to the brightness Driving Mode found, if it dimmed the screen.
-  static func restoreBrightness() {
-    guard let saved = UserDefaults.standard.object(forKey: savedKey) as? Double, let screen else { return }
-    screen.brightness = saved
-    UserDefaults.standard.removeObject(forKey: savedKey)
-  }
+  private static let idleExit: Duration = .seconds(300)
 
   var body: some View {
     ZStack {
@@ -139,7 +113,7 @@ struct DrivingModeView: View {
         VStack(spacing: 10) {
           HStack(spacing: 8) {
             Circle()
-              .fill(statusColor)
+              .fill(state.summary.tone.color.opacity(0.6))
               .frame(width: 8, height: 8)
             Text(state.headline)
               .font(.headline)
@@ -157,13 +131,13 @@ struct DrivingModeView: View {
             .font(.subheadline.monospacedDigit())
             .foregroundStyle(Color.white.opacity(0.32))
           }
-          if state.health.thermal == .serious || state.health.thermal == .critical {
+          if state.health.thermal.note != nil {
             Label(
               "Phone \(state.health.thermal.title)",
               systemImage: state.health.thermal.symbol
             )
             .font(.footnote.weight(.semibold))
-            .foregroundStyle(state.health.thermal == .critical ? Color.red.opacity(0.7) : Color.orange.opacity(0.7))
+            .foregroundStyle(state.health.thermal.tone.opacity(0.7))
           }
         }
         Spacer()
@@ -183,24 +157,9 @@ struct DrivingModeView: View {
     }
     .statusBarHidden(true)
     .preferredColorScheme(.dark)
-    .onAppear { Self.dim() }
-    .onDisappear { Self.restoreBrightness() }
-    .onChange(of: scenePhase) { _, phase in
-      if phase == .active { Self.dim() } else { Self.restoreBrightness() }
-    }
     .task(id: state.link.state == .connected) {
       guard state.link.state != .connected, (try? await Task.sleep(for: Self.idleExit)) != nil else { return }
       onExit()
-    }
-  }
-
-  private var statusColor: Color {
-    switch state.summary.tone {
-    case .good: Color.green.opacity(0.55)
-    case .warning: Color.orange.opacity(0.65)
-    case .bad: Color.red.opacity(0.7)
-    case .info: Color.blue.opacity(0.55)
-    case .neutral: Color.white.opacity(0.3)
     }
   }
 
