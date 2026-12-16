@@ -67,10 +67,11 @@ public struct ONNXPreparer: ModelPreparer {
     var summary =
       "stripped \(report.stripped) tinygrad op(s), \(report.retypedImages ? "images retyped to fp16" : "inputs left as declared"), "
       + "\(report.gathers) negative Gather index(es) normalized, \(report.gemms) MatMul+Add rewritten as Gemm(transB=1), \(report.tiles) Expand(s) as Tile"
+    if report.norms > 0 {
+      summary += "; \(report.norms) policy LayerNormalization(s) prescaled for fp16"
+    }
     if layout == .aneWhole {
-      summary += "; for the whole Neural Engine: \(report.norms) policy LayerNormalization(s) prescaled, \(report.heads) vision head node(s) in fp32"
-    } else if prescaleLayerNorm {
-      summary += "; \(report.norms) policy LayerNormalization(s) prescaled"
+      summary += "; \(report.heads) vision head node(s) in fp32 for the whole Neural Engine"
     }
     if policyOnNeuralEngine {
       summary +=

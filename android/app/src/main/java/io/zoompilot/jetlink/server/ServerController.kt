@@ -116,20 +116,22 @@ class ServerController(private val context: Context, private val scope: Coroutin
                     .onSuccess { state.value = it }
                     .onFailure { Log.w(TAG, "an unreadable snapshot: ${it.message}") }
             }
-            if (logLines.subscriptionCount.value > 0) {
-                val logs = runCatching { Snapshot.json.parseToJsonElement(Native.logs(logsAfter)).jsonObject }.getOrNull()
-                if (logs != null) {
-                    val lines = (logs["lines"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
-                    logsAfter = logs["next"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: logsAfter
-                    if (lines.isNotEmpty()) {
-                        // trimmed in chunks, not a copy of the whole log each second
-                        val kept = logLines.value + lines
-                        logLines.value = if (kept.size > LOG_LINES + LOG_LINES / 4) kept.takeLast(LOG_LINES) else kept
-                    }
-                }
-            }
+            // only while the Logs screen shows them; the server keeps as many
+            if (logLines.subscriptionCount.value > 0) logsAfter = readLogs(logsAfter)
             if (run.value != RunState.Serving) delay(250)
         }
+    }
+
+    /** Appends the server's lines after [after]; returns where the next read starts. */
+    private fun readLogs(after: Long): Long {
+        val logs = runCatching { Snapshot.json.parseToJsonElement(Native.logs(after)).jsonObject }.getOrNull() ?: return after
+        val lines = (logs["lines"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+        if (lines.isNotEmpty()) {
+            // trimmed in chunks, not a copy of the whole log each second
+            val kept = logLines.value + lines
+            logLines.value = if (kept.size > LOG_LINES + LOG_LINES / 4) kept.takeLast(LOG_LINES) else kept
+        }
+        return logs["next"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: after
     }
 
     fun clearLogs() {

@@ -147,7 +147,7 @@ public enum CoreMLPreparation {
     source: URL, into directory: URL, layout: Layout,
     images: Images = .fp16,
     policyOnNeuralEngine: Bool = false,
-    prescaleLayerNorm: Bool? = nil,
+    prescaleLayerNorm: Bool = false,
     visionWeightLimit: Int64? = nil,
     cacheKey: (String) -> String,
     progress: ((Double) -> Void)? = nil
@@ -164,7 +164,7 @@ public enum CoreMLPreparation {
     _ src: Source, into directory: URL, layout: Layout,
     images: Images,
     policyOnNeuralEngine: Bool,
-    prescaleLayerNorm: Bool?,
+    prescaleLayerNorm: Bool,
     visionWeightLimit: Int64?,
     cacheKey: (String) -> String,
     progress: ((Double) -> Void)?
@@ -190,7 +190,7 @@ public enum CoreMLPreparation {
     }
     var norms = 0
     var heads = 0
-    if prescaleLayerNorm ?? (layout == .aneWhole) {
+    if prescaleLayerNorm || layout == .aneWhole {
       norms = try Patches.prescaleLayerNorm(&g)
     }
     if layout == .aneWhole {

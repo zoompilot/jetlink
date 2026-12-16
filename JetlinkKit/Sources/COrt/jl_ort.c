@@ -34,50 +34,35 @@ static char *copy(const char *s) {
   return out;
 }
 
-#ifdef JL_ORT_DLOPEN
 static const OrtApiBase *cached_base = NULL;
-static char *cached_dlerror = NULL;
-static pthread_once_t base_once = PTHREAD_ONCE_INIT;
-
-// NULL when the library or its entry point is missing; jl_env_create says why.
-static void init_base(void) {
-  void *library = dlopen("libonnxruntime.so", RTLD_NOW | RTLD_LOCAL);
-  if (library == NULL) {
-    const char *why = dlerror();
-    if (why != NULL) {
-      cached_dlerror = copy(why);
-    }
-    return;
-  }
-  const OrtApiBase *(*get)(void) = (const OrtApiBase *(*)(void))dlsym(library, "OrtGetApiBase");
-  if (get != NULL) {
-    cached_base = get();
-  } else {
-    const char *why = dlerror();
-    if (why != NULL) {
-      cached_dlerror = copy(why);
-    }
-  }
-}
-
-static const OrtApiBase *base(void) {
-  pthread_once(&base_once, init_base);
-  return cached_base;
-}
-#else
-static const OrtApiBase *base(void) {
-  return OrtGetApiBase();
-}
-#endif
-
 static const OrtApi *cached_api = NULL;
+#ifdef JL_ORT_DLOPEN
+static char *cached_dlerror = NULL;
+#endif
 static pthread_once_t api_once = PTHREAD_ONCE_INIT;
 
+// NULL when the library or its entry point is missing; jl_env_create says why.
 static void init_api(void) {
-  const OrtApiBase *b = base();
-  if (b != NULL) {
-    cached_api = b->GetApi(ORT_API_VERSION);
+#ifdef JL_ORT_DLOPEN
+  void *library = dlopen("libonnxruntime.so", RTLD_NOW | RTLD_LOCAL);
+  const OrtApiBase *(*get)(void) = library != NULL ? (const OrtApiBase *(*)(void))dlsym(library, "OrtGetApiBase") : NULL;
+  if (get == NULL) {
+    const char *why = dlerror();
+    cached_dlerror = copy(why != NULL ? why : "cannot open libonnxruntime.so");
+    return;
   }
+  cached_base = get();
+#else
+  cached_base = OrtGetApiBase();
+#endif
+  if (cached_base != NULL) {
+    cached_api = cached_base->GetApi(ORT_API_VERSION);
+  }
+}
+
+static const OrtApiBase *base(void) {
+  pthread_once(&api_once, init_api);
+  return cached_base;
 }
 
 static const OrtApi *api(void) {

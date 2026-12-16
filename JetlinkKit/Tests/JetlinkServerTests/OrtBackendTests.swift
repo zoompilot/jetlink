@@ -38,7 +38,7 @@ struct OrtBackendTests {
     #expect(OrtProfile(rawValue: "ane-both") == .aneBoth)
     // The policy's Neural Engine rewrites, and the rebuild they force, are for the profiles that run it there.
     #expect(OrtProfile.allCases.filter(\.policyOnNeuralEngine) == [.aneBoth, .aneWhole])
-    #expect(OrtProfile.allCases.filter(\.prescaleLayerNorm) == [.aneWhole, .htp, .htpWhole])
+    #expect(OrtProfile.allCases.filter(\.prescaleLayerNorm) == [.htp])
     #expect(OrtProfile.aneBoth.prepareVersion == 9 && OrtProfile.aneWhole.prepareVersion == 9)
     #expect(OrtProfile.ane.prepareVersion == 5 && OrtProfile.coreml.prepareVersion == 5)
     #expect(OrtProfile.htp.prepareVersion == 10 && OrtProfile.htpWhole.prepareVersion == 10 && OrtProfile.gpu.prepareVersion == 5)

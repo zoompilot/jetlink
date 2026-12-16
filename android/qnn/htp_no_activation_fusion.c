@@ -82,12 +82,10 @@ typedef struct {
 #define IDX_GRAPH_CREATE 15
 
 static pthread_once_t initialized = PTHREAD_ONCE_INIT;
-static void *backend = NULL;
 static QnnInterface_t wrapped;
 static const QnnInterface_t *providers[] = {&wrapped};
 static QnnGraph_CreateFn_t real_create = NULL;
 static QnnContext_FreeFn_t real_context_free = NULL;
-static Qnn_ErrorHandle_t init_status = QNN_COMMON_ERROR_GENERAL;
 
 typedef struct ConfigStorage {
   struct ConfigStorage *next;
@@ -137,14 +135,14 @@ static Qnn_ErrorHandle_t graph_create(
   storage->all[count] = &storage->config;
 
   Qnn_ErrorHandle_t status = real_create(context, name, storage->all, graph);
-  if (status == QNN_SUCCESS) {
-    pthread_mutex_lock(&retained_mutex);
-    storage->next = retained;
-    retained = storage;
-    pthread_mutex_unlock(&retained_mutex);
+  if (status != QNN_SUCCESS) {
+    free(storage);
     return status;
   }
-  free(storage);
+  pthread_mutex_lock(&retained_mutex);
+  storage->next = retained;
+  retained = storage;
+  pthread_mutex_unlock(&retained_mutex);
   return status;
 }
 
@@ -157,7 +155,7 @@ static void initialize(void) {
   if (snprintf(path, sizeof(path), "%.*s/libQnnHtp.so", (int)(slash - location.dli_fname), location.dli_fname) >= (int)sizeof(path)) {
     return;
   }
-  backend = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+  void *backend = dlopen(path, RTLD_NOW | RTLD_LOCAL);
   if (backend == NULL) {
     __android_log_print(ANDROID_LOG_ERROR, "jetlink", "cannot open %s: %s", path, dlerror());
     return;
@@ -170,20 +168,18 @@ static void initialize(void) {
   if (get(&list, &count) != QNN_SUCCESS || list == NULL || count == 0) return;
   for (uint32_t i = 0; i < count; ++i) {
     const QnnInterface_t *p = list[i];
-    if (p == NULL) continue;
-    if (p->backendId != QNN_BACKEND_ID_HTP) continue;
+    if (p == NULL || p->backendId != QNN_BACKEND_ID_HTP) continue;
     if (p->apiVersion.coreApiVersion.major != 2 || p->apiVersion.coreApiVersion.minor != QNN_API_MINOR) {
       __android_log_print(ANDROID_LOG_ERROR, "jetlink", "libQnnHtp.so offers QNN API %u.%u; this wrapper knows 2.%d",
                           p->apiVersion.coreApiVersion.major, p->apiVersion.coreApiVersion.minor, QNN_API_MINOR);
       return;
     }
+    if (p->fns[IDX_CONTEXT_FREE] == NULL || p->fns[IDX_GRAPH_CREATE] == NULL) return;
     memcpy(&wrapped, p, sizeof(wrapped));
     real_context_free = (QnnContext_FreeFn_t)p->fns[IDX_CONTEXT_FREE];
-    real_create = (QnnGraph_CreateFn_t)p->fns[IDX_GRAPH_CREATE];
-    if (real_create == NULL || real_context_free == NULL) return;
     wrapped.fns[IDX_CONTEXT_FREE] = (void *)context_free;
     wrapped.fns[IDX_GRAPH_CREATE] = (void *)graph_create;
-    init_status = QNN_SUCCESS;
+    real_create = (QnnGraph_CreateFn_t)p->fns[IDX_GRAPH_CREATE];
     return;
   }
 }
@@ -194,7 +190,7 @@ Qnn_ErrorHandle_t QnnInterface_getProviders(const QnnInterface_t ***out, uint32_
   *out = NULL;
   *count = 0;
   pthread_once(&initialized, initialize);
-  if (init_status != QNN_SUCCESS) return init_status;
+  if (real_create == NULL) return QNN_COMMON_ERROR_GENERAL;
   *out = providers;
   *count = 1;
   return QNN_SUCCESS;

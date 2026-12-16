@@ -94,12 +94,10 @@ public enum OrtProfile: String, CaseIterable, Sendable {
     self == .aneBoth || self == .aneWhole
   }
 
-  /// Whether the policy's LayerNormalizations are prescaled for fp16: on
-  /// `htp` too, whose policy runs on the GPU, as `htp-whole` has them by its
-  /// `ane-whole` layout.
-  var prescaleLayerNorm: Bool {
-    layout == .aneWhole || self == .htp
-  }
+  /// Whether the policy's LayerNormalizations are prescaled for fp16 beyond
+  /// the `ane-whole` layout, which always has them: `htp`'s policy runs on
+  /// the GPU.
+  var prescaleLayerNorm: Bool { self == .htp }
 
   /// The most weight bytes one piece of the vision trunk may hold, where the
   /// trunk runs on the Neural Engine of an iPhone or iPad: Apple documents
@@ -127,10 +125,12 @@ public enum OrtProfile: String, CaseIterable, Sendable {
   /// fusion (`htp`'s policy norms prescaled too). An artifact prepared under
   /// another rebuilds.
   public var prepareVersion: Int {
-    if self == .htp || self == .htpWhole { return 10 }
+    if usesHTP { return 10 }
     if layout == .plain { return 6 }
     return policyOnNeuralEngine ? 9 : 5
   }
+
+  var usesHTP: Bool { sessions.contains { $0.unit == .htp } }
 
   var usesCoreML: Bool {
     sessions.contains { if case .coreML = $0.unit { true } else { false } }

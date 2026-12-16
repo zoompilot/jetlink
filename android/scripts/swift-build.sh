@@ -43,7 +43,6 @@ cp "$BIN/libjetlink.so" "$OUT/$ABI/libjetlink.so"
 cp "$LIBCXX" "$OUT/$ABI/"
 
 # libQnnHtp.so with advanced activation fusion off (android/qnn).
-NDK_CLANG="$(echo "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/aarch64-linux-android"$API"-clang)"
 "$NDK_CLANG" -shared -fPIC -O2 -Wl,-z,max-page-size=16384 \
   "$ANDROID_DIR/qnn/htp_no_activation_fusion.c" \
   -o "$OUT/$ABI/libJetlinkQnnHtpNoFusion.so" \
