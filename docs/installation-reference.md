@@ -16,9 +16,7 @@ the [server command](#the-server-command) and custom integrations.
     the newest there, at least 10.16.2.10; a 2.3 GB download). On JetPack 7.2.2
     (Jetson Linux 39.2.2 or newer) JetPack ships TensorRT 11, so the same three
     packages with `11` in their names, at least 11.4.1.31, and the
-    `linux-aarch64-trt11` server build. The server is compiled against one
-    TensorRT major, so the installer picks the build from the Jetson Linux
-    revision; the TensorRT 10 build does not load TensorRT 11.
+    `linux-aarch64-trt11` server build.
   - PC and WSL2: no system package. NVIDIA's TensorRT 11.3.0.99 runtime wheel,
     the build the server is compiled against (3.8 GB, checked against its
     sha256), unpacked to `/opt/jetlink/tensorrt/11.3.0.99` (2.7 GB). The

@@ -335,8 +335,10 @@ if [[ ${1:-} == --container ]]; then
   FORCE_CONTAINER=1
   shift
 fi
-case ${1:-} in
-linux-aarch64 | aarch64 | linux-aarch64-trt11 | aarch64-trt11 | linux-x86_64 | x86_64) FLAVOR=${1#linux-} ;;
+FLAVOR=${1:-}
+FLAVOR=${FLAVOR#linux-}
+case $FLAVOR in
+aarch64 | aarch64-trt11 | x86_64) ;;
 *) usage ;;
 esac
 # the flavor's CPU: the TensorRT 11 Jetson build is an aarch64 one

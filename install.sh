@@ -87,8 +87,6 @@ KEEP_FREE_GB=6
 # its own for: the shim is compiled against one TensorRT major.
 JP7_MIN_TRT=10.16.2.10
 JP7_MIN_TRT11=11.4.1.31
-# the first Jetson Linux 39.2 revision with TensorRT 11
-JP7_TRT11_REV=2.2
 # PCs get no TensorRT package: NVIDIA's x86_64 runtime wheel of the build the
 # server is compiled against (what pip's tensorrt-cu13==11.3.0.99 fetches from
 # NVIDIA's index) is unpacked into a directory of its own, which every server
@@ -650,7 +648,7 @@ detect_jetson() {
         "Flash JetPack 7.2.1: https://developer.nvidia.com/embedded/jetpack"
       JP_MAJOR=7 JETPACK="JetPack 7" TRT_GB=$TRT_GB_JP7
       # 39.2.2 and later: TensorRT 11, and the server built for it
-      if version_ge "$rev" "$JP7_TRT11_REV"; then TRT_MAJOR=11 TRT_MIN=$JP7_MIN_TRT11; fi ;;
+      if version_ge "$rev" 2.2; then TRT_MAJOR=11 TRT_MIN=$JP7_MIN_TRT11 FLAVOR=linux-aarch64-trt11; fi ;;
     36)
       [ "$L4T_MINOR" -ge 4 ] || die "This Jetson runs JetPack 6 with Jetson Linux $L4T, which is too old." \
         "Update to JetPack 7.2.1 (recommended) or 6.2: https://developer.nvidia.com/embedded/jetpack"
@@ -665,8 +663,7 @@ detect_jetson() {
   [ "$ARCH" = aarch64 ] || die "Unexpected: a Jetson that is not aarch64 ($ARCH)."
   # TensorRT from JetPack's own package source: 10 on JetPack 6 and 7.2.0/7.2.1,
   # 11 from 7.2.2, each with the server build compiled against that major
-  FLAVOR=linux-aarch64
-  if [ "$TRT_MAJOR" = 11 ]; then FLAVOR=linux-aarch64-trt11; fi
+  FLAVOR=${FLAVOR:-linux-aarch64}
   PLATFORM_NAME="$MODEL, $JETPACK (Jetson Linux $L4T)"
 
   if grep -qw deep "$MEM_SLEEP" 2>/dev/null; then DEEP_SLEEP=1; fi
@@ -1511,7 +1508,7 @@ check_binary() {
   [ -f "$OPT_BINARY" ] || die "No such file: $OPT_BINARY"
   OPT_BINARY="$(cd "$(dirname "$OPT_BINARY")" && pwd)/$(basename "$OPT_BINARY")"
   case "$(basename "$OPT_BINARY")" in
-    *-linux-aarch64.tar.gz|*-linux-aarch64-trt11.tar.gz|*-linux-x86_64.tar.gz)
+    *-linux-*.tar.gz)
       [[ "$(basename "$OPT_BINARY")" == *"-$FLAVOR.tar.gz" ]] \
         || die "$(basename "$OPT_BINARY") is for another kind of computer; this one needs a $FLAVOR build." ;;
   esac
