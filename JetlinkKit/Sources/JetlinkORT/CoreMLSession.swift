@@ -21,16 +21,11 @@ import JetlinkServer
       self.label = label
     }
 
-    /// Returns whether a compiled Core ML session cache can be loaded natively:
-    /// a single `.mlmodelc` whose input/output names, static shapes, and types
-    /// match `onnxURL` 1:1.
-    static func canRunNatively(model onnxURL: URL, cache cacheDirectory: URL, computeUnits: String, fastPrediction: Bool) -> Bool {
-      loadValidated(onnxURL: onnxURL, cacheDirectory: cacheDirectory, computeUnits: computeUnits, fastPrediction: fastPrediction) != nil
-    }
-
-    /// Loads a compiled Core ML session directly when `plan.provider == "CoreML"`,
-    /// `plan.native != false`, and the cache passes validation. Returns nil so
-    /// `OrtEngine` falls back transparently to `OrtSession`.
+    /// A compiled Core ML session loaded directly, when the plan is CoreML's,
+    /// the build did not rule it out (`plan.native != false`) and its cache is
+    /// a single `.mlmodelc` whose inputs and outputs match the ONNX graph's by
+    /// name, static shape and type. Nil otherwise, and `OrtEngine` loads it
+    /// through onnxruntime.
     static func make(plan: SessionPlan) -> CoreMLSession? {
       guard plan.provider == "CoreML",
         plan.native != false,
@@ -201,13 +196,13 @@ import JetlinkServer
       }
     }
 
+    /// Shapes are validated non-empty and positive at load.
     private static func rowMajorStrides(for shape: [Int]) -> [Int] {
-      guard !shape.isEmpty else { return [1] }
       var strides = [Int](repeating: 1, count: shape.count)
       var running = 1
       for i in stride(from: shape.count - 1, through: 0, by: -1) {
         strides[i] = running
-        running *= max(shape[i], 1)
+        running *= shape[i]
       }
       return strides
     }
@@ -220,10 +215,6 @@ import JetlinkServer
       elementSize: Int
     ) {
       let rank = shape.count
-      if rank == 0 {
-        dst.copyMemory(from: src, byteCount: elementSize)
-        return
-      }
       let innerCount = shape[rank - 1]
       let innerSrcStride = srcStrides[rank - 1]
       var indices = [Int](repeating: 0, count: rank)
@@ -255,7 +246,6 @@ import JetlinkServer
   }
 #else
   enum CoreMLSession {
-    static func canRunNatively(model: URL, cache: URL, computeUnits: String, fastPrediction: Bool) -> Bool { false }
     static func make(plan: SessionPlan) -> (any EngineSession)? { nil }
   }
 #endif

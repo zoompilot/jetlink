@@ -397,20 +397,12 @@ public final class OrtBackend: EngineBackend {
     if freed > 0 {
       log.info("removed \(formatBytes(freed)) of converted model the compiled one replaces")
     }
-    // Decide native Core ML eligibility once at build time and record it in
-    // `sessions.json`, so loads do not probe `MLModel` speculatively.
+    // Whether each CoreML session loads natively, decided once here and kept
+    // in sessions.json: a load skips the probe for one recorded false. A cache
+    // from before this (no "native") is probed at every load.
     var updatedManifest = manifest
-    for index in updatedManifest.indices {
-      guard case .coreML(let units) = OrtUnit(entry: updatedManifest[index]),
-        let modelFile = updatedManifest[index]["model"] as? String,
-        let cache = updatedManifest[index]["cache"] as? String
-      else { continue }
-      let fastPrediction = units == "CPUAndNeuralEngine" || units == "ALL"
-      updatedManifest[index]["native"] = CoreMLSession.canRunNatively(
-        model: staged.appending(path: modelFile),
-        cache: staged.appending(path: cache, directoryHint: .isDirectory),
-        computeUnits: units,
-        fastPrediction: fastPrediction)
+    for (index, plan) in plans(staged, manifest).enumerated() where plan.provider == "CoreML" {
+      updatedManifest[index]["native"] = CoreMLSession.make(plan: plan) != nil
     }
     try OrtArtifact.writeManifest(updatedManifest, in: staged)
     var meta = OrtArtifact.meta(self, manifest: updatedManifest, providers: engine.providers, model: model, started: started)

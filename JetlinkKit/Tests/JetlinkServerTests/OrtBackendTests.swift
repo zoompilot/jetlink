@@ -242,7 +242,7 @@ struct OrtBackendTests {
         device: "coreml-cpu", keepAlive: false, keepCPUWarm: false, nativeCoreML: false)
       try queuedCompiled.run()
       queuedCompiled.close()
-      #expect(!CoreMLSession.canRunNatively(model: queuedModel, cache: queuedCache, computeUnits: "CPUOnly", fastPrediction: false))
+      #expect(CoreMLSession.make(plan: SessionPlan(model: queuedModel, computeUnits: "CPUOnly", cacheDirectory: queuedCache)) == nil)
 
       // tiny_stateful's policy part is pure Reshape/Slice/Concat/Gemm and compiles into a single CoreML subgraph.
       let stateful = try Golden("tiny_stateful")
@@ -261,7 +261,7 @@ struct OrtBackendTests {
       try compiled.run()
       compiled.close()
 
-      #expect(CoreMLSession.canRunNatively(model: policyModel, cache: policyCache, computeUnits: "CPUOnly", fastPrediction: false))
+      #expect(CoreMLSession.make(plan: SessionPlan(model: policyModel, computeUnits: "CPUOnly", cacheDirectory: policyCache)) != nil)
 
       let nativeEngine = try OrtEngine(
         plans: [SessionPlan(model: policyModel, computeUnits: "CPUOnly", cacheDirectory: policyCache, native: true)],
@@ -287,6 +287,19 @@ struct OrtBackendTests {
         device: "coreml-cpu", keepAlive: false, keepCPUWarm: false, nativeCoreML: false)
       defer { flagOffEngine.close() }
       #expect(flagOffEngine.providers == ["CoreML(CPUOnly)"])
+
+      // the same inputs give the same bytes either way
+      for engine in [nativeEngine, flagOffEngine] {
+        for (name, spec) in engine.inputs {
+          let input = try #require(engine.hostInput(name))
+          for i in 0..<(spec.byteCount / 4) { input.storeBytes(of: Float(i % 97) / 97 - 0.5, toByteOffset: i * 4, as: Float.self) }
+        }
+        try engine.run()
+      }
+      for (name, spec) in flagOffEngine.outputs {
+        let native = Data(bytes: try #require(nativeEngine.output(name)), count: spec.byteCount)
+        #expect(native == Data(bytes: try #require(flagOffEngine.output(name)), count: spec.byteCount), "\(name)")
+      }
     }
   #endif
 }

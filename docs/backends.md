@@ -39,6 +39,14 @@ model. On a Mac:
 | `ane-whole` | one CoreML program, every compute unit allowed (policy LayerNormalization inputs scaled by 1/8 so their fp16 squares do not overflow; heads after the trunk in fp32). For comparing against the default, not daily use; see [how the default runs](mac-performance.md#how-the-default-runs). |
 | `cpu` | ONNX Runtime's CPU provider, for tests |
 
+A CoreML session that compiles to one CoreML program, inputs and outputs
+matching the ONNX graph's, loads through Apple's Core ML directly instead of
+onnxruntime: the same outputs bit for bit and the same frame time, without
+onnxruntime's copy of the weights (`ane-whole` on an M1 Pro: 114 MB at its
+peak, 937 MB through onnxruntime). The build decides it per session and
+records `native` in `sessions.json`; `--no-native-coreml` loads every session
+through onnxruntime.
+
 On iPhone and iPad, `ane` and `ane-both` cut a vision trunk of more than
 950 MB of weights into pieces within that, at points where one tensor
 crosses: Apple documents that the Neural Engine there needs models of under
