@@ -25,245 +25,85 @@ public struct Pointer: Sendable, Equatable, Hashable {
     self.oid = oid
     self.size = size
   }
+
+  /// `{"oid": ..., "size": ...}`, as the model index and the LFS batch API spell it.
+  var json: JSON { ["oid": .string(oid), "size": .int(size)] }
 }
 
-/// Getting a large model's ONNX by its git-lfs oid.
+/// Getting a large model's ONNX by its oid, the one the model index names
+/// (`ModelIndex`).
 ///
-/// comma overwrites one file per model, so the commit is the only name a big
-/// model's ONNX has. GitHub's raw host serves the LFS pointer for any commit
-/// it holds, merged or not, and that pointer carries the oid and size the
-/// comma will ask a jetlink server for. The bytes themselves are on comma's
-/// LFS servers, which are asked in turn because which one has an object
-/// varies with the model's age.
-///
-/// Since openpilot #38930 (2026-09-16) a commit can ship a precompiled
-/// tinygrad pkl instead, with no ONNX in the tree at all; Cinque Terre V3 is
-/// one. Its subject names the export ("Use f78ed37d for the precompiled eGPU
-/// driving model") and the ONNX is in comma's HuggingFace model repo, in the
-/// folder that id starts. That repo speaks the LFS batch protocol too, so it
-/// is one more endpoint to ask.
+/// The bytes are on comma's LFS servers. Since openpilot #39206 comma's own
+/// LFS client stores objects in a HuggingFace bucket, read by oid; the older
+/// LFS servers, and comma's model repo for the exports behind a precompiled
+/// pkl, speak the LFS batch protocol, and which one has an object varies with
+/// the model's age, so each is asked in turn.
 ///
 /// This mirrors `jetlink/registry/lfs.py`: same URLs, same endpoint order,
 /// same verify rules.
 public enum LFS {
-  public static let bigONNX = "big_driving_supercombo.onnx"
-  public static let pointerURLTemplate = "https://raw.githubusercontent.com/commaai/openpilot/{ref}/openpilot/selfdrive/modeld/models/" + bigONNX
-  /// A commit's subject without the API, whose anonymous limit a car behind CGNAT shares.
-  public static let commitPatchURLTemplate = "https://github.com/commaai/openpilot/commit/{ref}.patch"
+  /// Where comma's LFS client keeps objects since openpilot #39206. A
+  /// HuggingFace bucket is not an LFS server: an object is read by its oid
+  /// under it (`bucketHref`).
+  public static let bucket = "https://huggingface.co/buckets/commaai/openpilot-lfs"
   public static let drivingModelsRepo = "commaai/openpilot_driving_models"
-  public static let drivingModelsTreeURL = "https://huggingface.co/api/models/\(drivingModelsRepo)/tree/main"
   public static let endpoints = [
+    bucket,
     "https://gitlab.com/commaai/openpilot-lfs.git/info/lfs",  // every object, older and PR-branch models included
-    "https://huggingface.co/commaai/openpilot-lfs.git/info/lfs",  // where comma is moving them; the current ones
+    "https://huggingface.co/commaai/openpilot-lfs.git/info/lfs",  // the current ones
     "https://huggingface.co/\(drivingModelsRepo).git/info/lfs",  // the exports behind a precompiled pkl
   ]
   public static let mediaType = "application/vnd.git-lfs+json"
-  public static let pointerTimeout: TimeInterval = 10
   public static let connectTimeout: TimeInterval = 30
-  /// A pointer is 134 bytes. Anything larger is the ONNX itself, served by a
-  /// host that resolved the LFS filter for us, and reading a gigabyte to find
-  /// that out is not on.
-  public static let pointerMax = 4096
   /// Room left on the volume beyond the model itself.
   public static let freeSlack: Int64 = 64 << 20
 
-  public static func pointerURL(ref: String) -> String {
-    pointerURLTemplate.replacingOccurrences(of: "{ref}", with: ref)
+  /// A bucket's address for an object, which is also its download href.
+  public static func bucketURL(oid: String, bucket: String = LFS.bucket) -> String {
+    "\(bucket)/resolve/sha256/\(oid)"
   }
 
-  public static func commitPatchURL(ref: String) -> String {
-    commitPatchURLTemplate.replacingOccurrences(of: "{ref}", with: ref)
+  /// A HuggingFace bucket, comma's or another, rather than an LFS server.
+  static func isBucket(_ endpoint: String) -> Bool {
+    endpoint.contains("/buckets/")
   }
 
   static let log = Logger(subsystem: "io.zoompilot.jetlink", category: "registry")
 
-  // MARK: pointers
-
-  /// The oid and size in a git-lfs pointer's text, or nil if it is not one.
-  public static func parsePointer(_ text: String) -> Pointer? {
-    guard text.utf8.count <= pointerMax else { return nil }
-    var oid: String?
-    var size: Int64?
-    for line in pythonLines(text) {
-      let key: Substring
-      let value: Substring
-      if let space = line.firstIndex(of: " ") {
-        key = line[..<space]
-        value = line[line.index(after: space)...]
-      } else {
-        key = line[...]
-        value = ""
-      }
-      if key == "oid" {
-        let body = value.hasPrefix("sha256:") ? value.dropFirst("sha256:".count) : value
-        oid = String(body).trimmingCharacters(in: .whitespacesAndNewlines)
-      } else if key == "size" {
-        guard let parsed = JSON.parsePythonInt(String(value)) else { return nil }
-        size = parsed
-      }
-    }
-    guard let oid, CacheLayout.isSHA256(oid), let size, size > 0 else { return nil }
-    return Pointer(oid: oid, size: size)
-  }
-
-  /// The oid and size of the ONNX at a comma commit: in its tree, or for a
-  /// commit that ships a precompiled pkl instead, the export its subject names.
-  /// Only a 404 falls back to the export; an outage is an outage.
-  static func fetchPointer(ref: String, http: HTTP, timeout: TimeInterval = pointerTimeout) async throws(RegistryError) -> Pointer {
-    let body: Data
+  /// A bucket's address for the object, or nil when it does not have it or
+  /// cannot be reached: its first byte is asked for, as cheap as a HEAD. The
+  /// bucket answers with a redirect to wherever the bytes are, which
+  /// URLSession follows, here and in the download.
+  static func bucketHref(
+    _ bucket: String, pointer: Pointer, session: URLSession, timeout: TimeInterval = connectTimeout
+  ) async -> String? {
+    let url = bucketURL(oid: pointer.oid, bucket: bucket)
     do {
-      body = try await http.get(pointerURL(ref: ref), timeout: timeout, limit: pointerMax)
-    } catch  where error.kind == .notFound {
-      return try await fetchExportPointer(ref: ref, http: http, timeout: timeout)
+      _ = try await HTTP(session: session).get(url, timeout: timeout, limit: 1, headers: ["Range": "bytes=0-0"])
+    } catch {
+      log.warning("\(bucket, privacy: .public) has no \(pointer.oid.prefix(16), privacy: .public) (\(error.message, privacy: .public))")
+      return nil
     }
-    guard let pointer = parsePointer(String(decoding: body, as: UTF8.self)) else {
-      throw .registry("\(ref.prefix(10)) did not serve an lfs pointer")
-    }
-    return pointer
-  }
-
-  /// A comma commit's subject line, from the head of its patch.
-  static func commitSubject(ref: String, http: HTTP, timeout: TimeInterval = pointerTimeout) async throws(RegistryError) -> String {
-    let url = commitPatchURL(ref: ref)
-    let head = try await http.get(url, timeout: timeout, limit: pointerMax)
-    let lines = pythonLines(String(decoding: head, as: UTF8.self))
-    for (i, line) in lines.enumerated() where line.hasPrefix("Subject:") {
-      var subject = [line.dropFirst("Subject:".count).trimmingCharacters(in: .whitespacesAndNewlines)]
-      // A long subject is folded onto indented lines; the headers end at a blank one.
-      for continuation in lines[(i + 1)...] {
-        guard let first = continuation.first, first.isWhitespace,
-          !continuation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else { break }
-        subject.append(continuation.trimmingCharacters(in: .whitespacesAndNewlines))
-      }
-      return stripPatchTag(subject.joined(separator: " "))
-    }
-    throw .registry("\(url) has no subject line")
-  }
-
-  /// `re.sub(r'^\[PATCH[^\]]*\]\s*', '', subject)`.
-  static func stripPatchTag(_ subject: String) -> String {
-    guard subject.hasPrefix("[PATCH"), let close = subject.firstIndex(of: "]") else { return subject }
-    return String(subject[subject.index(after: close)...].drop { $0.isWhitespace })
-  }
-
-  /// The eight-character hex ids a subject names, first mention first:
-  /// `\b[0-9a-f]{8}\b`, which is a whole word of exactly eight lowercase hex digits.
-  static func exportIDs(in subject: String) -> [String] {
-    var ids: [String] = []
-    var word = ""
-    func close() {
-      if CacheLayout.isLowercaseHex(word, count: 8), !ids.contains(word) { ids.append(word) }
-      word = ""
-    }
-    for character in subject {
-      if character.isLetter || character.isNumber || character == "_" {
-        word.append(character)
-      } else {
-        close()
-      }
-    }
-    close()
-    return ids
-  }
-
-  /// A listing of comma's model repo, or of one folder of it, recursively.
-  static func tree(_ path: String, http: HTTP, timeout: TimeInterval) async throws(RegistryError) -> [JSONObject] {
-    var url = drivingModelsTreeURL
-    if !path.isEmpty {
-      url += "/\(pythonQuote(path))?recursive=true"
-    }
-    let listing = try await http.getJSON(url, timeout: timeout, shape: .array)
-    return (listing.array ?? []).compactMap { entry in
-      guard let object = entry.object, object["path"]?.string != nil else { return nil }
-      return object
-    }
-  }
-
-  /// `urllib.parse.quote(path)`: everything but letters, digits, `_.-~` and `/`.
-  static func pythonQuote(_ path: String) -> String {
-    var allowed = CharacterSet()
-    allowed.insert(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-~/")
-    return path.addingPercentEncoding(withAllowedCharacters: allowed) ?? path
-  }
-
-  /// The big ONNX a precompiled-pkl commit was built from, in comma's model repo.
-  static func fetchExportPointer(ref: String, http: HTTP, timeout: TimeInterval = pointerTimeout) async throws(RegistryError) -> Pointer {
-    let subject = try await commitSubject(ref: ref, http: http, timeout: timeout)
-    let ids = exportIDs(in: subject)
-    let short = ref.prefix(10)
-    if ids.isEmpty {
-      throw .registry("\(short) has no \(bigONNX) and its subject names no export: \(JSON.pythonRepr(subject))")
-    }
-    let folders = try await tree("", http: http, timeout: timeout)
-      .filter { $0["type"]?.string == "directory" }
-      .compactMap { $0["path"]?.string }
-    for export in ids {
-      let matches = folders.filter { $0.hasPrefix(export) }
-      if matches.isEmpty { continue }
-      if matches.count > 1 {
-        throw .registry("\(short): \(export) starts \(matches.count) folders in \(drivingModelsRepo)")
-      }
-      var files = try await tree(matches[0], http: http, timeout: timeout).filter { entry in
-        guard entry["type"]?.string == "file", let path = entry["path"]?.string else { return false }
-        return lastComponent(path) == bigONNX
-      }
-      if files.count > 1 {
-        // A subject that names the checkpoint, as '1a421175-.../12864' does, picks one.
-        let named = files.filter { subject.contains(parentPath($0["path"]?.string ?? "")) }
-        if !named.isEmpty { files = named }
-      }
-      guard files.count == 1 else {
-        throw .registry("\(short): \(files.count) copies of \(bigONNX) under \(matches[0])")
-      }
-      let file = files[0]
-      let path = file["path"]?.string ?? ""
-      let lfs = file["lfs"]?.object
-      guard let oid = lfs?["oid"]?.string, CacheLayout.isSHA256(oid), let size = lfs?["size"]?.pythonIntValue, size > 0 else {
-        throw .registry("\(path) is not an lfs object")
-      }
-      log.info("\(short, privacy: .public) names export \(export, privacy: .public): \(path, privacy: .public)")
-      return Pointer(oid: oid, size: size)
-    }
-    throw .registry("\(short): no folder in \(drivingModelsRepo) for \(ids.joined(separator: ", "))")
-  }
-
-  /// `path.rsplit('/', 1)[-1]`.
-  static func lastComponent(_ path: String) -> String {
-    guard let slash = path.lastIndex(of: "/") else { return path }
-    return String(path[path.index(after: slash)...])
-  }
-
-  /// `path.rsplit('/', 1)[0]`, which is the whole path when it has no slash.
-  static func parentPath(_ path: String) -> String {
-    guard let slash = path.lastIndex(of: "/") else { return path }
-    return String(path[..<slash])
-  }
-
-  /// `str.splitlines()`: every line break Python knows, the break dropped.
-  static func pythonLines(_ text: String) -> [Substring] {
-    let breaks: Set<Character> = ["\n", "\r", "\r\n", "\u{0B}", "\u{0C}", "\u{1C}", "\u{1D}", "\u{1E}", "\u{85}", "\u{2028}", "\u{2029}"]
-    var lines = text.split(omittingEmptySubsequences: false) { breaks.contains($0) }
-    // A trailing break ends the last line rather than starting an empty one.
-    if let last = lines.last, last.isEmpty, let final = text.last, breaks.contains(final) {
-      lines.removeLast()
-    }
-    if text.isEmpty { return [] }
-    return lines
+    return url
   }
 
   // MARK: the batch API
 
   /// Asks one LFS server for a download href, or nil if it does not have it.
+  /// A HuggingFace bucket, comma's (`bucket`) or another, is asked for the
+  /// object itself.
   ///
   /// A server that is down is not different from a server that lacks the
   /// object: either way the caller moves to the next one, so nothing throws.
   static func resolve(endpoint: String, pointer: Pointer, session: URLSession, timeout: TimeInterval = connectTimeout) async -> String? {
+    if isBucket(endpoint) {
+      return await bucketHref(endpoint, pointer: pointer, session: session, timeout: timeout)
+    }
     guard let url = URL(string: "\(endpoint)/objects/batch") else { return nil }
     let body: JSON = [
       "operation": "download",
       "transfers": ["basic"],
-      "objects": [["oid": .string(pointer.oid), "size": .int(pointer.size)]],
+      "objects": [pointer.json],
     ]
     var request = URLRequest(url: url)
     request.httpMethod = "POST"

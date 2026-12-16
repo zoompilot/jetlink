@@ -10,7 +10,9 @@
 # none of them the build still runs and produces an ad hoc signed zip labelled
 # unsigned, so a fork can cut its own release. The APK's key is three more;
 # without them a fork's APK is signed with the runner's debug key, and the
-# notes say so, while zoompilot/jetlink's release stops.
+# notes say so, while zoompilot/jetlink's release stops. The Mac app's update
+# feed needs one more, SPARKLE_ED_PRIVATE_KEY: a fork without it ships no feed,
+# and zoompilot/jetlink's release stops.
 name: Release
 
 on:
@@ -26,6 +28,10 @@ concurrency:
 permissions:
   contents: write
   id-token: write
+
+env:
+  # zoompilot/jetlink's release stops where a fork's carries on without a key.
+  UPSTREAM: ${{ github.repository == 'zoompilot/jetlink' }}
 
 jobs:
   changes:
@@ -100,6 +106,7 @@ jobs:
     runs-on: macos-26
     env:
       HAVE_SIGNING: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 != '' && secrets.NOTARY_KEY_ID != '' }}
+      HAVE_UPDATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY != '' }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -148,6 +155,11 @@ jobs:
           echo "NOTARY_KEY_PATH=$RUNNER_TEMP/AuthKey.p8" >> "$GITHUB_ENV"
 
       - name: Build and sign the app
+        env:
+          # The feed installed copies check, this repository's latest release.
+          # Only a build signed with both keys gets one; without it the app
+          # does not update itself.
+          JETLINK_UPDATE_FEED_URL: ${{ env.HAVE_SIGNING == 'true' && env.HAVE_UPDATE_KEY == 'true' && format('https://github.com/{0}/releases/latest/download/appcast.xml', github.repository) || '' }}
         run: |
           # SIGN_IDENTITY is in the environment only when the step above ran;
           # the scripts default it to "-" (ad hoc) otherwise.
@@ -174,6 +186,25 @@ jobs:
           # release artifact and it matches the upload pattern.
           rm -f macos/build/Jetlink-notarize.zip
           make -C macos dmg
+
+      - name: Write the update feed
+        # An unsigned build does not update itself, so it has no feed.
+        if: env.HAVE_SIGNING == 'true'
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: |
+          # appcast.xml goes on the release with the DMG. Installed copies
+          # find it at releases/latest/download/appcast.xml, so without it no
+          # one would be offered this release.
+          if [ "$HAVE_UPDATE_KEY" != true ]; then
+            if [ "$UPSTREAM" = true ]; then
+              echo "error: SPARKLE_ED_PRIVATE_KEY is not set; installed copies would never see this release" >&2
+              exit 1
+            fi
+            echo "::warning::no SPARKLE_ED_PRIVATE_KEY, so this release has no update feed"
+            exit 0
+          fi
+          make -C macos appcast
 
       - name: Label an unsigned build
         if: env.HAVE_SIGNING != 'true'
@@ -202,6 +233,7 @@ jobs:
           path: |
             macos/build/Jetlink-*.dmg
             macos/build/Jetlink-*.zip
+            macos/build/appcast.xml
 
   android-swift:
     name: Swift server for Android
@@ -216,7 +248,6 @@ jobs:
       # Gradle stops the build when the keystore comes without its password
       # or alias.
       HAVE_SIGNING: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
-      UPSTREAM: ${{ github.repository == 'zoompilot/jetlink' }}
       # The release key's certificate (docs/publishing.md): Android installs
       # an update only over an app signed with the same key.
       RELEASE_CERT_SHA256: ab49203553fbfdc9b296ea19bc39a2b8e8a6543037e4e77c7023c69926cd2a8f
@@ -278,7 +309,8 @@ jobs:
           TOOLS="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
           CERTS="$("$TOOLS/apksigner" verify --print-certs "$APK")"
           printf '%s\n' "$CERTS"
-          DIGEST="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<<"$CERTS")"
+          # "Signer #1 certificate ..." or, with one v2 signer, "V2 Signer: certificate ..."
+          DIGEST="$(sed -n 's/^.*[Ss]igner.* certificate SHA-256 digest: //p' <<<"$CERTS" | head -1)"
           if [ "$UPSTREAM" = true ] && [ "$DIGEST" != "$RELEASE_CERT_SHA256" ]; then
             echo "error: signed with $DIGEST, not the release key $RELEASE_CERT_SHA256" >&2
             exit 1
@@ -305,9 +337,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # the Jetson build (TensorRT 10) and the PC build (TensorRT 11.3),
-          # each on a native runner; 22.04's glibc runs on 22.04 and 24.04
+          # the Jetson builds (TensorRT 10 for JetPack 6.2 to 7.2.1, TensorRT 11
+          # for JetPack 7.2.2) and the PC build (TensorRT 11.3), each on a native
+          # runner; 22.04's glibc runs on 22.04 and 24.04
           - flavor: linux-aarch64
+            runner: ubuntu-22.04-arm
+          - flavor: linux-aarch64-trt11
             runner: ubuntu-22.04-arm
           - flavor: linux-x86_64
             runner: ubuntu-22.04
@@ -401,7 +436,7 @@ jobs:
           set -euo pipefail
           # Fixed names: the installer finds main's build without knowing its
           # version.
-          for arch in aarch64 x86_64; do
+          for arch in aarch64 aarch64-trt11 x86_64; do
             found=(jetlink-server-*-linux-"$arch".tar.gz)
             if [ "${#found[@]}" != 1 ] || [ ! -f "${found[0]}" ]; then
               echo "error: wanted one linux-$arch tarball, found: ${found[*]}" >&2
@@ -480,15 +515,10 @@ jobs:
             exit 1
           fi
           # The notes are the tag's section of CHANGELOG.md, less the heading
-          # the release title repeats and any trailing blank lines. A tag
-          # without a section gets GitHub's generated notes.
-          awk -v heading="Jetlink $GITHUB_REF_NAME" '
-            section && /^Jetlink v[0-9]/ { exit }
-            section && /^=+$/ { next }
-            section && /^$/ { if (started) blank = blank "\n"; next }
-            section { printf "%s%s\n", blank, $0; blank = ""; started = 1 }
-            $0 == heading { section = 1 }
-          ' CHANGELOG.md > changelog.md
+          # the release title repeats. A tag without a section gets GitHub's
+          # generated notes. The Mac app's update window shows the same
+          # sections (macos/scripts/make-appcast.sh).
+          python3 scripts/changelog.py notes "$GITHUB_REF_NAME" > changelog.md
           if [ -s changelog.md ]; then
             ARGS=(--notes-file changelog.md --title "Jetlink $GITHUB_REF_NAME")
           else
@@ -517,7 +547,7 @@ jobs:
             printf 'Android 12 or later: [%s](https://github.com/%s/releases/download/%s/%s) ([how to install](https://github.com/%s/blob/%s/docs/android-app.md#install))\n\n' "$APK" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$APK" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
             printf 'Jetson or Linux PC:\n\n'
             printf '```bash\ncurl -fsSL https://raw.githubusercontent.com/zoompilot/jetlink/main/install.sh | bash\n```\n\n'
-            printf 'It picks the server build: `jetlink-server-%s-linux-aarch64` for a Jetson, `-linux-x86_64` for a PC.\n\n' "$VERSION"
+            printf 'It picks the server build: `jetlink-server-%s-linux-aarch64` for a Jetson (`-linux-aarch64-trt11` on JetPack 7.2.2), `-linux-x86_64` for a PC.\n\n' "$VERSION"
             if [ "${MAC%.zip}" != "$MAC" ]; then
               printf '## Mac app is unsigned\n\n'
               printf 'macOS blocks the first open. Right-click Jetlink in Applications > **Open**, or **System Settings > Privacy & Security > Open Anyway**. Or:\n\n'

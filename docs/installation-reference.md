@@ -1,7 +1,7 @@
 # Installation reference
 
 Normal setup: [Jetson guide](jetson.md), [Mac app](macos-app.md),
-[PC guide](platforms.md). This page: what the installer does, manual installs,
+[PC guide](linux-pc.md). This page: what the installer does, manual installs,
 the [server command](#the-server-command) and custom integrations.
 
 <a id="jetson-installation"></a>
@@ -12,13 +12,27 @@ the [server command](#the-server-command) and custom integrations.
 
 - Installs TensorRT if it is missing:
   - Jetson: JetPack's `libnvinfer10`, `libnvonnxparsers10` and
-    `libnvinfer-plugin10` from its package source (on JetPack 7.2 the newest
-    there, at least 10.16.2.10; a 2.3 GB download).
+    `libnvinfer-plugin10` from its package source (on JetPack 7.2.0 and 7.2.1
+    the newest there, at least 10.16.2.10; a 2.3 GB download). On JetPack 7.2.2
+    (Jetson Linux 39.2.2 or newer) JetPack ships TensorRT 11, so the same three
+    packages with `11` in their names, at least 11.4.1.31, and the
+    `linux-aarch64-trt11` server build.
   - PC and WSL2: no system package. NVIDIA's TensorRT 11.3.0.99 runtime wheel,
     the build the server is compiled against (3.8 GB, checked against its
     sha256), unpacked to `/opt/jetlink/tensorrt/11.3.0.99` (2.7 GB). The
     service passes that folder to the server with `--tensorrt-libs`, and later
     server versions reuse it. Only the NVIDIA driver comes from the system.
+- PC with an AMD or Intel GPU instead: no TensorRT. Installs the Vulkan
+  loader and Mesa's Vulkan driver for the GPU if missing (`libvulkan1` and
+  `mesa-vulkan-drivers` on apt, `vulkan-loader` and `mesa-vulkan-drivers` on
+  dnf, `vulkan-icd-loader` and `vulkan-radeon` or `vulkan-intel` on pacman,
+  `libvulkan1` and `libvulkan_radeon` or `libvulkan_intel` on zypper), and
+  unpacks `libLiteRt.so` and `libLiteRtWebGpuAccelerator.so` from Google's
+  `ai-edge-litert` 2.2.0 wheel (21 MB, checked against its sha256) to
+  `/opt/jetlink/litert/2.2.0`. The service runs `--backend litert` and passes
+  that folder with `--litert-libs`. A GPU no kernel driver has taken: on
+  Ubuntu, offers `linux-generic-hwe-<release>`; elsewhere it stops and says
+  why. A drop-in has the server wait up to 30 s at boot for the card's driver.
 - Installs libcurl (the server needs it), `curl` and `git` if missing, and
   `unzip` on a PC, from the distribution's package manager: apt, dnf, pacman
   or zypper. A PC with another installs when they are already there.
@@ -41,10 +55,10 @@ the [server command](#the-server-command) and custom integrations.
   `jetlink setup` asks whether to.
 - Keeps models and prepared engines in `/mnt/data/jetlink` on a Jetson,
   `/var/lib/jetlink` on a PC.
-- Jetson only: sets the fastest power mode (MAXN SUPER on an Orin Nano; may
-  need one restart) and runs `jetson_clocks` at every boot
-  (`jetlink-clocks.service`); adds 8 GB of swap for preparing the 1.7 GB
-  models; stops boot waiting for a network (none in the car; about two
+- Jetson only: sets the fastest [power mode](#power-mode-and-clocks) (MAXN
+  SUPER on an Orin Nano) and tells the server to hold the clocks up while it
+  serves; adds the [swap](#swap) building the 1.7 GB
+  models needs; stops boot waiting for a network (none in the car; about two
   minutes); caps the system log at 200 MB; and [boots faster](#faster-boot).
   If you answer yes to turning off the desktop (asked when the Jetson starts
   one), it starts `multi-user.target` instead of `graphical.target` from the
@@ -69,8 +83,9 @@ The installer is the supported path. Its pieces, from a release tarball, on
 any systemd distribution with glibc 2.35 or newer:
 
 1. libcurl (`libcurl4` on apt and zypper, `libcurl` on dnf, in `curl` on
-   pacman), and TensorRT:
-   - Jetson: `sudo apt install libnvinfer10 libnvonnxparsers10 libnvinfer-plugin10`.
+   pacman), and TensorRT, or for an AMD or Intel GPU, LiteRT:
+   - Jetson: `sudo apt install libnvinfer10 libnvonnxparsers10 libnvinfer-plugin10`
+     (`11` instead of `10` on JetPack 7.2.2).
    - PC: NVIDIA driver 580 or newer, and TensorRT 11.3.0.99's libraries from
      NVIDIA's wheel. Its sha256 must equal `PC_TRT_SHA256` at the top of
      `install.sh`:
@@ -81,6 +96,18 @@ any systemd distribution with glibc 2.35 or newer:
      sha256sum "$wheel"
      sudo unzip -j "$wheel" 'tensorrt_libs/lib*.so*' '*/LICENSE.txt' -x '*_win_*' \
        -d /opt/jetlink/tensorrt/11.3.0.99
+     ```
+
+   - AMD or Intel GPU: the Vulkan loader and Mesa's driver
+     (`sudo apt install libvulkan1 mesa-vulkan-drivers`), and LiteRT's two
+     libraries from Google's wheel. Its sha256 must equal `LITERT_SHA256` at
+     the top of `install.sh`; the URL is its `LITERT_WHEEL`:
+
+     ```bash
+     curl -fLO "$LITERT_WHEEL"
+     sha256sum ai_edge_litert-2.2.0-*.whl
+     sudo unzip -j ai_edge_litert-2.2.0-*.whl ai_edge_litert/libLiteRt.so \
+       ai_edge_litert/libLiteRtWebGpuAccelerator.so -d /opt/jetlink/litert/2.2.0
      ```
 
 2. The tarball in `/opt/jetlink/<version>`, and `current` pointing at it:
@@ -97,17 +124,20 @@ any systemd distribution with glibc 2.35 or newer:
    ```bash
    sudo mkdir -p /etc/jetlink
    echo JETLINK_CACHE_DIR=/var/lib/jetlink | sudo tee /etc/jetlink/server.env
-   # a PC only
+   # a PC with an NVIDIA GPU
    echo 'JETLINK_TENSORRT="--tensorrt-libs /opt/jetlink/tensorrt/11.3.0.99"' | sudo tee -a /etc/jetlink/server.env
+   # a PC with an AMD or Intel GPU
+   printf '%s\n' JETLINK_BACKEND=litert 'JETLINK_LITERT="--litert-libs /opt/jetlink/litert/2.2.0"' | sudo tee -a /etc/jetlink/server.env
    ```
 
 4. `share/jetlink/systemd/jetlink-server.service` from the tarball in
    `/etc/systemd/system`, then
    `sudo systemctl daemon-reload && sudo systemctl enable --now jetlink-server`.
-5. Jetson: a oneshot unit, enabled, that runs `/usr/bin/jetson_clocks` with
-   `After=nvpmodel.service` and `WantedBy=multi-user.target`. Do not order the
-   server after nvpmodel: that waits for the desktop's login screen. Have the
-   server wait for `/dev/nvhost-ctrl-gpu` instead, in an `ExecStartPre`
+5. Jetson: `JETLINK_CLOCK_FLAGS="--clocks on --power-mode MAXN_SUPER"` (the
+   mode's name in `/etc/nvpmodel.conf`) in `server.env`, so the server sets
+   the clocks ([power mode and clocks](#power-mode-and-clocks)). Do not order
+   the server after nvpmodel: that waits for the desktop's login screen. Have
+   the server wait for `/dev/nvhost-ctrl-gpu` instead, in an `ExecStartPre`
    (the installer's is in `jetlink-server.service.d/20-jetson-gpu.conf`).
 6. Always-on supply only (lets the comma wake the Jetson):
    `share/jetlink/udev/99-jetlink-usb-wakeup.rules` in `/etc/udev/rules.d`.
@@ -124,17 +154,19 @@ the service with `systemctl` and reads its log with
 ### The service
 
 `jetlink-server.service` runs
-`/opt/jetlink/current/bin/jetlink-server --usb --backend trt --web-auth /etc/jetlink/web-auth.json`
+`/opt/jetlink/current/bin/jetlink-server --usb --backend $JETLINK_BACKEND --web-auth /etc/jetlink/web-auth.json`
 as root, and starts it again 2 seconds after it exits. Its settings come from
 `/etc/jetlink/server.env`:
 
 | Key | Passed as | The installer sets it to |
 | --- | --- | --- |
+| `JETLINK_BACKEND` | `--backend` (`trt` when unset) | `trt`; `litert` on a PC with an AMD or Intel GPU |
 | `JETLINK_CACHE_DIR` | `--cache` | `/mnt/data/jetlink` on a Jetson, `/var/lib/jetlink` on a PC |
 | `JETLINK_SLEEP_AFTER` | `--sleep-after` (0 when unset) | 120 for **Always on** with deep sleep, else 0 |
 | `JETLINK_STATUS_PORT` | `--status-port` (0 when unset) | the web page's port, 5600 by default |
 | `JETLINK_POWEROFF` | `--poweroff`, or nothing | `--poweroff` on a Jetson whose battery answer was Yes |
-| `JETLINK_TENSORRT` | `--tensorrt-libs DIR`, or nothing | the TensorRT folder on a PC; empty on a Jetson |
+| `JETLINK_TENSORRT` | `--tensorrt-libs DIR`, or nothing | the TensorRT folder on an NVIDIA PC; empty on a Jetson |
+| `JETLINK_LITERT` | `--litert-libs DIR`, or nothing | the LiteRT folder on an AMD or Intel PC; empty elsewhere |
 
 - The installer also writes `JETLINK_JETSON`, `JETLINK_FLAVOR` and
   `JETLINK_SERVER_VERSION` there, for the `jetlink` command.
@@ -143,9 +175,8 @@ as root, and starts it again 2 seconds after it exits. Its settings come from
   put anything else, such as `JETLINK_USB_LPM=1`, in a drop-in
   (`sudo systemctl edit jetlink-server`, then `Environment=JETLINK_USB_LPM=1`
   under `[Service]`).
-- Its own drop-ins wait for the cache's mount and, on a Jetson, for the GPU's
-  driver. `jetlink-clocks.service` runs `jetson_clocks` at boot once nvpmodel
-  has set the power mode; the server does not wait for it.
+- Its own drop-ins wait for the cache's mount and, on a Jetson or a PC with
+  an AMD or Intel GPU, for the GPU's driver.
 
 `jetlink run` runs the service's command line, with those settings, in the
 terminal instead (it stops the service first; Ctrl-C stops it). Extra flags go
@@ -166,6 +197,10 @@ server. Give `--set` once for each answer; `install.sh --set` is the same.
 | `power` | `always` or `switched` | a Jetson |
 | `comma_poweroff` | `yes` or `no`; only with `always` | a Jetson |
 | `desktop` | `on` or `off`, from the next restart | a Jetson with a desktop |
+| `swap` | `on` or `off`: Jetlink's [swap](#swap) file | a Jetson |
+| `power_mode` | `fastest` or one of the Jetson's modes (`15W`, `25W`, `MAXN_SUPER` on an Orin Nano) | a Jetson |
+| `clocks` | `on` or `off` ([power mode and clocks](#power-mode-and-clocks)) | a Jetson |
+| `gpu_max` | `full` or one of the GPU's clocks in MHz (`306` to `1020` on an Orin Nano Super) ([GPU speed cap](#gpu-speed-cap)) | a Jetson |
 | `autostart` | `yes` or `no` | a PC |
 
 - An answer the install already has changes nothing.
@@ -173,6 +208,60 @@ server. Give `--set` once for each answer; `install.sh --set` is the same.
   before anything changes.
 - It needs an install to change, and does not go with `--update`,
   `--uninstall`, `--ref` or `--binary`.
+
+<a id="swap"></a>
+
+### Swap
+
+Building the engine of a 1.7 GB model such as Lebowski takes more memory than
+an 8 GB Jetson has. The build holds about 5.8 GB, plus TensorRT's workspace
+(40% of the memory free when it starts), while the system and a desktop keep
+about 2 GB. Measured on an 8 GB Orin Nano: with 1 GB of swap the build was
+killed for lack of memory, and with 2 GB it finished with 100 MB of swap to
+spare.
+
+So the installer makes sure a Jetson has the swap it needs plus half a
+gigabyte: 3 GB on an 8 GB Jetson, none on a 16 GB one. Swap the Jetson already
+has counts (JetPack's zram does not: it is compressed memory), and Jetlink's
+file, `/mnt/data/jetlink-swapfile`, adds only what is missing. A new install
+needs 15 GB of free disk space besides the swap, and an installed one 6 GB.
+With less, the installer says how much to free and adds nothing. Free it, then
+run `sudo jetlink setup --set swap=on`, or turn swap on in the web page's
+settings. `swap=off` removes Jetlink's file, and updates leave it off. A swap
+file from an older installer (8 GB) stays as it is; turning swap off and on
+again replaces it with one of the size needed.
+
+<a id="power-mode-and-clocks"></a>
+
+### Power mode and clocks
+
+Jetlink runs a Jetson in its fastest power mode (MAXN SUPER on an Orin Nano)
+for every model. With **full speed while connected** on, the default, the
+server holds the GPU, memory and processor at the mode's top speed while a
+comma is connected or a model builds, and leaves them to NVIDIA's scaling
+when parked. Off, NVIDIA's scaling sets them all the time.
+
+Change either in the web page's Settings, with `jetlink power mode NAME` and
+`jetlink power clocks on|off`, or with `--set`. The server restarts, about
+half a minute; the Jetson does not. `jetlink power` shows what is set now.
+The server keeps to the mode's limits in `/etc/nvpmodel.conf` itself, so a
+new mode applies even where nvpmodel will not switch until a restart.
+The power modes and full speed, measured: [Jetson performance](jetson-performance.md#power-modes).
+
+<a id="gpu-speed-cap"></a>
+
+#### GPU speed cap
+
+Some Jetsons whine: at 20 frames a second the GPU goes from about 25 W to
+2 W and back, and the board's coils sing with it. A lower GPU clock draws less
+at each frame and whines less, while the processor and memory keep the power
+mode's speed. **GPU speed cap** in the web page's Performance settings,
+`jetlink power gpu MHZ`, or `--set gpu_max=MHZ` caps the GPU at one of its
+clocks (`/sys/class/devfreq/*.gpu/available_frequencies`); `full`, the
+default, leaves it at the mode's top. The server keeps the cap inside the
+mode: a cap above the mode's own limit (612 MHz in an Orin Nano's 15W) changes
+nothing. Models run slower with it, so watch the frame budget on the Status
+tab: a frame over 50 ms is one the comma drives without.
 
 <a id="the-web-page"></a>
 
@@ -225,9 +314,10 @@ stop any server using the same cache first.
 | `--port N` | `5599` | The TCP port. |
 | `--dial HOST[:PORT]` | none | Also dial this address and serve it, as the phone apps dial the comma (`192.168.60.1:5599`) over its USB network interface. |
 | `--cache DIR` | [see below](#cache-folder-and-environment) | Models and prepared engines. |
-| `--backend B` | `auto` | `auto` takes TensorRT where it loads, else ONNX Runtime; `trt` or `ort` that cannot run here is an error. The service passes `trt`, so a machine without TensorRT fails loudly instead of serving from the CPU. |
-| `--device D` | per backend | `trt`: the CUDA device index (0). `ort`: `ane` (default), `ane-whole`, `coreml` or `cpu` on a Mac; `cpu` on Linux. |
+| `--backend B` | `auto` | `auto` takes TensorRT where it loads, then on Linux LiteRT on a Vulkan GPU, else ONNX Runtime; `trt`, `litert` or `ort` that cannot run here is an error. The service passes `trt` (`litert` on an AMD or Intel GPU), so a machine without it fails loudly instead of serving from the CPU. |
+| `--device D` | per backend | `trt`: the CUDA device index (0). `ort`: `ane` (default), `ane-both`, `ane-whole`, `coreml` or `cpu` on a Mac; `cpu` on Linux. `litert`: `gpu` (default) or `cpu`. |
 | `--tensorrt-libs DIR` | `lib/tensorrt` beside `bin/` if it exists, else the loader path | Where TensorRT's libraries are: a PC's own copy. A Jetson's are JetPack's, on the loader path. |
+| `--litert-libs DIR` | `$JETLINK_LITERT_DIR`, else `lib/litert` beside `bin/` if it exists | Where LiteRT's `libLiteRt.so` and `libLiteRtWebGpuAccelerator.so` are. On Linux, `litert` on the GPU needs them. |
 | `--gpu-timing` | off | TensorRT: time each launch with CUDA events and log their spread every 1,200 frames. |
 | `--sleep-after S` | 0 (never) | Linux, with `--usb` only: suspend after S seconds with no comma on the bus. |
 | `--status-port P` | 0 (off) | Serve the [web page](control-protocol.md#the-web-page) on port P. |
@@ -252,8 +342,8 @@ engine again).
   here. The report goes to standard output.
 - `backends`: `--backend trt` tries TensorRT alone, so it exits 0 only with a
   usable GPU. The installer runs it before it replaces a server.
-- All three take `--backend`, `--device`, `--tensorrt-libs` and
-  `--gpu-timing`; `build` and `bench` also `--cache` and `--log-level`.
+- All three take `--backend`, `--device`, `--tensorrt-libs`, `--litert-libs`
+  and `--gpu-timing`; `build` and `bench` also `--cache` and `--log-level`.
 
 <a id="cache-folder-and-environment"></a>
 
@@ -272,6 +362,9 @@ The cache is `--cache DIR`, else `$JETLINK_CACHE`, else:
 | --- | --- |
 | `JETLINK_CACHE` | The cache folder when `--cache` is not given. |
 | `JETLINK_USB_LPM=1` | Linux: leaves USB 3 link power management on during a session, for comparing ([why it is off](#custom-usb-integrations)). |
+| `JETLINK_LITERT_DIR` | LiteRT's libraries when `--litert-libs` is not given. |
+| `MESA_VK_DEVICE_SELECT` | Linux LiteRT: the GPU to use, as `vendor:device!` (`1002:747e!`). Without it the server takes a card before an integrated GPU, never Mesa's CPU renderer (llvmpipe), and sets it so. |
+| `JETLINK_LITERT_SOFTWARE_VULKAN=1` | Tests only: lets LiteRT run on llvmpipe, where CI has no GPU. |
 | `JETLINK_FAULT_CUDA_AFTER=N` | Tests only: every frame after the first N fails as a CUDA error the process cannot recover from, to exercise the exit and restart. |
 
 ## Custom USB integrations
@@ -287,25 +380,26 @@ The cache is `--cache DIR`, else `$JETLINK_CACHE`, else:
   against 2.0 ms of transport, p50); off, the idle link drew 0.18 W more, so it
   is not off for the whole park. Deep sleep and USB wake are unaffected.
   `JETLINK_USB_LPM=1` leaves it on.
-- How the link carries a frame: [link protocol](transport.md#link-protocol).
+- How the link carries a frame: [link protocol](link-protocol.md).
 - Nothing on the comma runs by hand. The owner builds the gadget on its first
-  step, USB or iOS per the comma's Accelerator Link setting, and rebuilds it
+  step, USB or iOS per the comma's Jetlink setting, and rebuilds it
   when the setting changes with the car off (the setting is locked while
   driving).
 
-`scripts/comma/jetlink-root.sh` is every root action Jetlink takes on the comma
+`jetlink/comma/jetlink-root.sh` is every root action Jetlink takes on the comma
 (comma four and 3X); the owner runs it under `sudo -n`.
 
 | Subcommand | Does |
 | --- | --- |
 | `gadget` | Creates the gadget configuration: the vendor interface alone. The owner then opens `ep0`, writes the FunctionFS descriptors and binds the USB device controller (binding needs the descriptors first). |
-| `gadget --ios` | Accelerator Link iOS: composite, adds a network interface for an iPhone. |
+| `gadget --ios` | Jetlink iOS: composite, adds a network interface for an iPhone. |
 | `net` | Run by the owner after each iOS bind (the interface exists only from the first bind). |
 | `port hold`, `port off` | Keeps the USB-C port the device end of a USB link. |
 | `port device`, `port reset` | Asks the far end over USB PD to take the host role (a data role swap), or resets USB PD. |
 | `udc apply`, `udc restore` | While the link is on, keeps the USB device side on whenever a host powers the port; `restore` is stock. `udc start`, `udc stop` turn it on or off now. |
+| `draw off`, `draw on` | While the link is on, draws no current from the USB-C port: the comma runs on its own supply, and a 3X browns out drawing from a laptop. Cut and given back only with the port empty, or for an iPhone at once. |
 | `vm apply`, `vm restore` | Sets and undoes the VM tuning the link needs while the comma records. |
-| `check` | By hand, `sudo scripts/comma/jetlink-root.sh check`: what is built and the negotiated bus speed. |
+| `check` | By hand, `sudo jetlink/comma/jetlink-root.sh check`: what is built and the negotiated bus speed. |
 | `teardown` | Removes the gadget. |
 
 The owner holds the gadget while the link is on; openpilot lists it as
@@ -318,8 +412,9 @@ The owner holds the gadget while the link is on; openpilot lists it as
 | `lending.py` | the lease modeld borrows the endpoints, or a phone's dial, on |
 | `port.py` | the USB-C port |
 | `root.py` | runs `jetlink-root.sh` under `sudo -n`, on AGNOS only |
+| `jetlink-root.sh` | every root action, above |
 
-The zoompilot fork's manager runs it as its adapter module,
+A fork's manager runs it as the fork's adapter module. zoompilot's is
 `openpilot/sunnypilot/jetlink_adapter`, whose `main()` hands
 `jetlink.openpilot.owner` the params directory and keys, the chestnut's USB
 ids and the adapter's name; the owner starts `python -m
@@ -344,9 +439,9 @@ Custom distributions need their own USB product ID.
 - The installer installs the newest release; `jetlink update` moves to the
   next. `jetlink update --ref main` switches to development builds (the `edge`
   prerelease).
-- The zoompilot fork pins the Jetlink it was tested with as its `jetlink_repo`
-  submodule: `develop`, `danger-unstable` and `jetson-trt` pin a commit on
-  `main`, which may lie between releases.
+- A fork pins the Jetlink it was tested with as its `jetlink_repo`. zoompilot's
+  is a submodule: `develop` and `danger-unstable` pin a commit on `main`, and
+  the `main` release carries develop's, which may lie between releases.
 - The comma and the server have to speak the same protocol version; a release
   that changes it says so, and across it the two update together. A comma on
   the older protocol stays on its small model.
@@ -400,9 +495,8 @@ makes three changes that took a reboot to the model loaded from 38.5 s to
 - **The server starts once the GPU's driver is up**, not after nvpmodel,
   which waits for the desktop's login screen. A drop-in
   (`20-jetson-gpu.conf`) waits up to 30 s for the GPU's control node, since
-  CUDA fails for good in a process that starts before it.
-  `jetlink-clocks.service` pins the clocks once nvpmodel has set the power
-  mode.
+  CUDA fails for good in a process that starts before it. The server sets
+  the clocks itself ([power mode and clocks](#power-mode-and-clocks)).
 
 `jetlink uninstall` puts the firmware's wait and `extlinux.conf` back as they
 were, unless you changed them since.

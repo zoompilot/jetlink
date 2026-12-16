@@ -1,5 +1,6 @@
 package io.zoompilot.jetlink.ui.settings
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +30,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -83,6 +85,10 @@ data class SettingsInfo(
     val processors: List<Processor>,
     /** A Snapdragon, whose NPU and GPU QNN can drive. */
     val snapdragon: Boolean = true,
+    /** What Automatic runs on here. */
+    val automatic: Processor = Processor.Gpu,
+    /** What runs the loaded model, when its engine says ("GPU(fp16)"). */
+    val accelerator: String? = null,
 )
 
 /** What the Settings rows do. */
@@ -121,6 +127,8 @@ fun SettingsScreen(graph: AppGraph, openConnect: () -> Unit, openLogs: () -> Uni
         version = BuildConfig.VERSION_NAME,
         processors = Chip.processors(values.processor),
         snapdragon = Chip.isQualcomm || Chip.isEmulator,
+        automatic = Chip.automatic,
+        accelerator = snapshot.engine.takeIf { it.state == "ready" }?.accelerator,
     )
     val actions = SettingsActions(
         update = graph.settings::update,
@@ -157,7 +165,7 @@ fun SettingsContent(values: SettingsValues, info: SettingsInfo, actions: Setting
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        Connection(values, info, actions)
+        Connection(info)
         Performance(values, info, actions)
         FormSection("Display", footer = { FormFooter("Jetlink keeps serving with the screen off.") }) {
             SwitchRow("Keep Screen On", values.keepScreenOn, { on -> actions.update { it.copy(keepScreenOn = on) } })
@@ -178,12 +186,28 @@ fun SettingsContent(values: SettingsValues, info: SettingsInfo, actions: Setting
             RowDivider()
             ActionRow("Logs", actions.openLogs)
         }
-        About(info, actions)
+        if (values.developer) {
+            Developer(values, info, actions)
+        }
+        About(values, info, actions)
     }
 }
 
 @Composable
-private fun Connection(values: SettingsValues, info: SettingsInfo, actions: SettingsActions) {
+private fun Connection(info: SettingsInfo) {
+    val link = info.snapshot.medium?.title
+        ?: if (info.usb is UsbState.Attached) "Connecting" else "Not Connected"
+    FormSection("Connection") {
+        ValueRow("Link", link)
+    }
+}
+
+/**
+ * The port bench tools reach the server on, and where on Wi-Fi. Shown, and
+ * the port open, only with the developer setting on.
+ */
+@Composable
+private fun Developer(values: SettingsValues, info: SettingsInfo, actions: SettingsActions) {
     val colors = JetlinkTheme.colors
     val focus = LocalFocusManager.current
     var portText by remember(values.port) { mutableStateOf(values.port.toString()) }
@@ -196,11 +220,8 @@ private fun Connection(values: SettingsValues, info: SettingsInfo, actions: Sett
         }
         focus.clearFocus()
     }
-    val link = info.snapshot.medium?.title
-        ?: if (info.usb is UsbState.Attached) "Connecting" else "Not Connected"
-    FormSection("Connection", footer = { FormFooter("The port is only for testing from a Mac over Wi-Fi.") }) {
-        ValueRow("Link", link)
-        RowDivider()
+    val footer = "For bench tools on a Mac over Wi-Fi or adb. The comma does not use this port. Tap Version 7 times to hide this."
+    FormSection("Developer", footer = { FormFooter(footer) }) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -241,10 +262,15 @@ private fun Performance(values: SettingsValues, info: SettingsInfo, actions: Set
     val colors = JetlinkTheme.colors
     var choosing by remember { mutableStateOf(false) }
     val choices = info.processors
-    val footer = if (info.snapdragon) {
-        "Changing the processor prepares models again."
-    } else {
-        "This phone has no Snapdragon NPU, so the model runs on its GPU. Run Benchmark to see whether it keeps up."
+    val footer = when {
+        values.processor.fellBack(info.accelerator, info.automatic) ->
+            "The NPU did not take this model, so it runs on the GPU. Logs (in Help) say why. " +
+                "Changing the processor prepares models again."
+        info.automatic == Processor.TensorNpu ->
+            "Automatic runs the model on the Tensor NPU, which prepares it the first time. " +
+                "A model the NPU cannot take runs on the GPU. Changing the processor prepares models again."
+        info.snapdragon -> "Automatic runs the model on the GPU for now. Changing the processor prepares models again."
+        else -> "This phone has no NPU Jetlink can use, so the model runs on its GPU. Run Benchmark to see whether it keeps up."
     }
     FormSection("Performance", footer = { FormFooter(footer) }) {
         Box {
@@ -258,7 +284,11 @@ private fun Performance(values: SettingsValues, info: SettingsInfo, actions: Set
             ) {
                 Text("Processor", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                 Spacer(Modifier.width(12.dp))
-                Text(values.processor.title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary)
+                Text(
+                    values.processor.summary(info.accelerator, info.automatic),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
             }
             DropdownMenu(expanded = choosing, onDismissRequest = { choosing = false }, modifier = Modifier.background(colors.card)) {
                 choices.forEach { processor ->
@@ -288,8 +318,20 @@ private fun Performance(values: SettingsValues, info: SettingsInfo, actions: Set
 }
 
 @Composable
-private fun About(info: SettingsInfo, actions: SettingsActions) {
+private fun About(values: SettingsValues, info: SettingsInfo, actions: SettingsActions) {
     val colors = JetlinkTheme.colors
+    val context = LocalContext.current
+    // seven taps on Version show or hide the Developer section, as Android's build number does
+    var taps by remember { mutableIntStateOf(0) }
+    val tapVersion = {
+        taps += 1
+        if (taps >= DEVELOPER_TAPS) {
+            taps = 0
+            val on = !values.developer
+            actions.update { it.copy(developer = on) }
+            Toast.makeText(context, if (on) "Developer settings on" else "Developer settings off", Toast.LENGTH_SHORT).show()
+        }
+    }
     val server = when (info.runState) {
         RunState.Stopped -> "Stopped"
         RunState.Starting -> "Starting"
@@ -297,7 +339,7 @@ private fun About(info: SettingsInfo, actions: SettingsActions) {
         is RunState.Failed -> "Failed"
     }
     FormSection("About") {
-        ValueRow("Version", info.version)
+        ValueRow("Version", info.version, Modifier.clickable(onClick = tapVersion))
         RowDivider()
         ValueRow("Runtime", info.runtime?.let { "onnxruntime $it" } ?: "onnxruntime")
         RowDivider()
@@ -316,13 +358,15 @@ private fun About(info: SettingsInfo, actions: SettingsActions) {
     }
 }
 
-@Preview(showBackground = true, heightDp = 1300)
+private const val DEVELOPER_TAPS = 7
+
+@Preview(showBackground = true, heightDp = 1500)
 @Composable
 private fun SettingsPreview() {
     JetlinkTheme {
         Column(Modifier.background(JetlinkTheme.colors.grouped)) {
             SettingsContent(
-                SettingsValues(),
+                SettingsValues(developer = true),
                 SettingsInfo(
                     snapshot = PreviewData.serving,
                     runState = RunState.Serving,
@@ -331,7 +375,7 @@ private fun SettingsPreview() {
                     runtime = "1.29.0",
                     chip = "Snapdragon 8 Gen 3",
                     version = "0.5.0",
-                    processors = listOf(Processor.NpuGpu, Processor.Npu, Processor.Gpu),
+                    processors = listOf(Processor.Auto, Processor.Npu, Processor.Gpu, Processor.NpuGpu),
                 ),
                 SettingsActions(),
             )

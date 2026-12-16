@@ -12,7 +12,7 @@ onroad and offroad alike, and no other process ever holds ep0. Whoever wants
 to move bytes borrows the endpoint files over a unix socket (lending.py) and
 the gadget never leaves the bus.
 
-The Accelerator Link setting names the host. For USB (a Jetson or a Mac) the
+The Jetlink setting names the host. For USB (a Jetson or a Mac) the
 gadget is FunctionFS alone and the endpoint files are lent at once. For iOS
 the gadget is composite: the phone is on its network interface and dials this
 process (lending.CableListener), and the loan carries its socket; the endpoint
@@ -51,7 +51,7 @@ import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from jetlink.comma import gadget, lending, port, root
+from jetlink.comma import gadget, lending, network, port, root
 
 POLL = 0.5
 # how long the gadget is held after the last thing that wanted it. The server
@@ -66,8 +66,13 @@ SETTLE_TIMEOUT = 10.0
 LEASE_SETTLE = 4.0
 RECONNECT_BACKOFF = 5.0
 GADGET_SETUP_BACKOFF = 60.0
+# a build refused because another gadget holds the controller: the host turns
+# that one off itself (openpilot's ADB toggle with the link on), within seconds
+GADGET_HELD_RETRY = 2.0
 # between attempts to bring the gadget's network interface up after a bind
 NET_BACKOFF = 5.0
+# jetlink-root.sh rps attempts a bind before the owner stops asking (ensure_steered)
+STEER_TRIES = 6
 # between attempts to listen for borrowers after one failed
 LENDER_BACKOFF = 30.0
 # between runs of the worker that found nothing to do. It costs a couple of
@@ -75,6 +80,12 @@ LENDER_BACKOFF = 30.0
 WORKER_BACKOFF = 300.0
 SHUTDOWN_RETRY = 2.0      # a shutdown run that exited with the request still there
 WORKER_GRACE = 10.0
+# after a fetch run that stopped or failed for a reason other than the network
+FETCH_BACKOFF = 30.0
+# the fetch run's exit status (jetlink.openpilot.fetch EXIT_*), written out:
+# this module imports no jetlink.openpilot
+FETCH_FETCHED = 2
+FETCH_WAITING = 3
 # between opens of an ep0 that answered EBUSY: a borrower from before this
 # owner started still has the endpoint files, and the open succeeds the moment
 # it lets go. A refused open changes nothing in the kernel, so it is safe to
@@ -97,8 +108,8 @@ LOG_BYTES = 1 << 20
 
 def logger(path: Path) -> logging.Logger:
   """The owner's log, to stderr and `path`: swaglog costs 28 MB, so the owner
-  keeps its own. The worker's lines go to the drive; these are for a bench
-  session, which wants them after the drive."""
+  keeps its own. The worker's lines go to the drive's log; these stay for
+  reading afterwards."""
   log = logging.getLogger('jetlink.owner')
   log.setLevel(logging.INFO)
   handlers: list[logging.Handler] = [logging.StreamHandler()]
@@ -155,12 +166,29 @@ def forget_start(started: float) -> None:
   _write_starts([t for t in _starts() if t != started])
 
 
+def _changed(seen: dict[str, int], marks: dict[str, int]) -> str | None:
+  """Which watched params moved since `seen`, said, or None."""
+  changed = [k for k, v in marks.items() if seen.get(k) != v]
+  return f"{', '.join(changed)} changed" if changed else None
+
+
 class Owner:
   def __init__(self, worker: Sequence[str], cwd: str | None = None, env: Mapping[str, str] | None = None, *,
-               settings, chestnut_ids):
+               settings, chestnut_ids, fetcher: Sequence[str] | None = None):
     # the provisioning run: its argv, its working directory, and what it gets
     # over this process's environment
     self.worker_argv = list(worker)
+    # the fetch run, the comma's own download of the pick, onroad too (see
+    # fetch_step); None for none. Same directory and environment
+    self.fetch_argv = list(fetcher) if fetcher else None
+    self.fetcher: subprocess.Popen | None = None
+    self.fetch_seen: dict[str, int] | None = None  # marks() at the last fetch run's start
+    self.fetch_offroad: bool | None = None         # parked at the last fetch run's start
+    self.fetch_route: str | None = None            # the default route then
+    self.fetch_state: str | None = None            # 'waiting' for the network, 'unfinished', or None
+    self.next_fetch = 0.0
+    self.fetched = False                           # a fetch run got the pick: a reason for a provisioning run
+    self.fetch_poke = False                        # a provisioning run ended with work left since the last fetch run
     self.worker_cwd = cwd
     self.worker_env = dict(env or {})
     # mode(), offroad() and marks(): the link setting, whether the car is
@@ -169,12 +197,19 @@ class Owner:
     self.transport = None
     self.stop = False
     self.dormant = False
-    self.tuned = False
+    # the link mode the root tuning was applied for, None while stock
+    self.tuned: str | None = None
+    # the tuning put back since the link was last on: None not yet asked,
+    # False a restore failed (release_tuning)
+    self.released: bool | None = None
+    # the draw from the USB-C port: cut by this owner, and whether it was last
+    # settled for the link on (steer_draw)
+    self.cut = False
+    self.draw_for: bool | None = None
     # when there was last something to do. The hold runs from here, not from
-    # process start: this daemon is not restarted at ignition any more, so a
-    # hold measured from its birth expires once and never applies again, and
-    # every wake released the gadget a second later with the jetson still
-    # coming up
+    # process start: this daemon lives across ignitions, so a hold measured
+    # from its birth would expire once and then release the gadget on every
+    # wake with the jetson still coming up
     self.idle_since = time.monotonic()
     self.next_attempt = 0.0
     self.next_gadget_attempt = 0.0
@@ -190,6 +225,9 @@ class Owner:
     self._peer: str | None = None       # the phone published as dialed in
     self.net_ready = False              # usb0 configured for this bind
     self.next_net_attempt = 0.0
+    self.steered = False                # usb0's receive work read back on core 6, since the drive started
+    self.next_steer = 0.0
+    self.steer_tries = 0                # this bind's, up to STEER_TRIES
     self.lender_failed = False          # said once, until it listens again
     self.next_lender = 0.0
     self.worker: subprocess.Popen | None = None
@@ -217,7 +255,7 @@ class Owner:
     self.born: float | None = None
     self.port = port.Port(chestnut_ids)
     self.cable = lending.CableListener()
-    self.lender = lending.Lender(self.lendable, self.bounce_gadget, holding=self.holding, cable=self.cable,
+    self.lender = lending.Lender(self.lendable, self.bounce_gadget, cable=self.cable_mode, vacate=self.cable.vacate,
                                  server=self.note_server)
 
   # -- the gadget -----------------------------------------------------------
@@ -240,10 +278,10 @@ class Owner:
     """Is the gadget in a state a borrower can take the endpoints over from?"""
     return self.transport is not None and self.transport.lendable
 
-  def holding(self) -> bool:
-    """Should a borrower wait rather than take the endpoint files? On a gadget
+  def cable_mode(self) -> bool:
+    """Is the link a phone's dial rather than the endpoint files? On a gadget
     built for iOS, always: the host is a phone, which never reads them, so a
-    borrower waits for its dial (the lender hands that over first). The build,
+    borrower listens for its dial instead (lending.Loan.accept). The build,
     not the setting: a setting moved while somebody borrowed waits for them."""
     return bool(self.built_ios)
 
@@ -325,13 +363,15 @@ class Owner:
     """Set the gadget up for USB or iOS. A failure backs off, since the script
     is sudo, configfs and for iOS the network; a success does not, or a switch
     just after a build would wait out the backoff. The backoff is the failed
-    mode's: a half-built iOS gadget never delays the way back to USB."""
+    mode's: a half-built iOS gadget never delays the way back to USB, and a
+    controller another gadget holds is tried again in seconds."""
     now = time.monotonic()
     if now < self.next_gadget_attempt and ios == self.failed_ios:
       return False
     if not gadget.setup_gadget(ios):
       self.failed_ios = ios
-      self.next_gadget_attempt = now + GADGET_SETUP_BACKOFF
+      held = gadget.other_gadget() is not None
+      self.next_gadget_attempt = now + (GADGET_HELD_RETRY if held else GADGET_SETUP_BACKOFF)
       return False
     self.failed_ios = None
     self.built_ios = ios
@@ -349,6 +389,26 @@ class Owner:
       return
     self.next_net_attempt = now + NET_BACKOFF
     self.net_ready = gadget.net_up()
+    self.steered, self.next_steer, self.steer_tries = False, 0.0, 0
+
+  def ensure_steered(self, offroad: bool) -> None:
+    """The cable's receive work onto core 6 (jetlink-root.sh rps), once a
+    drive has started: net's own steer, at the bind, reads back 00 while
+    hardwared has the big cores parked, and the kernel never adds them later.
+    Retried on NET_BACKOFF, STEER_TRIES times a bind: a core 6 that stays
+    offline is no reason to run sudo every few seconds for a whole drive."""
+    if offroad or self.steered or not self.net_ready or self.steer_tries >= STEER_TRIES:
+      return
+    now = time.monotonic()
+    if now < self.next_steer:
+      return
+    self.next_steer = now + NET_BACKOFF
+    self.steer_tries += 1
+    self.steered = root.run('rps')
+    if self.steered:
+      gadget.log.warning("jetlink: the cable's receive work is on core 6")
+    elif self.steer_tries == STEER_TRIES:
+      gadget.log.warning("jetlink: the cable's receive work stays where the kernel puts it until the next bind")
 
   def settle(self) -> None:
     """Put the gadget back to bound with nothing open on it.
@@ -434,12 +494,13 @@ class Owner:
     # tried again once WORKER_BACKOFF has passed
     self.unfinished = self.worker.returncode != 0
     self.worker = None
+    self.fetch_poke |= self.unfinished
     self.shutting_down = False
     # the far end may still be waking; give it the hold before letting go
     self.idle_since = time.monotonic()
     # after the run, not before it: a run writes JetlinkSpec itself, so a mark
-    # taken at spawn always differs by the time it exits and every successful
-    # provision started a second one
+    # taken at spawn would always differ by the time it exits and every
+    # successful provision would start a second one
     self.note_marks()
     return False
 
@@ -453,47 +514,139 @@ class Owner:
     decides; this only notices the things that could have changed the answer."""
     if not self.seen:
       return 'nothing has been checked since boot'
-    changed = [k for k, v in self.settings.marks().items() if self.seen.get(k) != v]
-    if changed:
-      return f"{', '.join(changed)} changed"
+    if changed := _changed(self.seen, self.settings.marks()):
+      return changed
     if self.dialed:
       return 'a phone dialed in'
     if self.attached and not self.had_host:
       return 'a jetson turned up'
+    if self.fetched:
+      return 'the comma downloaded the model'
     if time.monotonic() >= self.next_worker and self.unfinished:
       return 'the last run left something to do'
     return None
 
   def spawn_worker(self, why: str) -> None:
     gadget.log.warning("jetlink: starting a provisioning run: %s", why)
+    # the run takes the model in hand: the Jetson downloads it, or the run does
+    # for an upload. Two downloads of it would share the bandwidth
+    self.stop_fetch()
+    self.fetched = False
     self.dialed = False
     self.note_marks()
     self.next_worker = time.monotonic() + WORKER_BACKOFF
-    try:
-      self.worker = subprocess.Popen(self.worker_argv, cwd=self.worker_cwd,
-                                     env={**os.environ, **self.worker_env})
-    except Exception:
-      gadget.log.exception("jetlink: could not start the provisioning run")
-      self.worker = None
+    self.worker = self._spawn(self.worker_argv, 'provisioning run')
 
   def stop_worker(self) -> None:
     if self.worker is None:
       return
-    self.worker.terminate()
+    # a run that finished its round on the way out says so like any other
+    self.unfinished = self._terminate(self.worker) != 0
+    self.worker = None
+    self.shutting_down = False
+    self.fetch_poke |= self.unfinished
+
+  def _terminate(self, proc: subprocess.Popen) -> int | None:
+    """Stop a child, killed after WORKER_GRACE: its exit status, None if it
+    had to be killed. Beats meanwhile: a run inside a hello can take the grace."""
+    proc.terminate()
     deadline = time.monotonic() + WORKER_GRACE
     while True:
       try:
-        # a run that finished its round on the way out says so like any other
-        self.unfinished = self.worker.wait(POLL) != 0
-        break
+        return proc.wait(POLL)
       except subprocess.TimeoutExpired:
         if time.monotonic() >= deadline:
-          self.worker.kill()
-          self.unfinished = True
-          break
-        self.beat()   # a run inside a hello can take the whole grace
-    self.worker = None
-    self.shutting_down = False
+          proc.kill()
+          return None
+        self.beat()
+
+  def _spawn(self, argv: list[str], what: str) -> subprocess.Popen | None:
+    try:
+      return subprocess.Popen(argv, cwd=self.worker_cwd, env={**os.environ, **self.worker_env})
+    except Exception:
+      gadget.log.exception("jetlink: could not start the %s", what)
+      return None
+
+  # -- the fetch run ----------------------------------------------------------
+  # The comma's own download of the pick (jetlink.openpilot.fetch), which needs
+  # no link: started whenever something that could change its answer did, and
+  # left running through the drive. Only a provisioning run parked stops it,
+  # since that run has the model in hand.
+
+  def fetch_running(self) -> bool:
+    if self.fetcher is None:
+      return False
+    if self.fetcher.poll() is None:
+      return True
+    code = self.fetcher.returncode
+    gadget.log.warning("jetlink: the fetch run finished (%s)", code)
+    self.fetcher = None
+    self.fetch_state = None
+    if code == FETCH_FETCHED:
+      self.fetched = True
+    elif code == FETCH_WAITING:
+      self.fetch_state = 'waiting'
+    elif code != 0:
+      self.fetch_state = 'unfinished'
+      self.next_fetch = time.monotonic() + FETCH_BACKOFF
+    return False
+
+  def fetch_wanted(self, offroad: bool) -> str | None:
+    """Why a fetch run should start now, or None: what the fetch run decides
+    on (the pick, the built model) moved since the last one, the drive
+    started or ended, a provisioning run finished, or the network changed
+    under one that waited for it."""
+    marks = self.settings.marks()
+    if self.fetch_seen is None:
+      return 'nothing has been checked since boot'
+    if changed := _changed(self.fetch_seen, marks):
+      return changed
+    if self.fetch_poke:
+      return 'a provisioning run left the model undone'
+    if self.fetch_state is not None and offroad != self.fetch_offroad:
+      return 'the car is parked' if offroad else 'the drive started'
+    if self.fetch_state is not None and network.route_mark() not in (self.fetch_route, None):
+      return 'the network changed'
+    if self.fetch_state == 'unfinished' and time.monotonic() >= self.next_fetch:
+      return 'the last download left something to do'
+    return None
+
+  def spawn_fetch(self, why: str, offroad: bool) -> None:
+    gadget.log.warning("jetlink: starting a fetch run: %s", why)
+    self.fetch_seen = self.settings.marks()
+    self.fetch_offroad = offroad
+    self.fetch_route = network.route_mark()
+    self.fetch_poke = False
+    self.fetcher = self._spawn(self.fetch_argv, 'fetch run')
+    if self.fetcher is None:
+      self.fetch_state = 'unfinished'
+      self.next_fetch = time.monotonic() + FETCH_BACKOFF
+
+  def stop_fetch(self) -> None:
+    if self.fetcher is None:
+      return
+    self._terminate(self.fetcher)
+    self.fetcher = None
+    # what it was doing is the next one's to find out
+    self.fetch_state = 'unfinished'
+    self.next_fetch = 0.0
+
+  def fetch_step(self, mode: str, offroad: bool) -> None:
+    """Start the fetch run when it is wanted. With the link to a Jetson or a
+    Mac only: a phone downloads its model itself, and with the link off
+    nothing is fetched for it."""
+    if self.fetch_argv is None:
+      return
+    if mode != 'usb':
+      self.stop_fetch()
+      return
+    if self.fetch_running():
+      return
+    if offroad and self.worker is not None and self.worker.poll() is None:
+      return   # parked, a provisioning run has it in hand
+    why = self.fetch_wanted(offroad)
+    if why is not None:
+      self.spawn_fetch(why, offroad)
 
   # -- the status record ------------------------------------------------------
 
@@ -526,6 +679,7 @@ class Owner:
       'present': present,
       'server': self.server,
       'worker': self.worker is not None and self.worker.poll() is None,
+      'fetching': self.fetcher is not None and self.fetcher.poll() is None,
       'unfinished': self.unfinished,
       # asked to stop: a record a SIGKILL during the teardown leaves behind is
       # an owner that was stopped, not one that died, and readers take it for none
@@ -540,7 +694,7 @@ class Owner:
       gadget.write_record(gadget.STATUS, self.status_record())
     except Exception as e:
       # the last record would go stale under a live owner and read as
-      # "accelerator service stopped"; without one the readers go back to
+      # "service stopped"; without one the readers go back to
       # the gadget's files, which are still right
       self.forget_status()
       error = f"{type(e).__name__}: {e}"
@@ -590,29 +744,98 @@ class Owner:
   def step(self) -> None:
     # each read is a file; take them once and pass them down
     mode = self.mode = self.settings.mode()
-    if mode == 'off':
+    offroad = self.settings.offroad()
+    self.fetch_step(mode, offroad)
+    # over Wi-Fi modeld dials the phone itself and the USB port is not ours:
+    # no gadget, no run, no tuning, as with the link off. The owner stays up
+    # for its heartbeat, which the panels and the offroad alert read
+    if not self.settings.holds_port(mode):
       if self.transport is not None:
-        gadget.log.warning("jetlink: disabled, releasing the link")
+        gadget.log.warning("jetlink: link set to %s, releasing it", mode)
         self.close_link()
       self.stop_worker()
       self.wake()
-      if self.tuned:
-        root.run('vm', 'restore')
-        root.run('udc', 'restore')
-        self.tuned = False
-      self.port.off()
+      self.release_tuning()
       return
-    self.link_step(mode == 'ios')
-    if not self.tuned:
+    # before the gadget: a host is never drawn from while the link comes up
+    self.steer_draw(True)
+    self.link_step(mode == 'ios', offroad)
+    self.released = None
+    if self.tuned != mode:
       # jetlink-root.sh vm: the recording VM tuning the gadget's reads need;
       # udc: the USB device side kept on for a host that powers the port
       # (port.py). While the link is on. After the step, so the first gadget
-      # does not wait on them. Put back only when the link is turned off, never
-      # on exit: manager stops this at ignition, just as the contention starts,
-      # and a phone plugged in before it is back should still come up
-      root.run('vm', 'apply')
-      root.run('udc', 'apply')
-      self.tuned = True
+      # does not wait on them. Put back only when the link is not wanted
+      # (release_tuning)
+      if self.tuned is None:
+        root.run('vm', 'apply')
+        root.run('udc', 'apply')
+      self.tuned = mode
+
+  def link_wanted(self) -> bool:
+    """Is the link still wanted at a stop: set to a mode that holds the
+    port (not off, not Wi-Fi), and no chestnut on it? Settings.mode() reads an unreadable param as 'off', as manager
+    does, so that is not wanted. The except only guards a bug: anything
+    raised in the stop's finally would skip the teardown after it. manager's
+    own chestnut test is chestnut_present(), cached 2 s, and this walks the
+    USB ids itself, so a chestnut mid-re-enumeration can read as absent here
+    and keep the tuning for that drive; accepted."""
+    try:
+      return self.settings.holds_port() and not port.chestnut_attached(self.port.chestnut_ids)
+    except Exception:
+      gadget.log.exception("jetlink: could not tell whether the link is still wanted; keeping its tuning")
+      return True
+
+  def release_tuning(self, final: bool = False) -> bool:
+    """The link is not wanted, turned off or a chestnut on the port: the
+    port, its draw and the root tuning go back as AGNOS boots them, at a step
+    and at the stop manager makes of it, which often comes before a step has
+    seen the setting. Any other stop keeps them for the owner manager starts
+    next, which applies them again; a reboot clears them.
+
+    The draw first, while a hold still keeps the far end on the port: letting
+    go of one can drop it for a DRP toggle, and an empty port read in that
+    moment would give the draw back with a host still in. It is given back
+    only on an empty port, so it stays cut with a chestnut on, which the
+    comma powers and where the cut does nothing. The tuning is restored
+    whatever `tuned` says, since an owner before this one may have applied
+    it: once when the link goes, and again at the stop (final) if that
+    failed. On the port's short timeout, since at a stop it comes before the
+    FunctionFS close, inside manager's 5 s. True when the draw is still cut."""
+    self.steer_draw(False)
+    self.port.off()
+    if self.released is None or (final and not self.released):
+      vm = root.run('vm', 'restore', timeout=root.PORT_TIMEOUT)
+      self.released = root.run('udc', 'restore', timeout=root.PORT_TIMEOUT) and vm
+      if self.released:
+        self.tuned = None
+    return self.cut
+
+  def steer_draw(self, want: bool) -> None:
+    """jetlink-root.sh draw: with the link on, no current drawn from the USB-C
+    port, whatever is on it. The comma runs off its own power port, and drawing
+    from the host's only costs it: a 3X browns out the instant it draws from a
+    laptop (PMIC power-off reason UVLO), and an iPhone sags under the draw and
+    never sees a device. The launch script cuts it at boot (jetlink-root.sh
+    boot); this keeps it cut. A forced voter, so it holds for every plug after.
+    Given back only on an empty port, so the link turned off with a host still
+    in never lets the charger draw from it. Kept on a stop with the link
+    wanted, like the tuning (release_tuning). A start assumes the draw stock,
+    so the link off gives it back on an empty port even uncut here: an owner
+    before this one may have cut it, and letting go is safe to repeat."""
+    if want == self.draw_for:
+      return
+    if want:
+      self.cut = root.run('draw', 'off', timeout=root.PORT_TIMEOUT)
+      if self.cut:
+        gadget.log.info("jetlink: drawing no current from the USB-C port")
+    else:
+      if port.power_role() != 'none':
+        return   # a host is still in; looked at again next step
+      root.run('draw', 'on', timeout=root.PORT_TIMEOUT)
+      self.cut = False
+    # settled, or failed, which is not retried every step
+    self.draw_for = want
 
   def ensure_lender(self) -> None:
     """Listen for borrowers, or say why not and try again later.
@@ -640,17 +863,19 @@ class Owner:
       self.lender_failed = True
     gadget.note_lender_error(self.lender.error)
 
-  def link_step(self, ios: bool) -> None:
+  def link_step(self, ios: bool, offroad: bool) -> None:
     """A step with the link on, for an iPhone or not."""
     self.ensure_lender()
-    # before anything is presented: a C-to-C host has to find a device here
-    self.port.update(configured=self.configured)
+    # before anything is presented: a C-to-C host has to find a device here.
+    # The charging param is read every step; turned off, a phone already
+    # charging keeps charging until the next plug
+    self.port.update(configured=self.configured, charge=ios and self.settings.charge_phone())
 
-    offroad = self.settings.offroad()
     if self.switch_mode(offroad, ios):
       return
     self.attached = gadget.host_attached()
     self.watch_the_port()
+    self.ensure_steered(offroad)
 
     # before the worker gate: hardwared waits 25 s for this and a build in
     # flight takes minutes, so a shutdown request cannot queue behind one
@@ -658,9 +883,9 @@ class Owner:
     if reason is not None and not self.lender.lent:
       if self.worker_running():
         if self.shutting_down:
-          # the run asking the jetson. Stopping it here restarted it every
-          # step, half a second, less than it takes to start: on the bench
-          # nothing ever asked, and hardwared gave up after its 25 s
+          # the run asking the jetson. Stopping it here would restart it every
+          # half-second step, less than it takes to start, so nothing would
+          # ever ask and hardwared would give up after its 25 s
           return
         self.stop_worker()
       if time.monotonic() < self.next_shutdown_run:
@@ -720,8 +945,9 @@ class Owner:
     """The edges of the USB link, and for iOS the phone's dial.
 
     For iOS the gadget's network comes up after each bind and the owner
-    listens for the phone; an accepted dial is the link. The host going away
-    takes the dial with it, so the next one is looked at afresh.
+    listens for the phone while nobody holds the loan; a borrower listens
+    for it itself, and the owner listens again once the loan ends. The host
+    going away takes the dial with it, so the next one is looked at afresh.
     """
     if self.attached and not self.configured:
       gadget.log.warning("jetlink: a host configured us at %s", gadget.usb_speed() or 'an unknown speed')
@@ -734,6 +960,8 @@ class Owner:
     if not self.built_ios:
       return
     self.ensure_net()
+    if self.lender.lent:
+      return   # the borrower listens for the phone; the port is its
     if self.transport is not None and self.net_ready and not self.cable.listening:
       self.cable.open()   # not before: the bind to 192.168.60.1 fails without usb0
     peer = self.cable.poll()
@@ -758,7 +986,7 @@ class Owner:
     A switch waits for the car to park: the panels lock the setting while
     driving, and one written some other way waits too. Building the mode that
     is set is never held back, onroad included. Parked, leaving iOS is not held
-    back either: an iOS gadget lends nobody the endpoint files (holding), so
+    back either: an iOS gadget lends nobody the endpoint files (cable_mode), so
     nothing of a borrower's is under the rebuild, and a borrower waiting for a
     phone that never dials, or a run stuck with a silent one, kept the comma on
     iOS until a power cycle. Entering iOS unplugs a USB host whose endpoint
@@ -794,7 +1022,7 @@ class Owner:
           # gadget from under it, so it waits for the borrower to let go, when
           # the kernel unbinds
           if not self.switch_waiting:
-            gadget.log.warning("jetlink: Accelerator Link is now iOS; the gadget is still bound for a borrower "
+            gadget.log.warning("jetlink: the setting is now iOS; the gadget is still bound for a borrower "
                                "from before this owner, rebuilding it once that lets go")
             self.switch_waiting = True
           return False
@@ -802,7 +1030,7 @@ class Owner:
     if time.monotonic() < self.next_gadget_attempt and ios == self.failed_ios:
       return True   # this mode's last build failed; build() says when to try again
     self.stop_worker()   # bounded: WORKER_GRACE, then SIGKILL
-    gadget.log.warning("jetlink: Accelerator Link is now %s, rebuilding the gadget", 'iOS' if ios else 'USB')
+    gadget.log.warning("jetlink: the setting is now %s, rebuilding the gadget", 'iOS' if ios else 'USB')
     self.close_link()
     self.dialed = False
     self.build(ios)
@@ -839,7 +1067,7 @@ class Owner:
 
     A power-off request ends it: hardwared waits 25 s for the owner to take
     one, and the Jetson on its own supply stays on otherwise."""
-    self.backing_off = (f"the accelerator service keeps stopping ({died} times in {CRASH_WINDOW / 60:.0f} min), "
+    self.backing_off = (f"{gadget.BACKING_OFF} ({died} times in {CRASH_WINDOW / 60:.0f} min), "
                         f"waiting {until - time.monotonic():.0f} s before starting it again")
     gadget.log.warning("jetlink: %s", self.backing_off)
     self.publish_status()
@@ -859,7 +1087,7 @@ class Owner:
     still holds the gadget) would clear that owner's records, overwrite its
     status record and release its port hold. The kernel lets an flock go with
     the process however it dies, and the fd is not inherited by a run.
-    Without a /dev/shm to lock in, the owner runs as it did before."""
+    Without a /dev/shm to lock in, the owner runs unlocked."""
     try:
       gadget.OWNER_LOCK.parent.mkdir(parents=True, exist_ok=True)
       fd = os.open(gadget.OWNER_LOCK, os.O_RDWR | os.O_CREAT, 0o644)
@@ -915,14 +1143,23 @@ class Owner:
         time.sleep(max(0.0, POLL - (time.monotonic() - started)))
     finally:
       # first, inside manager's 5 s: it stops this when a chestnut turns up,
-      # and the comma has to host that. The sysctls stay: a stop here is where
-      # a drive begins
-      self.port.off()
+      # and the comma has to host that. The tuning and the draw go with the
+      # port when the link is not wanted (release_tuning)
+      if self.link_wanted():
+        self.port.off()
+      elif self.release_tuning(final=True):
+        if port.power_role() == 'source':
+          gadget.log.info("jetlink: the comma powers what is on the USB-C port; its draw stays cut, "
+                          "which does nothing there, until a reboot")
+        else:
+          gadget.log.warning("jetlink: a host is still on the USB-C port; the comma draws nothing from it "
+                             "until a reboot")
       self.lender.stop()
       # about this process's lender; with no owner there is nothing to borrow
       # anyway, and a chestnut may be why it stopped
       gadget.note_lender_error(None)
       self.stop_worker()
+      self.stop_fetch()
       self.close_link()
       gadget.set_dormant(False)
       self.forget_status()

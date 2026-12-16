@@ -4,7 +4,7 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of jetlink and is licensed under the MIT License.
 See the LICENSE file in the root directory for more details.
 
-Root on the comma: scripts/comma/jetlink-root.sh under sudo -n, and nothing
+Root on the comma: jetlink/comma/jetlink-root.sh under sudo -n, and nothing
 else. The script leaves its own record of the gadget and its network in
 /dev/shm (jetlink-gadget, jetlink-net), so a False here only says the call
 failed; the reason is in the log line and, for the gadget, in those files.
@@ -27,15 +27,17 @@ log = logging.getLogger('jetlink.comma')
 
 AGNOS = os.path.isfile('/AGNOS')
 
-# Resolved, so that <openpilot>/jetlink, a symlink into jetlink_repo, still
-# leads to the checkout's scripts.
-SCRIPT = Path(__file__).resolve().parents[2] / 'scripts' / 'comma' / 'jetlink-root.sh'
+# Next to this file, so the package alone is all the comma runs. A path
+# through the <openpilot>/jetlink symlink is fine: bash only opens it.
+SCRIPT = Path(__file__).with_name('jetlink-root.sh')
 
 # sudo, configfs, and for iOS nmcli and dnsmasq
 TIMEOUT = 30.0
 # sudo and two echos take tens of ms. Short, because the owner lets the port go
 # before it closes FunctionFS, inside manager's 5 s
 PORT_TIMEOUT = 2.0
+# port source: the kernel waits up to 2 s for the far end's PR_Swap
+SWAP_TIMEOUT = 4.0
 
 
 def run(*args: str, timeout: float = TIMEOUT) -> bool:

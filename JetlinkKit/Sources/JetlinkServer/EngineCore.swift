@@ -156,6 +156,16 @@ open class EngineCore: Engine, @unchecked Sendable {
     lastGpuUs = UInt32(min(UInt64(UInt32.max), lastRunNanoseconds / 1000))
   }
 
+  open func runIdle() throws {
+    try run()
+  }
+
+  /// Nothing, for an engine that runs the model in one piece.
+  @discardableResult
+  open func runAhead() throws -> Bool { false }
+
+  open func invalidateAhead() {}
+
   /// The engine's own work for one `run()`.
   open func execute() throws {
     preconditionFailure("\(type(of: self)) does not execute")
@@ -170,6 +180,8 @@ open class EngineCore: Engine, @unchecked Sendable {
   }
 
   open var notes: String { "" }
+  open var accelerator: String { "" }
+  open var coolsWhenIdle: Bool { false }
 
   /// Logs whatever timing of its own the engine has gathered but not said
   /// yet (TensorRT's --gpu-timing), for a benchmark's end. Nothing by default.

@@ -10,7 +10,8 @@
 // asked of cuGetProcAddress at the version its signature here matches: a shim
 // built on CUDA 12 headers then gets the same functions from a CUDA 13 driver.
 //
-// One source for TensorRT 10 (Jetson, the 10.3 headers) and 11 (PCs). The
+// One source for TensorRT 10 and 11, one major per build: 10 for JetPack 6.2
+// to 7.2.1 (the 10.3 headers), 11 for JetPack 7.2.2 and PCs. The
 // libraries stay loaded for the life of the process: TensorRT's process-wide
 // logger points into this one.
 #include "jl_trt.h"

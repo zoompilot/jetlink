@@ -15,8 +15,7 @@ import JetlinkServer
 /// load without a rebuild.
 ///
 /// Two TensorRT generations build from this one file, as in Python. JetPack
-/// ships 10.x, and the car was validated on its weakly typed network with the
-/// FP16 flag. PCs run 11.x, which dropped weak typing and the precision flags
+/// ships 10.x, which builds a weakly typed network with the FP16 flag. PCs run 11.x, which dropped weak typing and the precision flags
 /// with it: precision follows the ONNX, which is fp16 end to end.
 public final class TrtBackend: EngineBackend {
   public let name = "trt"
@@ -87,54 +86,98 @@ public final class TrtBackend: EngineBackend {
     log.info("building with a \(workspace >> 20) MB workspace (\(free >> 20) MB available)")
     let cacheURL = timingCache(beside: artifact)
     try Artifact.build(artifact, metaExtra: metaExtra, report: report) { staged in
-      report("patch", 0, "retyping uint8 image inputs to fp16")
-      let prepared = try CoreMLPreparation.prepare(source: model, into: staged.deletingLastPathComponent(), layout: .plain, cacheKey: { _ in "" })
+      // experiment: fp16 (the default), uint8 (the graph as it came) or cast
+      // (a uint8 frame input the device casts)
+      let env = ProcessInfo.processInfo.environment
+      let images = env["JETLINK_TRT_IMAGES"].flatMap(CoreMLPreparation.Images.init(rawValue:)) ?? .fp16
+      // experiment: the vision trunk and the policy as two plans in one file,
+      // so the trunk can start before the request comes (TrtEngine.runAhead)
+      var split = env["JETLINK_TRT_SPLIT"] == "1"
+      report("patch", 0, images == .fp16 ? "retyping uint8 image inputs to fp16" : "image inputs: \(images.rawValue)")
+      let directory = staged.deletingLastPathComponent()
+      var prepared: CoreMLPreparation.Report
+      do {
+        prepared = try CoreMLPreparation.prepare(source: model, into: directory, layout: split ? .plainSplit : .plain, images: images, cacheKey: { _ in "" })
+      } catch {
+        guard split else { throw error }
+        log.warning("this model does not split into a vision trunk and a policy (\(error)); building it whole")
+        split = false
+        prepared = try CoreMLPreparation.prepare(source: model, into: directory, layout: .plain, images: images, cacheKey: { _ in "" })
+      }
       report("patch", 1, "patched")
 
-      var build: OpaquePointer?
-      try trt.check { jl_trt_build_create(trt.handle, &build, $0, $1) }
-      defer { jl_trt_build_destroy(build) }
-      report("parse", 0, "parsing onnx")
-      do {
-        try trt.check(capacity: 16 << 10) { jl_trt_build_parse(build, prepared.parts[0].url.path, $0, $1) }
-      } catch let error as TrtError where !error.isFatal {
-        throw TrtError(code: error.code, "onnx parse failed:\n\(error.description)")
-      }
-      report("parse", 1, "\(jl_trt_build_layers(build)) layers")
-
-      let precision: String
-      if trt.stronglyTyped {
-        precision = "strongly typed network; precision follows the ONNX"
-      } else {
-        try trt.check { jl_trt_build_set_fp16(build, $0, $1) }
-        precision = "fp16 enabled"
-      }
-      log.info("tensorrt \(runtimeVersion): \(precision)")
-      jl_trt_build_set_optimization_level(build, Int32(Self.optimizationLevel))
-      jl_trt_build_set_workspace(build, workspace)
-      let monitor = BuildMonitor(report)
-      let cached = attachTimingCache(build!, cacheURL)
-
-      report("build", 0, "building engine")
-      try withExtendedLifetime(monitor) {
-        jl_trt_build_set_progress(build, forwardProgress, Unmanaged.passUnretained(monitor).toOpaque())
-        defer { jl_trt_build_set_progress(build, nil, nil) }
-        do {
-          try trt.check { jl_trt_build_write_plan(build, staged.path, $0, $1) }
-        } catch let error as TrtError where !error.isFatal && !error.description.hasPrefix("cannot write") {
-          log.error("\(error.description)")
-          throw TrtError(code: error.code, "TensorRT returned no engine; see the build log")
+      if prepared.parts.count == 2 {
+        let plans = prepared.parts.map { directory.appending(path: "\($0.name).plan") }
+        for (part, plan) in zip(prepared.parts, plans) {
+          log.info("building the \(part.name) plan")
+          try buildPlan(onnx: part.url, to: plan, workspace: workspace, cache: cacheURL, report: report)
         }
-      }
-      if cached {
-        saveTimingCache(build!, cacheURL)
+        try TrtPlan.writeSplit(vision: plans[0], policy: plans[1], to: staged)
+      } else {
+        try buildPlan(onnx: prepared.parts[0].url, to: staged, workspace: workspace, cache: cacheURL, report: report)
       }
 
       var meta = Artifact.meta(self, runtimeKey: "trt_version", model: model, started: started)
       meta["fp16"] = true
       meta["strongly_typed"] = trt.stronglyTyped
       meta["optimization_level"] = Self.optimizationLevel
+      if prepared.parts.count == 2 {
+        meta["split"] = true
+      }
       return meta
+    }
+  }
+
+  /// One ONNX file into one plan: parse, build, write, with the timing cache
+  /// read before and written after.
+  private func buildPlan(onnx: URL, to plan: URL, workspace: Int, cache cacheURL: URL, report: @escaping ProgressFn) throws {
+    var build: OpaquePointer?
+    try trt.check { jl_trt_build_create(trt.handle, &build, $0, $1) }
+    defer { jl_trt_build_destroy(build) }
+    report("parse", 0, "parsing onnx")
+    do {
+      try trt.check(capacity: 16 << 10) { jl_trt_build_parse(build, onnx.path, $0, $1) }
+    } catch {
+      // no `catch let error as TrtError where`: swift 6.3.3 on Linux crashes
+      // in SILGen on it here, in a function of its own
+      let failure = error as any Error
+      if let refused = failure as? TrtError, !refused.isFatal {
+        throw TrtError(code: refused.code, "onnx parse failed:\n\(refused.description)")
+      }
+      throw failure
+    }
+    report("parse", 1, "\(jl_trt_build_layers(build)) layers")
+
+    let precision: String
+    if trt.stronglyTyped {
+      precision = "strongly typed network; precision follows the ONNX"
+    } else {
+      try trt.check { jl_trt_build_set_fp16(build, $0, $1) }
+      precision = "fp16 enabled"
+    }
+    log.info("tensorrt \(runtimeVersion): \(precision)")
+    jl_trt_build_set_optimization_level(build, Int32(Self.optimizationLevel))
+    jl_trt_build_set_workspace(build, workspace)
+    let monitor = BuildMonitor(report)
+    let cached = attachTimingCache(build!, cacheURL)
+
+    report("build", 0, "building engine")
+    try withExtendedLifetime(monitor) {
+      jl_trt_build_set_progress(build, forwardProgress, Unmanaged.passUnretained(monitor).toOpaque())
+      defer { jl_trt_build_set_progress(build, nil, nil) }
+      do {
+        try trt.check { jl_trt_build_write_plan(build, plan.path, $0, $1) }
+      } catch {
+        let failure = error as any Error
+        if let refused = failure as? TrtError, !refused.isFatal, !refused.description.hasPrefix("cannot write") {
+          log.error("\(refused.description)")
+          throw TrtError(code: refused.code, "TensorRT returned no engine; see the build log")
+        }
+        throw failure
+      }
+    }
+    if cached {
+      saveTimingCache(build!, cacheURL)
     }
   }
 

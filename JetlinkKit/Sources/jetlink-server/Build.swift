@@ -10,7 +10,7 @@
   #endif
 
   /// `jetlink-server build ONNX`: the engine a comma would get, built ahead
-  /// of the drive (Python's --build).
+  /// of the drive.
   struct Build: ParsableCommand {
     static let configuration = CommandConfiguration(
       abstract: "Build this backend's engine for a model, or say it is built already.",
@@ -116,7 +116,7 @@
   }
 
   /// `jetlink-server spec ONNX`: the ModelSpec JSON the comma is sent for a
-  /// model (Python's --dump-spec).
+  /// model.
   struct Spec: ParsableCommand {
     static let configuration = CommandConfiguration(abstract: "Print the spec the comma is sent for a model, as JSON.")
 
@@ -169,7 +169,7 @@
         var hooks = ServerHooks()
         #if os(Linux)
           // The report's temperature, from the GPU's
-          hooks.thermal = LinuxHost.thermal(LinuxHost.telemetry(gpu: (backend as? TrtBackend)?.trt.device ?? 0))
+          hooks.thermal = LinuxHost.thermal(telemetry(for: backend))
         #endif
         let server = try Server(
           configuration: Server.Configuration(cacheRoot: cache.root, preload: false, listen: false), backend: backend, hooks: hooks)

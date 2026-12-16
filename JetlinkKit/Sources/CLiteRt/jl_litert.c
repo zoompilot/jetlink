@@ -1,4 +1,5 @@
 #include "jl_litert.h"
+#include "jl_strings.h"
 
 #include <dlfcn.h>
 #include <pthread.h>
@@ -29,10 +30,8 @@
 // called through a pointer of the vendored header's type, so a prototype that
 // differs from the header does not compile.
 #define JL_LITERT_FUNCTIONS(X)                                \
-  X(LiteRtGetStatusString)                                    \
-  X(LiteRtGetDefaultLogger)                                   \
-  X(LiteRtSetMinLoggerSeverity)                               \
   X(LiteRtCreateEnvironment)                                  \
+  X(LiteRtDestroyEnvironment)                                 \
   X(LiteRtGetNumAccelerators)                                 \
   X(LiteRtGetAccelerator)                                     \
   X(LiteRtGetAcceleratorName)                                 \
@@ -70,16 +69,35 @@
   X(LiteRtDestroyTensorBuffer)                                \
   X(LiteRtRunCompiledModel)
 
+// The ones a library may lack, and the shim does without: LiteRT's Linux
+// build keeps these to itself (export_litert_runtime_only_linux.lds lists
+// them as local), where the Mac's and Android's export them. Without them a
+// failure is named by its status code, and LiteRT's log stays at its default
+// level.
+#define JL_LITERT_OPTIONAL(X)   \
+  X(LiteRtGetStatusString)      \
+  X(LiteRtGetDefaultLogger)     \
+  X(LiteRtSetMinLoggerSeverity)
+
 static struct {
 #define JL_FIELD(name) __typeof__(&name) name;
   JL_LITERT_FUNCTIONS(JL_FIELD)
+  JL_LITERT_OPTIONAL(JL_FIELD)
 #undef JL_FIELD
 } lrt;
 
 static pthread_mutex_t opening = PTHREAD_MUTEX_INITIALIZER;
 static LiteRtEnvironment environment;
+// The directory LiteRT was opened from, NULL for the loader's path: kept for
+// the life of the process, as the environment is.
+static char *runtime_dir;
 
 struct jl_litert_model {
+  // A model for an NPU's own environment, NULL for the process's.
+  LiteRtEnvironment environment;
+  // The directory that environment keeps the NPU's compiled model in, which
+  // outlives it.
+  char *npu_cache_dir;
   LiteRtModel model;
   LiteRtOptions options;
   LiteRtCompiledModel compiled;
@@ -95,7 +113,7 @@ static LiteRtTensorBuffer handle(jl_litert_buffer *buffer) {
   return (LiteRtTensorBuffer)buffer;
 }
 
-static char *copy(const char *s) {
+char *jl_copy(const char *s) {
   size_t n = strlen(s) + 1;
   char *out = malloc(n);
   if (out != NULL) {
@@ -104,7 +122,7 @@ static char *copy(const char *s) {
   return out;
 }
 
-static char *format(const char *fmt, ...) {
+char *jl_format(const char *fmt, ...) {
   va_list args;
   va_start(args, fmt);
   int n = vsnprintf(NULL, 0, fmt, args);
@@ -124,8 +142,16 @@ static char *take(LiteRtStatus status, const char *call) {
   if (status == kLiteRtStatusOk) {
     return NULL;
   }
-  char *message = format("%s failed: %s", call, lrt.LiteRtGetStatusString(status));
-  return message != NULL ? message : copy("LiteRT failed");
+  char *message = lrt.LiteRtGetStatusString != NULL ? jl_format("%s failed: %s", call, lrt.LiteRtGetStatusString(status))
+                                                    : jl_format("%s failed: LiteRT status %d", call, (int)status);
+  return message != NULL ? message : jl_copy("LiteRT failed");
+}
+
+// LiteRT's log at `severity` and above, where the library lets it be set.
+static void log_from(LiteRtLogSeverity severity) {
+  if (lrt.LiteRtGetDefaultLogger != NULL && lrt.LiteRtSetMinLoggerSeverity != NULL) {
+    lrt.LiteRtSetMinLoggerSeverity(lrt.LiteRtGetDefaultLogger(), severity);
+  }
 }
 
 // Calls LiteRT's `name` and returns what went wrong, if anything.
@@ -148,11 +174,11 @@ char *jl_litert_open(const char *directory) {
     return NULL;
   }
   bool named = directory != NULL && directory[0] != '\0';
-  char *path = named ? format("%s/%s", directory, JL_LITERT_LIBRARY) : copy(JL_LITERT_LIBRARY);
+  char *path = named ? jl_format("%s/%s", directory, JL_LITERT_LIBRARY) : jl_copy(JL_LITERT_LIBRARY);
   void *library = path != NULL ? dlopen(path, RTLD_NOW | RTLD_LOCAL) : NULL;
   if (library == NULL) {
     const char *why = dlerror();
-    char *error = format("cannot open %s: %s", path != NULL ? path : JL_LITERT_LIBRARY, why != NULL ? why : "not found");
+    char *error = jl_format("cannot open %s: %s", path != NULL ? path : JL_LITERT_LIBRARY, why != NULL ? why : "not found");
     free(path);
     pthread_mutex_unlock(&opening);
     return error;
@@ -167,8 +193,11 @@ char *jl_litert_open(const char *directory) {
   }
   JL_LITERT_FUNCTIONS(JL_LOAD)
 #undef JL_LOAD
+#define JL_LOAD_OPTIONAL(name) lrt.name = (__typeof__(&name))dlsym(library, #name);
+  JL_LITERT_OPTIONAL(JL_LOAD_OPTIONAL)
+#undef JL_LOAD_OPTIONAL
   if (missing != NULL) {
-    char *error = format("%s has no %s: not the LiteRT 2.2.0 jetlink was built against", path, missing);
+    char *error = jl_format("%s has no %s: not the LiteRT 2.2.0 jetlink was built against", path, missing);
     free(path);
     dlclose(library);
     memset(&lrt, 0, sizeof(lrt));
@@ -178,12 +207,11 @@ char *jl_litert_open(const char *directory) {
   free(path);
 
   // LiteRT's info lines are a few per model load; warnings and errors stay.
-  lrt.LiteRtSetMinLoggerSeverity(lrt.LiteRtGetDefaultLogger(), kLiteRtLogSeverityWarning);
+  log_from(kLiteRtLogSeverityWarning);
 
   // The GPU accelerator is a library of its own, which LiteRT opens from the
-  // runtime library directory. The CPU and the GPU only: an NPU's dispatch
-  // libraries are looked for otherwise, and none ship with jetlink yet.
-  static char *runtime_dir;
+  // runtime library directory. The CPU and the GPU only: a model for an NPU
+  // gets an environment of its own (npu_environment).
   LiteRtEnvOption options[2];
   int n_options = 0;
   options[n_options].tag = kLiteRtEnvOptionTagAutoRegisterAccelerators;
@@ -191,8 +219,7 @@ char *jl_litert_open(const char *directory) {
   options[n_options].value.int_value = kLiteRtHwAcceleratorCpu | kLiteRtHwAcceleratorGpu;
   n_options++;
   if (named) {
-    // kept for the life of the process, as the environment is
-    runtime_dir = copy(directory);
+    runtime_dir = jl_copy(directory);
     options[n_options].tag = kLiteRtEnvOptionTagRuntimeLibraryDir;
     options[n_options].value.type = kLiteRtAnyTypeString;
     options[n_options].value.str_value = runtime_dir;
@@ -212,7 +239,7 @@ char *jl_litert_accelerators(int *hardware, char *names, size_t names_cap) {
     names[0] = '\0';
   }
   if (environment == NULL) {
-    return copy("LiteRT is not open");
+    return jl_copy("LiteRT is not open");
   }
   LiteRtParamIndex count = 0;
   TRY(LiteRtGetNumAccelerators, environment, &count);
@@ -237,7 +264,7 @@ char *jl_litert_accelerators(int *hardware, char *names, size_t names_cap) {
 // litert_cpu_options.cc write the same). `options` takes the text.
 static char *add_toml(LiteRtOptions options, const char *identifier, char *toml) {
   if (toml == NULL) {
-    return copy("out of memory");
+    return jl_copy("out of memory");
   }
   LiteRtOpaqueOptions opaque = NULL;
   char *error = take(lrt.LiteRtCreateOpaqueOptions(identifier, toml, free, &opaque), "LiteRtCreateOpaqueOptions");
@@ -286,13 +313,13 @@ static const char gpu_backend[] = "";
 // slowly; Metal writes no such cache.
 static char *gpu_toml(const jl_litert_options *o) {
   if (o->cache_dir == NULL || o->cache_key == NULL) {
-    return format("precision = %d\n%s", kLiteRtDelegatePrecisionFp16, gpu_backend);
+    return jl_format("precision = %d\n%s", kLiteRtDelegatePrecisionFp16, gpu_backend);
   }
   char *dir = escaped(o->cache_dir);
   char *key = escaped(o->cache_key);
   char *toml = NULL;
   if (dir != NULL && key != NULL) {
-    toml = format(
+    toml = jl_format(
         "precision = %d\n%sserialization_dir = \"%s\"\nmodel_cache_key = \"%s\"\nserialize_program_cache = true\n"
         "cache_only_compiled_programs = true\n",
         kLiteRtDelegatePrecisionFp16, gpu_backend, dir, key);
@@ -303,7 +330,41 @@ static char *gpu_toml(const jl_litert_options *o) {
 }
 
 static char *cpu_toml(int threads) {
-  return format("num_threads = %d\n", threads);
+  return jl_format("num_threads = %d\n", threads);
+}
+
+// Google Tensor's NPU held at high performance, the mode for low-latency
+// interactive work (litert_google_tensor_options_type.h); its runtime ignores
+// it before the phone's southbound API 0.18. The plugin's compile options are
+// not set: the compiler in the phone's system takes none from an app.
+static char *google_tensor_toml(void) {
+  return jl_format("performance_mode = %d\n", 3);
+}
+
+// An environment for one model on an NPU: LiteRT finds the vendor's dispatch
+// library and compiler plugin in the directory it was opened from, and keeps
+// the model it compiles in `cache_dir`, where the next load finds it. LiteRT
+// keys that copy by the model's bytes, the options and the phone's build
+// fingerprint, so a system update compiles again.
+static char *npu_environment(const char *cache_dir, LiteRtEnvironment *out) {
+  if (runtime_dir == NULL) {
+    return jl_copy("an NPU's libraries are looked for in the directory LiteRT was opened from, and it was opened from the loader's path");
+  }
+  LiteRtEnvOption options[] = {
+      {kLiteRtEnvOptionTagAutoRegisterAccelerators, {.type = kLiteRtAnyTypeInt}},
+      {kLiteRtEnvOptionTagRuntimeLibraryDir, {.type = kLiteRtAnyTypeString, .str_value = runtime_dir}},
+      {kLiteRtEnvOptionTagDispatchLibraryDir, {.type = kLiteRtAnyTypeString, .str_value = runtime_dir}},
+      {kLiteRtEnvOptionTagCompilerPluginLibraryDir, {.type = kLiteRtAnyTypeString, .str_value = runtime_dir}},
+      {kLiteRtEnvOptionTagCompilerCacheDir, {.type = kLiteRtAnyTypeString, .str_value = cache_dir}},
+  };
+  options[0].value.int_value = kLiteRtHwAcceleratorCpu | kLiteRtHwAcceleratorGpu | kLiteRtHwAcceleratorNpu;
+  TRY(LiteRtCreateEnvironment, (int)(sizeof(options) / sizeof(options[0])), options, out);
+  return NULL;
+}
+
+// The environment `model` runs in.
+static LiteRtEnvironment environment_of(const jl_litert_model *model) {
+  return model->environment != NULL ? model->environment : environment;
 }
 
 // ONNX's numbering, which the Swift side's ElementType uses; 0 for a type it
@@ -338,6 +399,10 @@ void jl_litert_model_release(jl_litert_model *model) {
   if (model->model != NULL) {
     lrt.LiteRtDestroyModel(model->model);
   }
+  if (model->environment != NULL) {
+    lrt.LiteRtDestroyEnvironment(model->environment);
+  }
+  free(model->npu_cache_dir);
   free(model->names);
   free(model->types);
   free(model);
@@ -349,7 +414,7 @@ static char *describe(jl_litert_model *m) {
   LiteRtParamIndex signatures = 0;
   TRY(LiteRtGetNumModelSignatures, m->model, &signatures);
   if (signatures == 0) {
-    return copy("the model has no signature");
+    return jl_copy("the model has no signature");
   }
   LiteRtSignature signature = NULL;
   TRY(LiteRtGetModelSignature, m->model, 0, &signature);
@@ -361,7 +426,7 @@ static char *describe(jl_litert_model *m) {
   m->names = calloc(n_in + n_out + 1, sizeof(char *));
   m->types = calloc(n_in + n_out + 1, sizeof(LiteRtRankedTensorType));
   if (m->names == NULL || m->types == NULL) {
-    return copy("out of memory");
+    return jl_copy("out of memory");
   }
   for (size_t i = 0; i < n_in + n_out; i++) {
     bool output = i >= n_in;
@@ -377,7 +442,7 @@ static char *describe(jl_litert_model *m) {
     LiteRtTensorTypeId id = kLiteRtUnrankedTensorType;
     TRY(LiteRtGetTensorTypeId, tensor, &id);
     if (id != kLiteRtRankedTensorType) {
-      return format("%s has no fixed rank; jetlink builds fixed-shape engines", m->names[i]);
+      return jl_format("%s has no fixed rank; jetlink builds fixed-shape engines", m->names[i]);
     }
     TRY(LiteRtGetRankedTensorType, tensor, &m->types[i]);
   }
@@ -385,13 +450,25 @@ static char *describe(jl_litert_model *m) {
 }
 
 static char *compile(jl_litert_model *m, const char *path, const jl_litert_options *o) {
-  TRY(LiteRtCreateModelFromFile, environment, path, &m->model);
-  char *error = describe(m);
+  char *error = NULL;
+  if (o->npu_cache_dir != NULL) {
+    m->npu_cache_dir = jl_copy(o->npu_cache_dir);
+    error = m->npu_cache_dir != NULL ? npu_environment(m->npu_cache_dir, &m->environment) : jl_copy("out of memory");
+    if (error != NULL) {
+      return error;
+    }
+  }
+  TRY(LiteRtCreateModelFromFile, environment_of(m), path, &m->model);
+  error = describe(m);
   if (error != NULL) {
     return error;
   }
   TRY(LiteRtCreateOptions, &m->options);
-  TRY(LiteRtSetOptionsHardwareAccelerators, m->options, o->gpu ? kLiteRtHwAcceleratorGpu : kLiteRtHwAcceleratorCpu);
+  LiteRtHwAcceleratorSet hardware = o->gpu ? kLiteRtHwAcceleratorGpu : kLiteRtHwAcceleratorCpu;
+  if (o->npu_cache_dir != NULL) {
+    hardware |= kLiteRtHwAcceleratorNpu;
+  }
+  TRY(LiteRtSetOptionsHardwareAccelerators, m->options, hardware);
   if (o->gpu) {
     // LrtGetGpuOptionsIdentifier()
     error = add_toml(m->options, "gpu_options", gpu_toml(o));
@@ -399,21 +476,34 @@ static char *compile(jl_litert_model *m, const char *path, const jl_litert_optio
     // LrtGetCpuOptionsIdentifier()
     error = add_toml(m->options, "xnnpack", cpu_toml(o->cpu_threads));
   }
+  if (error == NULL && o->npu_cache_dir != NULL) {
+    // LrtGoogleTensorOptionsGetIdentifier()
+    error = add_toml(m->options, "google_tensor", google_tensor_toml());
+  }
   if (error != NULL) {
     return error;
   }
-  TRY(LiteRtCreateCompiledModel, environment, m->model, m->options, &m->compiled);
-  return NULL;
+  // The log is the only word of why an NPU's plugin could not take a model,
+  // so a compile for one says what it does there, partitions and all.
+  bool npu = o->npu_cache_dir != NULL;
+  if (npu) {
+    log_from(kLiteRtLogSeverityInfo);
+  }
+  LiteRtStatus status = lrt.LiteRtCreateCompiledModel(environment_of(m), m->model, m->options, &m->compiled);
+  if (npu) {
+    log_from(kLiteRtLogSeverityWarning);
+  }
+  return take(status, "LiteRtCreateCompiledModel");
 }
 
 char *jl_litert_model_create(const char *path, const jl_litert_options *options, jl_litert_model **out) {
   *out = NULL;
   if (environment == NULL) {
-    return copy("LiteRT is not open");
+    return jl_copy("LiteRT is not open");
   }
   jl_litert_model *model = calloc(1, sizeof(jl_litert_model));
   if (model == NULL) {
-    return copy("out of memory");
+    return jl_copy("out of memory");
   }
   char *error = compile(model, path, options);
   if (error != NULL) {
@@ -447,7 +537,7 @@ char *jl_litert_model_io_info(const jl_litert_model *model, int output, size_t i
                               int *elem_type, int64_t *dims, size_t dims_cap, size_t *rank) {
   ptrdiff_t i = slot(model, output, index);
   if (i < 0) {
-    return copy("no such input or output");
+    return jl_copy("no such input or output");
   }
   if (name_cap > 0) {
     strncpy(name, model->names[i], name_cap - 1);
@@ -472,22 +562,39 @@ static char *requirements(const jl_litert_model *model, int output, size_t index
   return NULL;
 }
 
-char *jl_litert_model_input_host(const jl_litert_model *model, size_t index, int *host) {
+char *jl_litert_model_input_hardware(const jl_litert_model *model, size_t index, int *hardware) {
+  *hardware = JL_LITERT_CPU;
   if (slot(model, 0, index) < 0) {
-    return copy("no such input");
+    return jl_copy("no such input");
   }
   LiteRtTensorBufferRequirements req = NULL;
   char *error = requirements(model, 0, index, &req);
   if (error != NULL) {
     return error;
   }
+  // The first type the accelerator lists is the one it reads best; with
+  // none, LiteRT treats the input as the CPU's.
   int n = 0;
   TRY(LiteRtGetNumTensorBufferRequirementsSupportedBufferTypes, req, &n);
-  LiteRtTensorBufferType preferred = kLiteRtTensorBufferTypeUnknown;
+  LiteRtTensorBufferType type = kLiteRtTensorBufferTypeHostMemory;
   if (n > 0) {
-    TRY(LiteRtGetTensorBufferRequirementsSupportedTensorBufferType, req, 0, &preferred);
+    TRY(LiteRtGetTensorBufferRequirementsSupportedTensorBufferType, req, 0, &type);
   }
-  *host = preferred == kLiteRtTensorBufferTypeHostMemory ? 1 : 0;
+  switch (type) {
+    case kLiteRtTensorBufferTypeAhwb:
+    case kLiteRtTensorBufferTypeIon:
+    case kLiteRtTensorBufferTypeDmaBuf:
+    case kLiteRtTensorBufferTypeFastRpc:
+      *hardware = JL_LITERT_NPU;
+      break;
+    case kLiteRtTensorBufferTypeHostMemory:
+    case kLiteRtTensorBufferTypeUnknown:
+      *hardware = JL_LITERT_CPU;
+      break;
+    default:
+      *hardware = JL_LITERT_GPU;
+      break;
+  }
   return NULL;
 }
 
@@ -496,7 +603,7 @@ char *jl_litert_buffer_wrap(jl_litert_model *model, int output, size_t index, vo
   *out = NULL;
   ptrdiff_t i = slot(model, output, index);
   if (i < 0) {
-    return copy("no such input or output");
+    return jl_copy("no such input or output");
   }
   LiteRtTensorBuffer buffer = NULL;
   TRY(LiteRtCreateTensorBufferFromHostMemory, &model->types[i], data, nbytes, NULL, &buffer);
@@ -504,19 +611,19 @@ char *jl_litert_buffer_wrap(jl_litert_model *model, int output, size_t index, vo
   return NULL;
 }
 
-char *jl_litert_buffer_create(jl_litert_model *model, size_t index, jl_litert_buffer **out) {
+char *jl_litert_buffer_create(jl_litert_model *model, int output, size_t index, jl_litert_buffer **out) {
   *out = NULL;
-  ptrdiff_t i = slot(model, 0, index);
+  ptrdiff_t i = slot(model, output, index);
   if (i < 0) {
-    return copy("no such input");
+    return jl_copy("no such input or output");
   }
   LiteRtTensorBufferRequirements req = NULL;
-  char *error = requirements(model, 0, index, &req);
+  char *error = requirements(model, output, index, &req);
   if (error != NULL) {
     return error;
   }
   LiteRtTensorBuffer buffer = NULL;
-  TRY(LiteRtCreateManagedTensorBufferFromRequirements, environment, &model->types[i], req, &buffer);
+  TRY(LiteRtCreateManagedTensorBufferFromRequirements, environment_of(model), &model->types[i], req, &buffer);
   error = jl_litert_buffer_write((jl_litert_buffer *)buffer, NULL, 0);
   if (error != NULL) {
     lrt.LiteRtDestroyTensorBuffer(buffer);
@@ -531,7 +638,7 @@ char *jl_litert_buffer_create(jl_litert_model *model, size_t index, jl_litert_bu
 static char *lock(LiteRtTensorBuffer buffer, LiteRtTensorBufferLockMode mode, size_t nbytes, void **host, size_t *size) {
   TRY(LiteRtGetTensorBufferPackedSize, buffer, size);
   if (nbytes != 0 && nbytes != *size) {
-    return format("a copy of %zu bytes for a tensor of %zu", nbytes, *size);
+    return jl_format("a copy of %zu bytes for a tensor of %zu", nbytes, *size);
   }
   TRY(LiteRtLockTensorBuffer, buffer, host, mode);
   return NULL;

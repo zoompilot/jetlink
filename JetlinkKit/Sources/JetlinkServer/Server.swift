@@ -37,7 +37,7 @@ public struct DialTarget: Sendable, Equatable, CustomStringConvertible {
 /// The jetlink server over TCP: a listener, one comma at a time, and the
 /// engine host they share. The Swift form of `server/main.py`'s `_serve`.
 ///
-/// One difference from the Python: a new connection takes over from the one
+/// Unlike the Python server, a new connection takes over from the one
 /// being served instead of waiting behind it. A comma only ever has one
 /// connection open, so a second one means the first is dead (a pulled cable
 /// the keepalive has not noticed yet), and the reconnect must not wait for it.
@@ -46,7 +46,7 @@ public struct DialTarget: Sendable, Equatable, CustomStringConvertible {
 /// USB gadget. Over a USB network link the comma listens and the phone dials
 /// it, so an accepted connection on the comma is the proof of a phone. A
 /// dialed connection is served the same way, and the listener stays open
-/// beside it for benches and a Mac on the LAN. The server can be the USB host
+/// beside it for test tools and a Mac on the LAN. The server can be the USB host
 /// instead, as the Python server is with `--transport usb`: it opens the
 /// gadget's vendor interface whenever the comma is on the bus.
 ///
@@ -187,16 +187,19 @@ public final class Server: @unchecked Sendable {
     thread.start()
   }
 
-  /// Whether the listener is still accepting. iOS takes a suspended app's
-  /// listening socket away, so the app asks this when it comes back.
-  public var isListening: Bool {
+  /// Whether a listener is open, for the tests. Not whether it accepts: iOS
+  /// can leave a suspended app's socket defunct with nothing for `poll` to
+  /// see, so the app reopens on every return instead of asking this.
+  var isListening: Bool {
     lock.lock()
     defer { lock.unlock() }
     return listener != nil
   }
 
-  /// Listens again after the old socket was taken away. The engine stays loaded.
+  /// Listens again after the old socket was taken away. The engine stays
+  /// loaded. A server configured not to listen stays that way.
   public func reopenListener() throws {
+    guard configuration.listen else { return }
     lock.lock()
     let old = listener
     let isStopped = stopped
@@ -359,6 +362,9 @@ public final class Server: @unchecked Sendable {
     _ = hooks.gadgetIdle?(.disconnected)
     gadget?.sessionEnded()
     log.info("client disconnected: \(reason)")
+    if let summary = session.summary {
+      log.info("the session with \(session.who) served \(summary)")
+    }
     if isCurrent && !isStopped {
       setLink(LinkEvent(state: .disconnected, detail: reason, peer: nil))
     }
@@ -552,12 +558,14 @@ public final class Server: @unchecked Sendable {
 
   private var lastTick = ProcessInfo.processInfo.systemUptime
 
-  /// A frame summary a second while a comma is connected and sending. The
-  /// window is the time since the last tick, so no frame falls between two.
+  /// A frame summary a second while a comma is connected and sending, and
+  /// between sessions a warm run for an engine that cools. The window is the
+  /// time since the last tick, so no frame falls between two.
   private func tick() {
     let now = ProcessInfo.processInfo.systemUptime
     let window = now - lastTick
     lastTick = now
+    host.warmIfIdle(now: now)
     lock.lock()
     let connected = link.state == .connected
     let frames = current?.session.frames ?? 0

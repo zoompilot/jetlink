@@ -37,14 +37,37 @@ struct Request: Equatable {
   let sha256: String
   let nbytes: Int64
   let frameSkip: Int
+  /// The comma has not got the model either: this server may download it
+  /// (`ModelFetching`) rather than answer need_upload.
+  let fetch: Bool
+  /// The catalog ref the comma knows the model by, when it knows one.
+  let ref: String?
 
-  init(sha256: String, nbytes: Int64, frameSkip: Int) throws {
+  init(sha256: String, nbytes: Int64, frameSkip: Int, fetch: Bool = false, ref: String? = nil) throws {
     guard CacheLayout.isSHA256(sha256) else { throw HostError.invalid("model identity must be a lowercase SHA-256 digest") }
     guard nbytes >= 0, frameSkip > 0 else { throw HostError.invalid("invalid model size or frame skip") }
     self.sha256 = sha256
     self.nbytes = nbytes
     self.frameSkip = frameSkip
+    // an LFS object is an oid and a size: without the size there is nothing to ask for
+    self.fetch = fetch && nbytes > 0
+    self.ref = ref.flatMap { CacheLayout.isRef($0) ? $0 : nil }
   }
+}
+
+/// What downloads a model the comma asked for and neither end has: the
+/// control layer, which owns the downloads. Without one the server answers
+/// need_upload, as it always did, and the comma downloads the model itself.
+protocol ModelFetching: AnyObject, Sendable {
+  /// Download what `request` names, then prepare it if the comma still wants
+  /// it; `downloading` says whether that is under way.
+  func fetch(_ request: Request)
+  /// Bytes so far and the total of a download a comma waits on.
+  func downloading(_ sha256: String) -> (bytes: Int64, total: Int64)?
+  /// Could this server download a model now, as far as it can tell: the
+  /// hello's `fetches`, which a comma parked without this server goes by to
+  /// decide whether to fetch a new pick itself.
+  var canFetch: Bool { get }
 }
 
 package enum HostError: Error, CustomStringConvertible {
@@ -90,6 +113,10 @@ public final class EngineHost: @unchecked Sendable {
   var session: Session?
   /// A benchmark owns the engine: frames from a comma are answered NOT_READY.
   var benchmarking = false
+  /// When the comma last did something, a frame, a hello or the load it
+  /// asked for: `warmIfIdle` goes by it.
+  var lastSeenAt: TimeInterval = 0
+  private var warmFailed = false
   let frameStats = FrameStats()
   let log = ServerLog(category: "server")
 
@@ -104,11 +131,17 @@ public final class EngineHost: @unchecked Sendable {
   let hooks: ServerHooks
   /// `hooks.telemetry`, sampled off the frame path.
   let telemetry: TelemetrySampler
+  /// The model picked last, here or on the comma.
+  public let picks: PickStore
+  /// Downloads a model the comma lacks too; set once, by the control layer,
+  /// before the server starts.
+  weak var fetcher: (any ModelFetching)?
 
   public init(cache: ServerCache, hooks: ServerHooks = ServerHooks()) {
     self.cache = cache
     self.hooks = hooks
     telemetry = TelemetrySampler(source: hooks.telemetry)
+    picks = PickStore(layout: cache.layout)
   }
 
   deinit {
@@ -156,7 +189,10 @@ public final class EngineHost: @unchecked Sendable {
   private func snapshotLocked() -> EngineEvent {
     let (stage, frac, msg) = lastStage
     if let loaded {
-      return EngineEvent(state: .ready, sha256: loaded.sha256, detail: "", stage: nil, frac: 1, msg: msg, loadOnly: job?.loadOnly ?? false)
+      let accelerator = loaded.engine.accelerator
+      return EngineEvent(
+        state: .ready, sha256: loaded.sha256, detail: "", stage: nil, frac: 1, msg: msg, loadOnly: job?.loadOnly ?? false,
+        accelerator: accelerator.isEmpty ? nil : accelerator)
     }
     if let job, job.state == .building {
       return EngineEvent(
@@ -197,6 +233,9 @@ public final class EngineHost: @unchecked Sendable {
       // would read need_upload as an engine that is gone.
       return ["state": "building", "sha256": sha256, "chunk": chunk, "detail": "engine cached, not loaded yet"]
     }
+    if let (bytes, total) = fetcher?.downloading(sha256) {
+      return ["state": "downloading", "sha256": sha256, "chunk": chunk, "detail": EngineHost.downloading(bytes, total)]
+    }
     return ["state": "need_upload", "sha256": sha256, "chunk": chunk, "detail": "have \(modelBytes(sha256)) of the model"]
   }
 
@@ -221,28 +260,54 @@ public final class EngineHost: @unchecked Sendable {
       lock.unlock()
       return ready
     }
-    if let job, job.state == .building {
-      let status = statusLocked(request.sha256, frameSkip: request.frameSkip)
-      lock.unlock()
-      return status
-    }
+    let busy = job?.state == .building
     lock.unlock()
     let entry = cache.entry(request)
     let modelPath = cache.modelPath(request)
-    let spec = specOnDisk(entry, modelPath: modelPath, request: request)
-    if entry.exists, let spec {
+    let haveModel = modelComplete(modelPath, nbytes: request.nbytes)
+    let spec = busy ? nil : specOnDisk(entry, modelPath: modelPath, request: request)
+    if !busy, entry.exists, let spec {
       start(Job(sha256: request.sha256, loadOnly: true), request: request, entry: entry, modelPath: modelPath, spec: spec)
-    } else if modelComplete(modelPath, nbytes: request.nbytes) {
+    } else if !busy, haveModel {
       start(Job(sha256: request.sha256, loadOnly: false), request: request, entry: entry, modelPath: modelPath, spec: spec)
     } else {
       lock.lock()
       if let job, job.sha256 == request.sha256, job.state == .failed {
-        // Whatever failed has left the disk; what the client needs now is need_upload.
+        // Whatever failed has left the disk; what the client needs now is
+        // need_upload, or the download it asked for.
         self.job = nil
       }
       lock.unlock()
+      if request.fetch, !entry.exists, !haveModel {
+        // Neither end has it. A download needs no GPU, so it does not wait
+        // for a build to end; the controller prepares it when it lands
+        fetcher?.fetch(request)
+      }
     }
     return status(request.sha256, frameSkip: request.frameSkip)
+  }
+
+  /// A download a comma waited on has ended without the model. A session
+  /// still waiting for it hears need_upload now, and uploads the model or
+  /// fetches it itself, rather than wait out its build timeout.
+  func fetchEnded(_ sha256: String) {
+    waiting(for: sha256)?.engineUpdate()
+  }
+
+  /// A download's progress, to the session waiting on that model only.
+  func fetchProgress(_ sha256: String, _ frac: Double, bytes: Int64, total: Int64) {
+    waiting(for: sha256)?.progress("download", frac, EngineHost.downloading(bytes, total))
+  }
+
+  private func waiting(for sha256: String) -> Session? {
+    lock.lock()
+    let session = self.session
+    lock.unlock()
+    return session?.request?.sha256 == sha256 ? session : nil
+  }
+
+  static func downloading(_ bytes: Int64, _ total: Int64) -> String {
+    "downloading \(bytes >> 20) of \(total >> 20) MB"
   }
 
   private func readyStatus(_ loaded: Loaded) -> [String: Any] {
@@ -317,6 +382,9 @@ public final class EngineHost: @unchecked Sendable {
     do {
       // One engine resident at a time: a build needs the memory.
       unload()
+      // What the Neural Engine has compiled so far, to tell what this build or load adds.
+      NeuralEngineCache.forgetUntracked()
+      let neuralEngineBefore = NeuralEngineCache.bundles()
       var spec = spec
       if !job.loadOnly {
         spec = try buildJob(request, entry: entry, modelPath: modelPath, spec: spec)
@@ -348,9 +416,13 @@ public final class EngineHost: @unchecked Sendable {
       let loaded = try Ticker.during(interval: 1, Ticker.paced("warm", "warming up", took: 0, report: progressFn)) {
         try warm(warming, spec: ready)
       }
+      recordNeuralEngineCopies(entry, before: neuralEngineBefore)
+      cache.pruneStale(protect: entry.path)
       engine = nil
       lock.lock()
       self.loaded = loaded
+      lastSeenAt = ProcessInfo.processInfo.systemUptime
+      warmFailed = false
       job.state = .ready
       job.detail = ""
       lock.unlock()
@@ -393,6 +465,16 @@ public final class EngineHost: @unchecked Sendable {
   }
 
   private func buildJob(_ request: Request, entry: CacheEntry, modelPath: URL, spec: ModelSpec?) throws -> ModelSpec {
+    // Out of room part way, a build fails with CoreML's "MIL FileWriter"
+    // error: refuse one whose files cannot fit, and say what it takes.
+    let modelBytes = request.nbytes > 0 ? request.nbytes : Files.size(of: modelPath)
+    if let need = backend.storageNeed(modelBytes: modelBytes),
+      let free = Files.freeBytes(at: entry.path.deletingLastPathComponent()),
+      let short = need.shortfall(for: .prepare, free: free), short.blocking
+    {
+      log.warning("not building \(request.sha256.prefix(16)): \(short.message)")
+      throw HostError.failed(short.message)
+    }
     var spec = spec
     if spec == nil {
       progress("parse", 0, "reading model metadata", force: true)
@@ -402,6 +484,18 @@ public final class EngineHost: @unchecked Sendable {
     cache.prune(protect: entry.path)
     cache.sweepTemp()
     return spec!
+  }
+
+  /// The Neural Engine's compiled copies this build and load added, kept in
+  /// the artifact's sidecar so they go with it (NeuralEngineCache): gigabytes
+  /// that nothing else names. A copy CoreML reused adds nothing.
+  private func recordNeuralEngineCopies(_ entry: CacheEntry, before: Set<String>) {
+    let added = NeuralEngineCache.bundles().subtracting(before)
+    guard !added.isEmpty else { return }
+    var meta = Artifact.sidecar(entry.path)
+    let known = meta[NeuralEngineCache.sidecarKey] as? [String] ?? []
+    meta[NeuralEngineCache.sidecarKey] = Set(known).union(added).sorted()
+    try? Artifact.writeSidecar(entry.path, meta)
   }
 
   private func writeSpec(_ entry: CacheEntry, _ spec: ModelSpec) {
@@ -416,6 +510,14 @@ public final class EngineHost: @unchecked Sendable {
     try checkShapes(engine, spec: spec)
     let staging = try Staging.forModel(spec, engine: engine)
     // Warm on zeros, so the first real frame pays for nothing lazy.
+    try Self.stageZeros(staging, spec: spec)
+    let warmed = try engine.warm()
+    log.info("\(warmed)")
+    staging.reset()
+    return Loaded(sha256: spec.sha256, spec: spec, engine: engine, staging: staging)
+  }
+
+  private static func stageZeros(_ staging: any FrameStaging, spec: ModelSpec) throws {
     let warped = [UInt8](repeating: 0, count: spec.warpedBytes)
     let packed = [Float](repeating: 0, count: spec.packedCount)
     try warped.withUnsafeBytes { w in
@@ -423,10 +525,46 @@ public final class EngineHost: @unchecked Sendable {
         try staging.stage(warped: w.baseAddress!, packed: p.baseAddress!)
       }
     }
-    let warmed = try engine.warm()
-    log.info("\(warmed)")
-    staging.reset()
-    return Loaded(sha256: spec.sha256, spec: spec, engine: engine, staging: staging)
+  }
+
+  // MARK: keeping warm between sessions
+
+  /// Warm runs start this long after the comma was last seen: a joined comma
+  /// that hears nothing for 0.2 s hands back, so it has left, and a run on
+  /// zeros stays out of a drive's history. A hello waits out the gap too; a
+  /// first frame that does queue behind a warm run is one the comma forgives
+  /// (model_state.SETTLING_FRAMES). Equal to the frame path's own keep-warm
+  /// (CPUKeepWarm.idleSeconds), so the engine never goes cold between a
+  /// hand-back and the rejoin that follows it.
+  static let warmIdleAfter: TimeInterval = 1
+  /// And stop this long after, unless a comma is still connected: a parked
+  /// comma should not cost the battery all night, but a connected one backing
+  /// off between rejoins is mid-drive, and a cold engine's first frame is
+  /// ~100 ms on an iPad.
+  static let warmFor: TimeInterval = 120
+
+  /// One run on zeros between sessions, at the server's tick, so the next
+  /// join's first frame finds an accelerator that cools when idle awake: a
+  /// Neural Engine left idle for 20 to 60 s takes 67 to 123 ms on that frame
+  /// against about 30 after it, and the comma holds a frame past 46 ms.
+  /// Returns whether it ran.
+  @discardableResult
+  func warmIfIdle(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    let idle = now - lastSeenAt
+    guard let loaded, loaded.engine.coolsWhenIdle, !benchmarking, !warmFailed,
+      idle >= Self.warmIdleAfter, session != nil || idle <= Self.warmFor
+    else { return false }
+    do {
+      try Self.stageZeros(loaded.staging, spec: loaded.spec)
+      try loaded.engine.runIdle()
+    } catch {
+      warmFailed = true
+      log.error("stopped keeping the engine warm between sessions: \(String(describing: error))")
+    }
+    loaded.staging.reset()
+    return !warmFailed
   }
 
   /// Release the engine on a client's say-so.

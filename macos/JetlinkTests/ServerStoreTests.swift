@@ -17,12 +17,23 @@ struct ServerStoreTests {
     let suite = "io.zoompilot.jetlink.tests.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
-    for stored in ["tinygrad", "ane", "", "nonsense"] {
+    for stored in ["tinygrad", "", "nonsense"] {
       defaults.set(stored, forKey: AppSettings.Key.backend)
       #expect(AppSettings(defaults: defaults).backend == .auto, "stored \(stored)")
     }
     defaults.set("coreml", forKey: AppSettings.Key.backend)
     #expect(AppSettings(defaults: defaults).backend == .coreml)
+  }
+
+  /// Keeping a closed Mac awake is opt-in.
+  @MainActor @Test func lidClosedKeepAwakeIsOffUntilChosen() throws {
+    let suite = "io.zoompilot.jetlink.tests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let settings = AppSettings(defaults: defaults)
+    #expect(!settings.keepAwakeLidClosed)
+    settings.keepAwakeLidClosed = true
+    #expect(AppSettings(defaults: defaults).keepAwakeLidClosed)
   }
 
   /// The scheme's test action passes -startServerOnLaunch NO, so the app
@@ -45,14 +56,29 @@ struct ServerStoreTests {
     #expect(configuration.port == 5601)
   }
 
+  @MainActor @Test func tcpIsOnlyTheDeveloperSwitch() throws {
+    let suite = "io.zoompilot.jetlink.tests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    // What the removed Connection picker stored stays behind and means USB.
+    defaults.set("tcp", forKey: "transport")
+    #expect(AppSettings(defaults: defaults).transport == .usb)
+    defaults.set("tcp", forKey: AppSettings.Key.developerTransport)
+    #expect(AppSettings(defaults: defaults).transport == .tcp)
+  }
+
   @Test(arguments: [
-    (BackendChoice.auto, OrtProfile.ane),
+    (BackendChoice.auto, OrtProfile.aneBoth),
+    (BackendChoice.ane, OrtProfile.ane),
+    (BackendChoice.aneBoth, OrtProfile.aneBoth),
     (BackendChoice.coreml, OrtProfile.coreml),
   ])
   func backendMapping(choice: BackendChoice, profile: OrtProfile) {
     let backend = ServerStore.backend(for: choice)
     #expect(backend.profile == profile)
     #expect(backend.keepAlive && backend.keepCPUWarm)
+    let quiet = ServerStore.backend(for: choice, keepGPUAwake: false, keepCPUWarm: false)
+    #expect(!quiet.keepAlive && !quiet.keepCPUWarm)
   }
 
   @Test func logLinesReadLikePythons() throws {
@@ -78,9 +104,9 @@ struct ServerStoreTests {
     defer { defaults.removePersistentDomain(forName: suite) }
     let cache = FileManager.default.temporaryDirectory.appending(path: "jetlink-store-\(UUID().uuidString)", directoryHint: .isDirectory)
     defer { try? FileManager.default.removeItem(at: cache) }
+    defaults.set("tcp", forKey: AppSettings.Key.developerTransport)
+    defaults.set(Int.random(in: 50_000..<60_000), forKey: AppSettings.Key.tcpPort)
     let settings = AppSettings(defaults: defaults)
-    settings.transport = .tcp
-    settings.tcpPort = Int.random(in: 50_000..<60_000)
     settings.cacheDirectory = cache
     let store = ServerStore(settings: settings, logs: LogBuffer(), logFile: nil)
     try await store.startIfNeeded()

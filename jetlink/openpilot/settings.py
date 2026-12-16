@@ -4,8 +4,9 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of jetlink and is licensed under the MIT License.
 See the LICENSE file in the root directory for more details.
 
-The two settings every jetlink process reads, straight off openpilot's params
-files: the Accelerator Link setting and whether the car is parked.
+The settings jetlink reads straight off openpilot's params files: the Jetlink
+setting and whether the car is parked, which every process reads, and whether
+the owner charges an iPhone.
 
 The owner cannot construct openpilot's Params: it imports swaglog, which costs
 28 MB and brings numpy, capnp and zmq with it. So the fork's adapter says where
@@ -26,7 +27,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from jetlink.openpilot.interface import MODES, Keys
+from jetlink.openpilot.interface import MODES, PORT_MODES, Keys
 
 
 class FileParams:
@@ -75,10 +76,15 @@ class Settings:
     self._watched = {k: str(params.path(k)) for k in watched if k}
 
   def mode(self) -> str:
-    """Accelerator Link, one of MODES. Unset or unreadable is 'off'; manager
+    """The Jetlink setting, one of MODES. Unset or unreadable is 'off'; manager
     writes the default before anything runs."""
     index = self.params.get_int(self.keys.link)
     return MODES[index] if index is not None and 0 <= index < len(MODES) else 'off'
+
+  def holds_port(self, mode: str | None = None) -> bool:
+    """Does the setting take the comma's USB port (USB or iOS)? Off and Wi-Fi
+    leave it alone. `mode` is the setting when the caller has read it already."""
+    return (self.mode() if mode is None else mode) in PORT_MODES
 
   def offroad(self) -> bool:
     """Is the car parked? The owner runs onroad too, to keep hold of the gadget,
@@ -87,10 +93,20 @@ class Settings:
     value = self.params.get_bool(self.keys.offroad)
     return True if value is None else value
 
+  def charge_phone(self) -> bool:
+    """Is an iPhone on a direct cable asked to charge from the comma? Off when
+    the param is unset or the fork declares none."""
+    key = self.keys.charge_phone
+    return bool(key) and self.params.get_bool(key) is True
+
   def marks(self) -> dict[str, int]:
     """When each watched param last changed, by key; 0 for one that is unset."""
+    return self._marks(self._watched)
+
+  @staticmethod
+  def _marks(watched: dict[str, str]) -> dict[str, int]:
     out = {}
-    for key, path in self._watched.items():
+    for key, path in watched.items():
       try:
         out[key] = os.stat(path).st_mtime_ns
       except OSError:

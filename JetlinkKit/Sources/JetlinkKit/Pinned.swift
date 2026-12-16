@@ -7,7 +7,7 @@
 /// tested against these, and the Python tests that this file is current.
 public enum Pinned {
   /// jetlink.__version__
-  public static let productVersion: String = "0.8.0"
+  public static let productVersion: String = "0.11.1"
   /// jetlink.protocol.MAGIC
   public static let magic: UInt32 = 0x4B4E_4C4A
   /// jetlink.protocol.VERSION
@@ -24,6 +24,20 @@ public enum Pinned {
   public static let inferRespSize: Int = 20
   /// jetlink.transport.base.MAX_MESSAGE
   public static let maxMessage: Int = 16777216
+  /// jetlink.protocol.DATAGRAM_MAGIC
+  public static let datagramMagic: UInt32 = 0x4D52_464A
+  /// jetlink.protocol.DATAGRAM_HEADER_SIZE
+  public static let datagramHeaderSize: Int = 20
+  /// jetlink.protocol.DATAGRAM_PAYLOAD
+  public static let datagramPayload: Int = 65000
+  /// jetlink.protocol.FRAME_PART_SIZE
+  public static let framePartSize: Int = 16
+  /// jetlink.protocol.FRAME_PIECE_SIZE
+  public static let framePieceSize: Int = 8
+  /// jetlink.protocol.FRAME_PART_MAX_PIECES
+  public static let framePartMaxPieces: Int = 64
+  /// jetlink.protocol.FRAME_PART_RESTART
+  public static let framePartRestart: UInt32 = 1
   /// jetlink.transport.tcp.DEFAULT_PORT
   public static let defaultPort: UInt16 = 5599
   /// jetlink.protocol.Msg
@@ -44,12 +58,17 @@ public enum Pinned {
     ("PONG", 16),
     ("SHUTDOWN_REQ", 17),
     ("SHUTDOWN_RESP", 18),
+    ("LEAVE", 19),
+    ("FRAME_PART", 20),
+    ("FRAME_SUM", 21),
+    ("FRAME_SUM_RESP", 22),
   ]
   /// jetlink.protocol.Flag
   public static let flags: [(name: String, value: UInt32)] = [
     ("RESET_QUEUES", 1),
     ("WANT_STATE", 2),
     ("WANT_HIDDEN", 4),
+    ("FRAME_PRELOADED", 8),
     ("PADDED", 128),
   ]
   /// jetlink.protocol.Status
@@ -78,6 +97,8 @@ public enum Pinned {
   ]
   /// jetlink.transport.tcp.CABLE_ADDRESS
   public static let cableAddress: String = "192.168.60.1"
+  /// jetlink.protocol.LEAVE_REASONS
+  public static let leaveReasons: [String] = ["behind", "lost", "stopped", "provisioned"]
   /// jetlink.spec.MODEL_RUN_FREQ
   public static let modelRunFrequency: Int = 20
   /// jetlink.spec.MODEL_CONTEXT_FREQ
@@ -86,6 +107,12 @@ public enum Pinned {
   public static let defaultFrameSkip: Int = 4
   /// jetlink.spec.CHUNK
   public static let uploadChunk: Int = 4194304
+  /// jetlink.spec.STATEFUL_INPUTS
+  public static let statefulInputs: [String] = ["action_t", "desire", "new_img", "traffic_convention"]
+  /// jetlink.spec.QUEUED_INPUTS
+  public static let queuedInputs: [String] = ["action_t", "big_img", "desire_pulse", "features_buffer", "img", "traffic_convention"]
+  /// jetlink.spec.MAX_EXTRA_ELEMENTS
+  public static let maxExtraElements: Int = 64
   /// JetlinkKit/Scripts/fixture-pins.txt: onnxruntime
   public static let onnxruntimeVersion: String = "1.29.0"
 }
