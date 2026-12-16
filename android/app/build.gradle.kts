@@ -106,23 +106,12 @@ val onnxruntimeAar: Configuration by configurations.creating {
 }
 
 /**
- * The LiteRT AAR on its own, for its native library alone: libLiteRt.so,
- * which the server opens from nativeLibraryDir. Its Kotlin API and what
- * that pulls in (litert-api, Guava, Play's AI delivery) are not wanted.
+ * LiteRT's runtime, GPU accelerator and Google Tensor NPU runtime AARs on
+ * their own, for their native libraries alone, which the server opens from
+ * nativeLibraryDir. Their Kotlin API and what that pulls in (litert-api,
+ * Guava, Play's AI delivery) are not wanted.
  */
-val litertAar: Configuration by configurations.creating {
-    isCanBeConsumed = false
-    isTransitive = false
-}
-
-/** LiteRT's GPU accelerator AAR, for libLiteRtClGlAccelerator.so. */
-val litertGpuAar: Configuration by configurations.creating {
-    isCanBeConsumed = false
-    isTransitive = false
-}
-
-/** LiteRT's Google Tensor NPU runtime AAR. */
-val litertNpu: Configuration by configurations.creating {
+val litertAars: Configuration by configurations.creating {
     isCanBeConsumed = false
     isTransitive = false
 }
@@ -146,9 +135,9 @@ dependencies {
     debugImplementation(libs.compose.ui.tooling)
 
     onnxruntimeAar(variantOf(libs.onnxruntime.qnn) { artifactType("aar") })
-    litertAar(variantOf(libs.litert) { artifactType("aar") })
-    litertGpuAar(variantOf(libs.litert.gpu) { artifactType("aar") })
-    litertNpu(variantOf(libs.litert.npu) { artifactType("aar") })
+    litertAars(variantOf(libs.litert) { artifactType("aar") })
+    litertAars(variantOf(libs.litert.gpu) { artifactType("aar") })
+    litertAars(variantOf(libs.litert.npu) { artifactType("aar") })
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
@@ -207,28 +196,23 @@ abstract class LiteRtLibraries @Inject constructor(
     private val files: FileSystemOperations,
     private val archives: ArchiveOperations,
 ) : DefaultTask() {
-    @get:InputFiles @get:PathSensitive(PathSensitivity.NONE) abstract val aar: ConfigurableFileCollection
-    @get:InputFiles @get:PathSensitive(PathSensitivity.NONE) abstract val gpuAar: ConfigurableFileCollection
-    @get:InputFiles @get:PathSensitive(PathSensitivity.NONE) abstract val npu: ConfigurableFileCollection
+    @get:InputFiles @get:PathSensitive(PathSensitivity.NONE) abstract val aars: ConfigurableFileCollection
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
 
     @TaskAction
     fun extract() {
+        val libraries = listOf(
+            "libLiteRt.so",
+            "libLiteRtClGlAccelerator.so",
+            "libLiteRtDispatch_GoogleTensor.so",
+            "libLiteRtCompilerPlugin_google_tensor.so",
+        ).map { "jni/arm64-v8a/$it" }
         files.sync {
-            from(archives.zipTree(aar.singleFile)) {
-                include("jni/arm64-v8a/libLiteRt.so")
-                eachFile { path = "arm64-v8a/$name" }
-            }
-            from(archives.zipTree(gpuAar.singleFile)) {
-                include("jni/arm64-v8a/libLiteRtClGlAccelerator.so")
-                eachFile { path = "arm64-v8a/$name" }
-            }
-            from(archives.zipTree(npu.singleFile)) {
-                include(
-                    "jni/arm64-v8a/libLiteRtDispatch_GoogleTensor.so",
-                    "jni/arm64-v8a/libLiteRtCompilerPlugin_google_tensor.so",
-                )
-                eachFile { path = "arm64-v8a/$name" }
+            aars.forEach { aar ->
+                from(archives.zipTree(aar)) {
+                    include(libraries)
+                    eachFile { path = "arm64-v8a/$name" }
+                }
             }
             includeEmptyDirs = false
             into(outputDir)
@@ -237,9 +221,7 @@ abstract class LiteRtLibraries @Inject constructor(
 }
 
 val liteRtLibraries = tasks.register<LiteRtLibraries>("liteRtLibraries") {
-    aar.from(litertAar)
-    gpuAar.from(litertGpuAar)
-    npu.from(litertNpu)
+    aars.from(litertAars)
     outputDir.set(layout.buildDirectory.dir("litert/jniLibs"))
 }
 

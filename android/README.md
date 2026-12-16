@@ -94,7 +94,7 @@ android/scripts/swift-test-device.sh path/to/onnxruntime-android-qnn-1.29.0.aar
 ```
 
 On the emulator they pass, the whole server included, on onnxruntime's CPU
-provider (`LITERT_AAR="litert-2.4.2.aar litert-gpu-2.4.2.aar"` adds the LiteRT suites). Its Android build runs an fp16 graph's MatMul in fp16, so the fp16
+provider (`LITERT_AARS="litert-2.4.2.aar litert-gpu-2.4.2.aar"` adds the LiteRT suites). Its Android build runs an fp16 graph's MatMul in fp16, so the fp16
 golden model lands within a few percent of the golden frames rather than bit
 for bit, and is held to `verify_parity`'s correlation there instead.
 

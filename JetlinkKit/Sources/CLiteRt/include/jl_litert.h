@@ -28,7 +28,8 @@ extern "C" {
 
 // The LiteRT release this platform ships, in every artifact's tag: Android's
 // AAR from Google Maven, and elsewhere the ai-edge-litert wheel, which PyPI has
-// only up to 2.4.1 (whose CPU options are named in a way jl_litert.c's are not).
+// only up to 2.4.1. Not 2.4.1: it renamed the CPU options, so the "xnnpack"
+// thread count jl_litert.c writes went unread; 2.4.2 reverted the rename.
 #if defined(__ANDROID__)
 #define JL_LITERT_VERSION "2.4.2"
 #else
