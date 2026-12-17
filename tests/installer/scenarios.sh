@@ -636,14 +636,15 @@ quiet
 sleep_state counting 500 0
 cli motd
 expect_rc 0
-expect_out "Jetlink: this Jetson goes to sleep in 9 min."
+expect_out "Jetlink: this Jetson goes to sleep in 08:"
 expect_out "No comma has connected since it started, and only the comma or the power button wakes it."
 expect_out "To keep it awake until the next boot: jetlink sleep off"
 cli status
-expect_out "sleeps in 9 min: no comma has connected since it started"
+expect_out "sleeps in 08:"
+expect_out ": no comma has connected since it started"
 cli sleep
 expect_rc 0
-expect_out "Sleep: sleeps in 9 min: no comma has connected since it started."
+expect_out "Sleep: sleeps in 08:"
 # off until the next boot, which empties /run
 cli sleep off
 expect_rc 0
@@ -661,7 +662,7 @@ expect_no_file "$SLEEP_OFF"
 # after the comma has gone: the short count
 sleep_state counting 90 1
 cli motd
-expect_out "Jetlink: this Jetson goes to sleep in 90 s."
+expect_out "Jetlink: this Jetson goes to sleep in 01:"
 expect_out "The comma has gone; it wakes when the comma comes back."
 # nothing to say while the comma is here, while held awake, or with the server stopped
 sleep_state comma 0 1

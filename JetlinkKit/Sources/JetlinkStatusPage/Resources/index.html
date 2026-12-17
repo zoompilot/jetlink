@@ -1142,13 +1142,19 @@ function drawSleep() {
   drawSleepCount();
 }
 
+// 09:42, or 1:05:00 from an hour up
+function mmss(seconds) {
+  const s = Math.ceil(seconds), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), pad = n => String(n).padStart(2, '0');
+  return (h ? h + ':' : '') + pad(m) + ':' + pad(s % 60);
+}
+
 // Just the titles, once a second.
 function drawSleepCount() {
   const z = (S.system || {}).sleep || {}, left = sleepLeft();
   const title = z.off ? 'Sleep is off until the next boot'
     : left === null ? ''
     : left < 1 ? `This ${machine()} is going to sleep`
-    : `This ${machine()} goes to sleep in ${left < 60 ? Math.ceil(left) + ' s' : duration(left)}`;
+    : `This ${machine()} goes to sleep in ${mmss(left)}`;
   for (const id of SLEEP_BOXES) if (!$(id).hidden) $(id).querySelector('.sleep-title').textContent = title;
 }
 

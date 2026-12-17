@@ -210,15 +210,15 @@ sleep_get() {
   sed -n "s/^$1=//p" "$SLEEP_STATE" 2>/dev/null | head -n 1
 }
 
-# "in 27 min", from the sleeper's due time on this computer's clock
+# "in 09:42" (mm:ss), from the sleeper's due time on this computer's clock
 sleep_in() {
   local at left
   at="$(sleep_get JETLINK_SLEEP_AT)"
   [[ $at =~ ^[0-9]+$ ]] || return 1
   left=$((at - $(date +%s)))
   if [ "$left" -le 0 ]; then echo "any moment now"
-  elif [ "$left" -lt 120 ]; then echo "in $left s"
-  else echo "in $(((left + 59) / 60)) min"; fi
+  elif [ "$left" -ge 3600 ]; then printf 'in %d:%02d:%02d\n' $((left / 3600)) $((left % 3600 / 60)) $((left % 60))
+  else printf 'in %02d:%02d\n' $((left / 60)) $((left % 60)); fi
 }
 
 # What the sleeper will do, in a few words; nothing for a server that does
