@@ -1,0 +1,15 @@
+[Unit]
+Description=Jetlink status on an SSD1306 OLED
+After=jetlink-server.service
+
+[Service]
+DynamicUser=yes
+SupplementaryGroups=i2c systemd-journal
+NoNewPrivileges=yes
+ExecStart=/usr/bin/python3 /usr/local/lib/jetlink-oled/jetlink_oled.py
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=3
+
+[Install]
+WantedBy=multi-user.target
