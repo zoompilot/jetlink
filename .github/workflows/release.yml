@@ -264,7 +264,7 @@ jobs:
           java-version: "17"
 
       # Gradle and the app's dependencies, from main's last CI run
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
 
       - name: Download the Swift server
         uses: actions/download-artifact@v8
