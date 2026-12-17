@@ -19,12 +19,15 @@ public enum PageAction: String, Sendable, CaseIterable {
   case restart, reboot, poweroff, update
   case checkUpdate = "check_update"
   case keepAwake = "keep_awake"
+  /// No suspend until the next boot, or suspending again.
+  case sleepOff = "sleep_off"
+  case sleepOn = "sleep_on"
 
   /// Takes the server or the computer down: never while the car drives.
   public var interruptsComma: Bool {
     switch self {
     case .restart, .reboot, .poweroff, .update: true
-    case .checkUpdate, .keepAwake: false
+    case .checkUpdate, .keepAwake, .sleepOff, .sleepOn: false
     }
   }
 }

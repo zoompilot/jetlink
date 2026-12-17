@@ -67,6 +67,8 @@ GPU_DROPIN="$UNIT_DIR/$UNIT.service.d/20-jetson-gpu.conf"
 DRM_DROPIN="$UNIT_DIR/$UNIT.service.d/20-gpu.conf"
 WAKE_RULE=/etc/udev/rules.d/99-jetlink-usb-wakeup.rules
 JOURNALD_DROPIN=/etc/systemd/journald.conf.d/60-jetlink.conf
+# the login message's part: a Jetson about to sleep says so at an SSH login
+MOTD_SCRIPT=/etc/update-motd.d/60-jetlink
 # the last release that ran in Docker: `jetlink update --ref` it to go back
 DOCKER_LAST=v0.6.0
 # CUDA 13 needs driver 580; TensorRT needs a Turing (7.5) or newer GPU
@@ -2499,6 +2501,13 @@ remove_clocks_units() {
   as_root rm -f "$UNIT_DIR/$CLOCKS_UNIT"
 }
 
+# Run by Ubuntu's login (pam_motd) as root: `jetlink motd` prints a line
+# when the Jetson is counting down to sleep, and nothing otherwise.
+motd_script() {
+  printf '#!/bin/sh\n# Jetlink: at login, says when this Jetson goes to sleep and how to keep it awake\n'
+  printf '[ -x %s ] && %s motd\nexit 0\n' "$BIN" "$BIN"
+}
+
 install_files() {
   as_root install -d -m 755 "$ETC_DIR"
   as_root mkdir -p "$CACHE_DIR"
@@ -2509,6 +2518,7 @@ install_files() {
   remove_clocks_units
   if [ "$JETSON" = 1 ]; then
     gpu_dropin | root_write "$GPU_DROPIN"
+    motd_script | root_write "$MOTD_SCRIPT" 755
   fi
   if [ "$BACKEND" = litert ]; then
     drm_dropin | root_write "$DRM_DROPIN"
@@ -2855,7 +2865,7 @@ uninstall() {
   remove_clocks_units
   as_root rm -rf "$UNIT_DIR/$UNIT.service" "$UNIT_DIR/$UNIT.service.d"
   as_root systemctl daemon-reload
-  as_root rm -f "$BIN" "$WAKE_RULE"
+  as_root rm -f "$BIN" "$WAKE_RULE" "$MOTD_SCRIPT"
   as_root udevadm control --reload-rules >>"$LOG" 2>&1 || true
   good "Server and its settings removed"
   restore_uefi_wait

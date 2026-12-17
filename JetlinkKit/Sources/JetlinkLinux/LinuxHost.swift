@@ -8,12 +8,16 @@
     /// The server's hooks on this machine: `telemetry`'s readings, the
     /// sleeper, the poweroff. `sleepAfter` is what was asked for; the hooks
     /// say what the host will do: 0 when it cannot suspend.
-    public static func hooks(sleepAfter: Double, poweroff: Bool, telemetry: GPUTelemetry?) -> ServerHooks {
-      hooks(sleepAfter: sleepAfter, poweroff: poweroff, telemetry: telemetry, root: .system)
+    /// `sleepUntilSeen` is the count before a comma has shown up this boot.
+    public static func hooks(
+      sleepAfter: Double, sleepUntilSeen: Double = Sleeper.untilSeenDefault, poweroff: Bool, telemetry: GPUTelemetry?
+    ) -> ServerHooks {
+      hooks(sleepAfter: sleepAfter, sleepUntilSeen: sleepUntilSeen, poweroff: poweroff, telemetry: telemetry, root: .system)
     }
 
     static func hooks(
-      sleepAfter: Double, poweroff: Bool, telemetry: GPUTelemetry?, root: HostRoot, log: ServerLog = ServerLog(category: "linux")
+      sleepAfter: Double, sleepUntilSeen: Double = Sleeper.untilSeenDefault, poweroff: Bool, telemetry: GPUTelemetry?, root: HostRoot,
+      log: ServerLog = ServerLog(category: "linux")
     ) -> ServerHooks {
       var hooks = ServerHooks()
       if let telemetry {
@@ -30,9 +34,11 @@
       } catch {
         lockError = error
       }
+      var sleeps = false
       if sleepAfter > 0 {
         if Platform.canSuspend(root) {
-          let sleeper = Sleeper(after: sleepAfter, root: root, lockPath: lockPath)
+          sleeps = true
+          let sleeper = Sleeper(after: sleepAfter, untilSeen: sleepUntilSeen, root: root, lockPath: lockPath)
           hooks.gadgetIdle = { sleeper.handle($0) }
           hooks.sleepAfter = sleepAfter
           log.info("will suspend after \(Int(sleepAfter)) s without a gadget")
@@ -41,6 +47,7 @@
           log.warning("--sleep-after needs /sys/power/state, which this host has not got: not suspending")
         }
       }
+      if !sleeps { Sleeper.removeState(root) }
       hooks.shutdown = PowerOff.hook(enabled: poweroff)
       return hooks
     }
