@@ -42,7 +42,7 @@ jobs:
       server: ${{ github.ref_type == 'tag' || steps.filter.outputs.apps == 'true' }}
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Sort the changed files
         id: filter
@@ -84,7 +84,7 @@ jobs:
       prerelease: ${{ steps.kind.outputs.prerelease }}
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Check the tag matches the package version
         run: macos/scripts/check-version.sh "${GITHUB_REF_NAME}"
@@ -109,7 +109,7 @@ jobs:
       HAVE_UPDATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY != '' }}
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -256,7 +256,7 @@ jobs:
       release-key: ${{ env.HAVE_SIGNING }}
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - uses: actions/setup-java@v6
         with:
@@ -352,7 +352,7 @@ jobs:
       FLAVOR: ${{ matrix.flavor }}
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # NVIDIA's pinned header debs and onnxruntime's tarball
       - uses: actions/cache@v6
@@ -464,7 +464,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # Named, not the whole run: the step below releases every file it
       # finds, so only what belongs on the release comes down.

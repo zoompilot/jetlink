@@ -59,7 +59,7 @@ jobs:
 
       - name: Check out the repository
         if: env.HAVE_KEY == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           # the build number is the commit count
           fetch-depth: 0
