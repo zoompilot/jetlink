@@ -335,10 +335,10 @@
       #expect((installed.host.info()["sleep"] as? [String: Any])?["available"] as? Bool == false)
       installed.tree.write(
         Sleeper.stateFile,
-        "JETLINK_SLEEP=counting\nJETLINK_SLEEP_AT=1800001800\nJETLINK_SLEEP_SEEN=0\nJETLINK_SLEEP_AFTER=120\nJETLINK_SLEEP_UNTIL_SEEN=1800\n")
+        "JETLINK_SLEEP=counting\nJETLINK_SLEEP_AT=1800001800\nJETLINK_SLEEP_SEEN=0\nJETLINK_SLEEP_AFTER=120\nJETLINK_SLEEP_UNTIL_SEEN=600\n")
       let sleep = try #require(installed.host.info()["sleep"] as? [String: Any])
       #expect(sleep["available"] as? Bool == true && sleep["state"] as? String == "counting" && sleep["at"] as? Int == 1_800_001_800)
-      #expect(sleep["comma_seen"] as? Bool == false && sleep["after"] as? Int == 120 && sleep["until_seen"] as? Int == 1800)
+      #expect(sleep["comma_seen"] as? Bool == false && sleep["after"] as? Int == 120 && sleep["until_seen"] as? Int == 600)
       #expect(sleep["off"] as? Bool == false)
       let now = try #require(sleep["now"] as? Int)
       #expect(abs(Double(now) - Date().timeIntervalSince1970) < 5)

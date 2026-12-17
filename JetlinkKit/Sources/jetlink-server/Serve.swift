@@ -37,7 +37,7 @@
         "With --sleep-after, the seconds without a gadget before suspending while no comma has shown up since boot; 0 waits for one.",
         valueName: "seconds"))
     // Sleeper.untilSeenDefault, which is Linux-only
-    var sleepWithoutComma = 1800.0
+    var sleepWithoutComma = 600.0
     @Option(help: "Serve the web page on this port; 0 is off.")
     var statusPort = 0
     @Option(

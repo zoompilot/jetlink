@@ -350,6 +350,11 @@ dialog[open] { position: fixed; inset: auto 0 0 0; }
   <main>
     <!-- Status -->
     <section class="tab" id="tab-status" aria-label="Status">
+      <section class="card wide sleep" id="sleep-status" aria-live="polite" hidden>
+        <h2 class="sleep-title"></h2>
+        <p class="note first sleep-text"></p>
+        <div class="btns sleep-btns"></div>
+      </section>
       <div class="card hero wide" id="hero">
         <h1 id="hero-t">Connecting</h1>
         <p id="hero-s"></p>
@@ -412,9 +417,9 @@ dialog[open] { position: fixed; inset: auto 0 0 0; }
     <section class="tab" id="tab-settings" aria-label="Settings" hidden>
       <div class="card wide" id="settings-off" hidden></div>
       <section class="card wide sleep" id="sleep-banner" aria-live="polite" hidden>
-        <h2 id="sleep-title"></h2>
-        <p class="note first" id="sleep-text"></p>
-        <div class="btns" id="sleep-btns"></div>
+        <h2 class="sleep-title"></h2>
+        <p class="note first sleep-text"></p>
+        <div class="btns sleep-btns"></div>
       </section>
       <section class="card" id="set-power" hidden>
         <h2>Power</h2>
@@ -657,6 +662,7 @@ function situation() {
 }
 
 function drawStatus() {
+  drawSleep();
   drawLive();
   if (S.tab !== 'status') return;
   const now = situation();
@@ -1103,41 +1109,51 @@ function sleepLeft() {
   return Math.max(0, z.at - z.now - (Date.now() - S.sleepLoaded) / 1000);
 }
 
-function drawSleep() {
-  const sys = S.system || {}, z = sys.sleep || {}, box = $('sleep-banner');
+// The same banner at the top of Status and of Settings.
+const SLEEP_BOXES = ['sleep-status', 'sleep-banner'];
+
+function sleepShown() {
+  const sys = S.system || {}, z = sys.sleep || {};
   const awake = sys.awake && sys.awake.until && sys.awake.until * 1000 > Date.now();
-  const left = sleepLeft();
-  const show = controls() && !!z.available && (z.off || (left !== null && !awake && !driving()));
-  box.hidden = !show;
-  if (!show) return;
-  box.classList.toggle('off', !!z.off);
-  if (z.off) {
-    $('sleep-title').textContent = 'Sleep is off until the next boot';
-    $('sleep-text').textContent = `The ${machine()} stays awake, with or without the comma, until it restarts.`;
-    $('sleep-btns').innerHTML = '<button type="button" class="btn" data-sleep="on">Turn sleep back on</button>';
-    return;
-  }
-  drawSleepCount();
-  const mins = s => Math.max(1, Math.round(s / 60));
-  $('sleep-text').textContent = z.comma_seen
-    ? `The comma has gone, and the ${machine()} sleeps ${z.after >= 120 ? mins(z.after) + ' min' : z.after + ' s'} after it goes. It wakes when the comma comes back, or with its power button.`
-    : `No comma has connected since it started, so it sleeps after ${mins(z.until_seen)} min without one. Only the comma or its power button wakes it.`;
-  if (!$('sleep-btns').firstChild) $('sleep-btns').innerHTML = '<button type="button" class="btn primary" data-sleep="off">Disable sleep until next boot</button>';
+  return controls() && !!z.available && (z.off || (sleepLeft() !== null && !awake && !driving()));
 }
 
-// Just the title, once a second: the button stays where a finger is.
+function drawSleep() {
+  const z = (S.system || {}).sleep || {}, show = sleepShown();
+  const mins = s => Math.max(1, Math.round(s / 60));
+  for (const id of SLEEP_BOXES) {
+    const box = $(id), btns = box.querySelector('.sleep-btns');
+    box.hidden = !show;
+    if (!show) continue;
+    box.classList.toggle('off', !!z.off);
+    // the button is made again only when what it does changes: it stays where a finger is
+    if (btns.dataset.off !== String(!!z.off)) {
+      btns.dataset.off = String(!!z.off);
+      btns.innerHTML = z.off
+        ? '<button type="button" class="btn" data-sleep="on">Turn sleep back on</button>'
+        : '<button type="button" class="btn primary" data-sleep="off">Disable sleep until next boot</button>';
+    }
+    box.querySelector('.sleep-text').textContent = z.off
+      ? `The ${machine()} stays awake, with or without the comma, until it restarts.`
+      : z.comma_seen
+        ? `The comma has gone, and the ${machine()} sleeps ${z.after >= 120 ? mins(z.after) + ' min' : z.after + ' s'} after it goes. It wakes when the comma comes back, or with its power button.`
+        : `No comma has connected since it started, so it sleeps after ${mins(z.until_seen)} min without one. Only the comma or its power button wakes it.`;
+  }
+  drawSleepCount();
+}
+
+// Just the titles, once a second.
 function drawSleepCount() {
-  const left = sleepLeft();
-  if (left === null || $('sleep-banner').hidden || $('sleep-banner').classList.contains('off')) return;
-  $('sleep-title').textContent = left < 1 ? `This ${machine()} is going to sleep` : `This ${machine()} goes to sleep in ${left < 60 ? Math.ceil(left) + ' s' : duration(left)}`;
+  const z = (S.system || {}).sleep || {}, left = sleepLeft();
+  const title = z.off ? 'Sleep is off until the next boot'
+    : left === null ? ''
+    : left < 1 ? `This ${machine()} is going to sleep`
+    : `This ${machine()} goes to sleep in ${left < 60 ? Math.ceil(left) + ' s' : duration(left)}`;
+  for (const id of SLEEP_BOXES) if (!$(id).hidden) $(id).querySelector('.sleep-title').textContent = title;
 }
 
 function drawSettings() {
   const sys = S.system, off = $('settings-off');
-  if ($('sleep-btns').dataset.state !== String(((sys || {}).sleep || {}).off)) {
-    $('sleep-btns').innerHTML = '';
-    $('sleep-btns').dataset.state = String(((sys || {}).sleep || {}).off);
-  }
   drawSleep();
   const ready = controls() && !!sys && sys.installed;
   off.hidden = ready;
@@ -1379,7 +1395,7 @@ async function loadSystem() {
     if (S.system.task) S.task = S.system.task;
     if (busyTask()) watchTask();
   } catch (_) { /* shown as loading */ }
-  mark('settings', 'system');
+  mark('status', 'settings', 'system');
 }
 
 // A settings or update run restarts the server: follow its output until it
@@ -1538,7 +1554,7 @@ function go(tab) {
   for (const t of TABS) $('tab-' + t).hidden = t !== tab;
   for (const b of $('tabs').children) b.setAttribute('aria-current', b.dataset.tab === tab ? 'page' : 'false');
   if (location.hash.slice(1) !== tab) history.replaceState(null, '', '#' + tab);
-  if (tab === 'settings' || tab === 'system') loadSystem();
+  if (tab === 'status' || tab === 'settings' || tab === 'system') loadSystem();
   mark(...Object.keys(DRAW));
   if (changed) window.scrollTo(0, 0);
 }
@@ -1568,7 +1584,7 @@ async function tapped(t) {
       const r = await api('POST', 'api/action', { action: off ? 'sleep_off' : 'sleep_on' });
       S.system.sleep = r.sleep;
       S.sleepLoaded = Date.now();
-      mark('settings');
+      mark('status', 'settings');
       toast(off ? 'It stays awake until the next boot' : 'It can sleep again');
     } catch (err) { toast(err.message); t.disabled = false; }
     return;
@@ -1646,7 +1662,7 @@ function handle(m) {
     case 'server': S.server = m; mark('status', 'system'); break;
     case 'link':
       // a comma coming or going moves the sleeper's count
-      if (S.tab === 'settings' && (!S.link || S.link.state !== m.state)) loadSystem();
+      if ((S.tab === 'status' || S.tab === 'settings') && (!S.link || S.link.state !== m.state)) loadSystem();
       S.link = m; mark('status', 'budget', 'models', 'library', 'bench', 'settings', 'system'); break;
     case 'engine': S.engine = m; mark('status', 'models', 'bench'); break;
     case 'inventory': S.inventory = m; mark('status', 'models', 'library'); break;
@@ -1710,10 +1726,9 @@ setInterval(() => {
   const now = driving();
   if (!$('budget').hidden && !statsFresh()) mark('budget', 'status');
   if (S.wasDriving !== now) { S.wasDriving = now; mark('status', 'models', 'library', 'bench', 'settings', 'system'); }
-  if (S.tab === 'settings' && !document.hidden) {
-    const left = sleepLeft();
-    // shown or hidden as the count starts or a keep-awake ends; the rest is the title
-    if ((left !== null) === $('sleep-banner').hidden) drawSleep(); else drawSleepCount();
+  if ((S.tab === 'status' || S.tab === 'settings') && !document.hidden) {
+    // shown or hidden as the count runs out or a keep-awake ends; the rest is the title
+    if (sleepShown() === $('sleep-banner').hidden) drawSleep(); else drawSleepCount();
   }
 }, 1000);
 document.addEventListener('visibilitychange', () => {

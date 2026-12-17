@@ -622,7 +622,7 @@ expect_out "The server is not running natively; nothing to hold."
 
 scenario "jetlink sleep and the login message: the countdown, off until the next boot, on again"
 sleep_state() {  # sleep_state STATE SECONDS-LEFT SEEN
-  printf 'JETLINK_SLEEP=%s\nJETLINK_SLEEP_AT=%s\nJETLINK_SLEEP_SEEN=%s\nJETLINK_SLEEP_AFTER=120\nJETLINK_SLEEP_UNTIL_SEEN=1800\n' \
+  printf 'JETLINK_SLEEP=%s\nJETLINK_SLEEP_AT=%s\nJETLINK_SLEEP_SEEN=%s\nJETLINK_SLEEP_AFTER=120\nJETLINK_SLEEP_UNTIL_SEEN=600\n' \
     "$1" $(($(date +%s) + $2)) "$3" >"$SLEEP_STATE"
 }
 quiet() { check "said something: $(head -c 200 "$OUT")" test ! -s "$OUT"; }
@@ -632,18 +632,18 @@ touch "$LOCK"
 cli motd
 expect_rc 0
 quiet
-# no comma since the boot: the half-hour count, and how to keep it awake
-sleep_state counting 1500 0
+# no comma since the boot: the ten-minute count, and how to keep it awake
+sleep_state counting 500 0
 cli motd
 expect_rc 0
-expect_out "Jetlink: this Jetson goes to sleep in 25 min."
+expect_out "Jetlink: this Jetson goes to sleep in 9 min."
 expect_out "No comma has connected since it started, and only the comma or the power button wakes it."
 expect_out "To keep it awake until the next boot: jetlink sleep off"
 cli status
-expect_out "sleeps in 25 min: no comma has connected since it started"
+expect_out "sleeps in 9 min: no comma has connected since it started"
 cli sleep
 expect_rc 0
-expect_out "Sleep: sleeps in 25 min: no comma has connected since it started."
+expect_out "Sleep: sleeps in 9 min: no comma has connected since it started."
 # off until the next boot, which empties /run
 cli sleep off
 expect_rc 0

@@ -75,24 +75,24 @@
 
   @Suite("Sleeping before the comma")
   struct BeforeTheCommaTests {
-    @Test("No comma this boot: half an hour, not two minutes, and the state file says when")
-    func halfAnHour() {
+    @Test("No comma this boot: ten minutes, not two, and the state file says when")
+    func tenMinutes() {
       let kernel = Kernel(seen: false)
-      #expect(kernel.lines.has(.info, "no comma yet this boot: suspending after 30 min without one"))
+      #expect(kernel.lines.has(.info, "no comma yet this boot: suspending after 10 min without one"))
       #expect(!kernel.sleeper.handle(.absent))
       #expect(kernel.state["JETLINK_SLEEP"] == "counting")
       #expect(kernel.state["JETLINK_SLEEP_SEEN"] == "0")
-      #expect(kernel.state["JETLINK_SLEEP_AT"] == "1800001800")
+      #expect(kernel.state["JETLINK_SLEEP_AT"] == "1800000600")
       kernel.wait(120)
       #expect(!kernel.sleeper.handle(.absent))
-      kernel.wait(1679)
+      kernel.wait(479)
       #expect(!kernel.sleeper.handle(.absent))
       #expect(kernel.suspends == 0)
       kernel.wait(1)
       #expect(kernel.sleeper.handle(.absent))
       #expect(kernel.suspends == 1)
-      // back on the button: another half hour for the comma to show up
-      #expect(kernel.state["JETLINK_SLEEP_AT"] == "\(1_800_001_800 + 1800)")
+      // back on the button: another ten minutes for the comma to show up
+      #expect(kernel.state["JETLINK_SLEEP_AT"] == "\(1_800_000_600 + 600)")
     }
 
     @Test("0 waits for a comma: no suspend, however long")
@@ -153,7 +153,7 @@
       let kernel = Kernel(seen: false)
       kernel.tree.write(Sleeper.offFile, "web page\n")
       #expect(!kernel.sleeper.handle(.absent))
-      kernel.wait(1800)
+      kernel.wait(600)
       #expect(!kernel.sleeper.handle(.absent))
       kernel.wait(5)
       #expect(!kernel.sleeper.handle(.absent))
@@ -162,9 +162,9 @@
       #expect(kernel.state["JETLINK_SLEEP"] == "off")
       kernel.tree.remove(Sleeper.offFile)
       #expect(!kernel.sleeper.handle(.absent))
-      #expect(kernel.lines.count("no longer held awake; suspending after 1800 s more") == 1)
+      #expect(kernel.lines.count("no longer held awake; suspending after 600 s more") == 1)
       #expect(kernel.state["JETLINK_SLEEP"] == "counting")
-      kernel.wait(1799)
+      kernel.wait(599)
       #expect(!kernel.sleeper.handle(.absent))
       kernel.wait(1)
       #expect(kernel.sleeper.handle(.absent))

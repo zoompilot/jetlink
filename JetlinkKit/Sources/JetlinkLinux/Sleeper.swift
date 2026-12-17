@@ -28,8 +28,8 @@
   public final class Sleeper: @unchecked Sendable {
     public static let retryMin: TimeInterval = 10
     public static let retryMax: TimeInterval = 300
-    /// Before a comma this boot: half an hour.
-    public static let untilSeenDefault: TimeInterval = 1800
+    /// Before a comma this boot: ten minutes.
+    public static let untilSeenDefault: TimeInterval = 600
     /// Outside any systemd RuntimeDirectory, so a restart of the server never
     /// unlinks it under a holder.
     public static let awakeLock = "/run/jetlink-awake.lock"
