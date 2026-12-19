@@ -23,10 +23,13 @@
     /// Made at once, so the idle count starts with the kernel.
     private(set) var sleeper: Sleeper!
 
+    let commands = FakeCommands()
+
     init() {
       tree.makeDirectory("/run")
       sleeper = Sleeper(
         after: 120, root: tree.root, lockPath: tree.path("/run/jetlink-awake.lock"), monotonic: { [monotonic] in monotonic.value },
+        runner: commands,
         write: { [unowned self] path, text throws(KernelError) in try kernelWrite(path, text) }, log: lines.log)
     }
 
@@ -64,6 +67,7 @@
       kernel.wait(1)
       #expect(kernel.sleeper.handle(.absent))
       #expect(kernel.suspends == 1)
+      #expect(kernel.commands.ran.all.isEmpty)
       #expect(kernel.lines.has(.info, "no gadget for 120 s, suspending"))
       #expect(kernel.lines.has(.info, "resumed after"))
       // Deep is selected already ("s2idle [deep]"), and every hub is armed.
@@ -77,6 +81,18 @@
       kernel.wait(1)
       #expect(kernel.sleeper.handle(.absent))
       #expect(kernel.suspends == 2)
+    }
+
+    @Test("The optional sleep hook brackets even a rejected suspend", arguments: [Int32(0), EBUSY])
+    func sleepHook(error: Int32) {
+      let kernel = Kernel()
+      let hook = "/usr/lib/systemd/system-sleep/jetlink"
+      kernel.tree.write(hook, "")
+      if error != 0 { kernel.failing.value = ["/sys/power/state": error] }
+      kernel.wait(120)
+      #expect(kernel.sleeper.idle() == (error == 0))
+      let path = kernel.tree.path(hook)
+      #expect(kernel.commands.ran.all == [[path, "pre", "suspend"], [path, "post", "suspend"]])
     }
 
     @Test("A connection or its end restarts the count while the gadget is away")
