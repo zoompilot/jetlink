@@ -1650,6 +1650,13 @@ choose_server() {
 }
 
 no_server() {
+  # A release from before this system's build existed: a new JetPack's server
+  # reaches main, and so the edge prerelease, before a release carries it.
+  if [[ $RESOLVED =~ ^v[0-9] ]]; then
+    die "Jetlink $RESOLVED has no server for this system yet ($FLAVOR)." \
+      "The build for it is newer than that release. Until a release has it, install the development build:" \
+      "  curl -fsSL $RAW_URL/main/install.sh | bash -s -- --ref main"
+  fi
   die "There is no ready-made Jetlink server for $RESOLVED." \
     "Build one with scripts/build-linux.sh $FLAVOR and install it with --binary."
 }

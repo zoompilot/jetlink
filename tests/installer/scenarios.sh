@@ -1104,6 +1104,20 @@ expect_out "scripts/build-linux.sh linux-aarch64"
 expect_no_file /etc/jetlink
 expect_not_ran "apt-get"
 
+scenario "a release from before this system's server build points at the development build"
+reset_box; jetson 39 2.2
+mkdir /tmp/held
+mv /tmp/releases/v0.9.0/*trt11* /tmp/held/
+FAKE_LATEST=v0.9.0 run_installer curl '' --yes
+mv /tmp/held/* /tmp/releases/v0.9.0/
+rmdir /tmp/held
+expect_rc 1
+expect_out "Jetlink v0.9.0 has no server for this system yet (linux-aarch64-trt11)."
+expect_out "main/install.sh | bash -s -- --ref main"
+expect_no_out "scripts/build-linux.sh"
+expect_no_file /opt/jetlink/current
+expect_no_file "$UNITS/jetlink-server.service"
+
 scenario "JetPack 7.2 follows the newest TensorRT, and refuses one too old"
 reset_box; jetson 39 2.1
 with_trt 10.16.2.10-1+cuda13.2 10
