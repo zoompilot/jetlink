@@ -294,7 +294,7 @@ jobs:
           java-version: "17"
 
       # Gradle and the app's dependencies, saved from main for every run
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
 
       - uses: actions/download-artifact@v8
         with:
