@@ -67,6 +67,14 @@
     static let choices: [String: Set<String>] = [
       "power": ["always", "switched"], "comma_poweroff": ["yes", "no"], "desktop": ["on", "off"], "swap": ["on", "off"],
       "clocks": ["on", "off"], "autostart": ["yes", "no"],
+      "keepalive": ["on", "off"],
+    ]
+    /// The keep-alive's numbers, by answer: where install.conf keeps each,
+    /// its default, and the range install.sh's `--set` takes.
+    static let keepAliveNumbers: [String: (conf: String, standard: Int, range: ClosedRange<Int>)] = [
+      "keepalive_blocks": ("JETLINK_KEEPALIVE_BLOCKS", 512, 16...4096),
+      "keepalive_rounds": ("JETLINK_KEEPALIVE_ROUNDS", 8, 2...64),
+      "keepalive_memory": ("JETLINK_KEEPALIVE_MEMORY", 0, 0...256),
     ]
     static let colour = try! NSRegularExpression(pattern: "\u{1B}\\[[0-9;]*[A-Za-z]")
 
@@ -118,6 +126,11 @@
         settings["power_mode"] = conf["JETLINK_POWER_MODE"] ?? "fastest"
         settings["clocks"] = conf["JETLINK_CLOCKS"] == "off" ? "off" : "on"
         if !gpuHertz().isEmpty { settings["gpu_max"] = conf["JETLINK_GPU_MAX"] ?? "full" }
+        // only from an installer that takes it, which wrote its answer
+        if let keepAlive = conf["JETLINK_KEEPALIVE"] {
+          settings["keepalive"] = keepAlive == "on" ? "on" : "off"
+          for (key, number) in PageHost.keepAliveNumbers { settings[key] = conf[number.conf] ?? String(number.standard) }
+        }
       }
       return settings
     }
@@ -222,6 +235,12 @@
       var sets: [String] = []
       for (key, value) in settings.sorted(by: { $0.key < $1.key }) {
         guard here[key] != nil else { throw .refused("\(key) is not a setting on this computer.") }
+        if let number = PageHost.keepAliveNumbers[key] {
+          // as install.sh reads it: digits alone, no sign and no leading zero
+          guard let n = Int(value), String(n) == value, number.range.contains(n) else { throw .refused("\(key) cannot be \(value).") }
+          sets.append("\(key)=\(value)")
+          continue
+        }
         let allowed =
           switch key {
           case "power_mode": Set(["fastest"] + powerModes(answers))

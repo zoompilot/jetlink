@@ -226,6 +226,7 @@ pre { margin: 10px 0 0; max-height: 60vh; overflow: auto; font: 11.5px/1.5 var(-
 .segmented button:disabled { cursor: not-allowed; }
 /* more choices than fit one line on a phone: rows of four */
 .segmented.many { grid-auto-flow: row; grid-template-columns: repeat(4, 1fr); }
+.setting .line.sub { margin-top: 14px; }
 .setting { padding: 12px 0; border-top: 1px solid var(--line); }
 .setting:first-of-type { border-top: 0; padding-top: 0; }
 .setting .line { display: flex; justify-content: space-between; align-items: center; gap: 14px; }
@@ -451,6 +452,22 @@ dialog[open] { position: fixed; inset: auto 0 0 0; }
           <div class="line"><b>GPU speed cap, MHz</b></div>
           <div class="segmented many" id="seg-gpumax" role="group" aria-label="GPU speed cap, in MHz"></div>
           <div class="desc" id="gpumax-desc"></div>
+        </div>
+        <div class="setting" id="set-keepalive" hidden>
+          <div class="line"><b>Keep the GPU busy between frames<span class="dflt" id="d-keepalive"></span></b>
+            <label class="switch"><input type="checkbox" id="sw-keepalive" aria-label="Keep the GPU busy between frames"><i></i></label></div>
+          <div class="desc" id="keepalive-desc"></div>
+          <div id="keepalive-more" hidden>
+            <div class="line sub"><b>Blocks a batch</b></div>
+            <div class="segmented many" id="seg-kablocks" role="group" aria-label="Blocks a batch"></div>
+            <div class="desc">More leaves fewer gaps between batches. Frames can run slower.</div>
+            <div class="line sub"><b>Rounds a block</b></div>
+            <div class="segmented many" id="seg-karounds" role="group" aria-label="Rounds a block"></div>
+            <div class="desc">More makes each block longer, so a frame can wait longer for the GPU.</div>
+            <div class="line sub"><b>Memory read, MB</b></div>
+            <div class="segmented many" id="seg-kamemory" role="group" aria-label="Memory read, in MB"></div>
+            <div class="desc">Above 0 the memory works too, which draws more power.</div>
+          </div>
         </div>
         <div class="perfnow" id="perf-now" hidden><span class="nowk">Now</span> <span id="perf-now-v"></span></div>
       </section>
@@ -1065,6 +1082,15 @@ const SWITCHES = {
   swap: { id: 'swap', on: 'on', off: 'off', said: ['Swap for the 1.7 GB models', 'No swap for the 1.7 GB models'] },
   clocks: { id: 'clocks', on: 'on', off: 'off', said: ['Full speed while connected', 'NVIDIA sets the clocks'] },
   autostart: { id: 'autostart', on: 'yes', off: 'no', said: ['Start with the computer', 'Start it yourself'] },
+  keepalive: { id: 'keepalive', on: 'on', off: 'off', said: ['Keep the GPU busy between frames', 'The GPU rests between frames'] },
+};
+
+// The keep-alive's numbers: what the page offers of what the installer takes.
+// A value set by hand that is not among them is shown beside them.
+const KEEPALIVE = {
+  keepalive_blocks: { seg: 'seg-kablocks', values: [256, 512, 1024, 2048], said: v => v + ' blocks a batch' },
+  keepalive_rounds: { seg: 'seg-karounds', values: [4, 8, 16, 32], said: v => v + ' rounds a block' },
+  keepalive_memory: { seg: 'seg-kamemory', values: [0, 16, 64, 256], said: v => v + ' MB of memory read' },
 };
 
 function drawSettings() {
@@ -1138,6 +1164,7 @@ function drawPerformance(sys, lock) {
   $('pmode-desc').textContent = picked === 'fastest' ? 'The fastest mode.' : 'Uses less power. Models run slower.';
   $('clocks-desc').textContent = draftValue('clocks') === 'on' ? 'Saves power when parked.' : 'NVIDIA sets the clocks. Frames can run slower.';
   drawGpuMax(sys, lock, picked);
+  drawKeepAlive(sys, lock);
   // what the clocks are now, from the hardware panel's sample
   const now = perfNow(sys);
   $('perf-now').hidden = !now;
@@ -1166,6 +1193,28 @@ function drawGpuMax(sys, lock, mode) {
     : limit && Number(picked) >= limit
       ? `${name[0].toUpperCase() + name.slice(1)} already keeps the GPU at ${limit} MHz, so this cap changes nothing.`
       : 'Less power at each frame, for less coil whine. Models run slower: watch the frame budget on the Status tab.';
+}
+
+// The keep-alive (docs/installation-reference.md): only from an installer that
+// takes it. Its numbers show once it is on.
+function drawKeepAlive(sys, lock) {
+  const has = 'keepalive' in sys.settings, on = has && draftValue('keepalive') === 'on';
+  $('set-keepalive').hidden = !has;
+  $('keepalive-more').hidden = !on;
+  if (!has) return;
+  $('keepalive-desc').textContent = on
+    ? 'Less coil whine, for more power and heat the whole time a model runs. Models run slower: watch the frame budget on the Status tab.'
+    : 'An experiment against coil whine: it fills the gaps between frames so the GPU draws steady power.';
+  for (const [key, k] of Object.entries(KEEPALIVE)) {
+    const seg = $(k.seg), picked = draftValue(key);
+    const values = [...new Set([...k.values, Number(sys.settings[key])])].sort((a, b) => a - b).map(String), shown = values.join(' ');
+    if (seg.dataset.values !== shown) {
+      seg.dataset.values = shown;
+      seg.innerHTML = values.map(v => `<button type="button" data-v="${esc(v)}" aria-pressed="false">${esc(v)}</button>`).join('');
+    }
+    for (const b of seg.children) { b.setAttribute('aria-pressed', String(b.dataset.v === picked)); b.disabled = lock; }
+    segDefault(seg, sys.defaults && sys.defaults[key]);
+  }
 }
 
 // "Full speed · comma connected", from whether the GPU's clock is held now
@@ -1202,6 +1251,7 @@ function applySettings() {
     const v = draftValue(k), sw = SWITCHES[k];
     if (sw) return sw.said[v === sw.on ? 0 : 1];
     if (k === 'power') return v === 'always' ? 'Always on' : 'Switched power';
+    if (KEEPALIVE[k]) return KEEPALIVE[k].said(v);
     if (k === 'gpu_max') return v === 'full' ? "The GPU at the power mode's top speed" : `The GPU capped at ${v} MHz`;
     return v === 'fastest' ? 'The fastest power mode' : 'Power mode ' + modeName(v);
   });
@@ -1489,6 +1539,7 @@ async function tapped(t) {
   if (t.dataset.v && t.closest('#seg-power')) return setDraft('power', t.dataset.v);
   if (t.dataset.v && t.closest('#seg-pmode')) return setDraft('power_mode', t.dataset.v);
   if (t.dataset.v && t.closest('#seg-gpumax')) return setDraft('gpu_max', t.dataset.v);
+  for (const [key, k] of Object.entries(KEEPALIVE)) if (t.dataset.v && t.closest('#' + k.seg)) return setDraft(key, t.dataset.v);
   switch (t.id) {
     case 'lib-load':
       S.libLoading = true; mark('library');

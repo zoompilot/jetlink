@@ -336,6 +336,10 @@ ${B}jetlink power${N}: a Jetson's power mode and clocks
                                 default) or one of its clocks in MHz.
                                 Lower draws less at each frame, for less coil whine; frames
                                 run slower
+  ${B}jetlink power keepalive${N} on|off
+                                on: keep the GPU busy between frames, for less coil whine;
+                                more power and heat, and frames run slower. An experiment,
+                                off by default
 
 Each change restarts the server, about half a minute; the Jetson does not restart.
 EOF
@@ -357,13 +361,14 @@ cmd_power() {
       local cap="${JETLINK_GPU_MAX:-full}"
       [ "$cap" = full ] || cap="$cap MHz"
       echo "  ${B}GPU cap${N}     $cap"
+      echo "  ${B}Keep-alive${N}  ${JETLINK_KEEPALIVE:-off}"
       # held is the GPU's lowest clock raised to its highest, as the web page reads it (PageHardware)
       for gpu in /sys/class/devfreq/*.gpu; do
         [ -r "$gpu/min_freq" ] || continue
         if [ "$(cat "$gpu/min_freq")" = "$(cat "$gpu/max_freq")" ]; then now="full speed"; else now="power saving"; fi
       done
       [ -z "$now" ] || echo "  ${B}Now${N}         $now" ;;
-    mode|clocks|gpu)
+    mode|clocks|gpu|keepalive)
       [ $# -eq 2 ] || { power_usage; exit 2; }
       as_root power "$@"
       local key=$1

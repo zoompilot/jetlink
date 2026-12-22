@@ -853,7 +853,7 @@ reset_box; jetson 39 2.1
 run_installer curl '' --yes
 expect_in /etc/jetlink/install.conf "JETLINK_POWER_MODE=fastest"
 expect_in /etc/jetlink/install.conf 'JETLINK_POWER_MODES=7W\ 15W\ 25W\ MAXN_SUPER'
-expect_in /etc/jetlink/install.conf 'JETLINK_DEFAULTS=power=always\ comma_poweroff=yes\ desktop=off\ swap=on\ power_mode=fastest\ clocks=on\ gpu_max=full'
+expect_in /etc/jetlink/install.conf 'JETLINK_DEFAULTS=power=always\ comma_poweroff=yes\ desktop=off\ swap=on\ power_mode=fastest\ clocks=on\ gpu_max=full\ keepalive=off\ keepalive_blocks=512\ keepalive_rounds=8\ keepalive_memory=0'
 expect_in /etc/jetlink/install.conf "JETLINK_CLOCKS=on"
 : >"$FAKE_LOG"
 cli setup --set power_mode=25W --set clocks=off </dev/null
@@ -933,13 +933,49 @@ expect_out "--set gpu_max takes full or one of this GPU's clocks in MHz (306, 61
 cli setup --set "gpu_max=306 612" </dev/null
 expect_rc 1
 
+scenario "jetlink setup --set keepalive keeps the GPU busy between frames, and an update keeps it"
+reset_box; jetson 39 2.1
+run_installer curl '' --yes
+expect_in /etc/jetlink/install.conf "JETLINK_KEEPALIVE=off"
+expect_in /etc/jetlink/server.env "JETLINK_TRT_KEEPALIVE=0"
+: >"$FAKE_LOG"
+cli setup --set keepalive=on --set keepalive_blocks=1024 --set keepalive_rounds=16 --set keepalive_memory=64 </dev/null
+expect_rc 0
+expect_out "Keep the GPU busy between frames: 1024 blocks, 16 rounds, 64 MB"
+expect_in /etc/jetlink/install.conf "JETLINK_KEEPALIVE=on"
+expect_in /etc/jetlink/server.env "JETLINK_TRT_KEEPALIVE=1"
+expect_in /etc/jetlink/server.env "JETLINK_TRT_KEEPALIVE_BLOCKS=1024"
+expect_in /etc/jetlink/server.env "JETLINK_TRT_KEEPALIVE_ITERS=16"
+expect_in /etc/jetlink/server.env "JETLINK_TRT_KEEPALIVE_TILE_MB=64"
+expect_ran "systemctl restart jetlink-server"
+cli power
+expect_out "Keep-alive"
+run_installer curl '' --update
+expect_rc 0
+expect_in /etc/jetlink/install.conf "JETLINK_KEEPALIVE_BLOCKS=1024"
+expect_in /etc/jetlink/server.env "JETLINK_TRT_KEEPALIVE=1"
+cli power keepalive off </dev/null
+expect_rc 0
+expect_out "Let the GPU rest between frames"
+expect_in /etc/jetlink/server.env "JETLINK_TRT_KEEPALIVE=0"
+# its numbers stay for the next time
+expect_in /etc/jetlink/install.conf "JETLINK_KEEPALIVE_BLOCKS=1024"
+cli setup --set keepalive=1 </dev/null
+expect_rc 1
+expect_out "--set keepalive takes on or off, not '1'."
+cli setup --set keepalive_rounds=65 </dev/null
+expect_rc 1
+expect_out "--set keepalive_rounds takes a whole number from 2 to 64, not '65'."
+cli setup --set keepalive_blocks=0512 </dev/null
+expect_rc 1
+
 scenario "--set with an unknown key, a bad value or the other computer's key fails and changes nothing"
 cp /etc/jetlink/install.conf /tmp/install.conf.before
 : >"$FAKE_LOG"
 cli setup --set colour=blue </dev/null
 expect_rc 1
 expect_out "--set does not know 'colour'."
-expect_out "On a Jetson: power=always|switched, comma_poweroff=yes|no, desktop=on|off, swap=on|off, power_mode=fastest|<a mode it has>, clocks=on|off, gpu_max=full|<a GPU clock in MHz>. On a PC: autostart=yes|no."
+expect_out "On a Jetson: power=always|switched, comma_poweroff=yes|no, desktop=on|off, swap=on|off, power_mode=fastest|<a mode it has>, clocks=on|off, gpu_max=full|<a GPU clock in MHz>, keepalive=on|off, keepalive_blocks=16..4096, keepalive_rounds=2..64, keepalive_memory=0..256. On a PC: autostart=yes|no."
 cli setup --set power=sometimes </dev/null
 expect_rc 1
 expect_out "--set power takes always or switched, not 'sometimes'."

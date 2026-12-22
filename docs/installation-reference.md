@@ -201,6 +201,8 @@ server. Give `--set` once for each answer; `install.sh --set` is the same.
 | `power_mode` | `fastest` or one of the Jetson's modes (`15W`, `25W`, `MAXN_SUPER` on an Orin Nano) | a Jetson |
 | `clocks` | `on` or `off` ([power mode and clocks](#power-mode-and-clocks)) | a Jetson |
 | `gpu_max` | `full` or one of the GPU's clocks in MHz (`306` to `1020` on an Orin Nano Super) ([GPU speed cap](#gpu-speed-cap)) | a Jetson |
+| `keepalive` | `on` or `off` ([CUDA keep-alive](#cuda-keep-alive)) | a Jetson |
+| `keepalive_blocks`, `keepalive_rounds`, `keepalive_memory` | `16` to `4096`, `2` to `64`, `0` to `256` (MB) | a Jetson |
 | `autostart` | `yes` or `no` | a PC |
 
 - An answer the install already has changes nothing.
@@ -268,19 +270,28 @@ tab: a frame over 50 ms is one the comma drives without.
 #### CUDA keep-alive (an experiment)
 
 The other way at the whine: fill the gaps between frames, so the load does not
-step at all. With `JETLINK_TRT_KEEPALIVE=1` in `/etc/jetlink/server.env`, the
-TensorRT backend runs tensor-core work of no other use on a stream of the
-GPU's lowest priority, the frame's stream having its highest, from each frame
-until a second after the last. The frame's blocks go first as SMs free up, so
-each of a frame's kernels waits at most for the filler blocks already running,
-which last microseconds. Each launch's length is drawn at random, so what is
-left of the ripple is a hiss rather than a tone.
+step at all. **Keep the GPU busy between frames** in the web page's Performance
+settings, `jetlink power keepalive on`, or `--set keepalive=on` turns it on.
+The TensorRT backend then runs tensor-core work of no other use on a stream of
+the GPU's lowest priority, the frame's stream having its highest, from each
+frame until a second after the last. The frame's blocks go first as SMs free
+up, so each of a frame's kernels waits at most for the filler blocks already
+running. Each launch's length is drawn at random, so what is left of the ripple
+is a hiss rather than a tone.
 
-| Variable | Default | |
-| --- | --- | --- |
-| `JETLINK_TRT_KEEPALIVE_BLOCKS` | `512` | blocks of four warps a launch: below about 96 an Orin Nano is part idle and draws less; above, a launch is several waves |
-| `JETLINK_TRT_KEEPALIVE_ITERS` | `8` | rounds a block, on average: fewer makes a frame's kernels wait less for the filler, more launches fewer times a second |
-| `JETLINK_TRT_KEEPALIVE_TILE_MB` | `0` | MB of tiles read each round, so memory draws too; `0` keeps them in registers |
+| Page | `--set` | `server.env` | Default | |
+| --- | --- | --- | --- | --- |
+| Blocks a batch | `keepalive_blocks` | `JETLINK_TRT_KEEPALIVE_BLOCKS` | `512` | blocks of four warps a launch: below about 96 an Orin Nano is part idle; above, a launch is several waves |
+| Rounds a block | `keepalive_rounds` | `JETLINK_TRT_KEEPALIVE_ITERS` | `8` | on average: more makes each block longer, and a frame's kernels may wait for one |
+| Memory read, MB | `keepalive_memory` | `JETLINK_TRT_KEEPALIVE_TILE_MB` | `0` | tiles read each round, so memory draws too; `0` keeps them in registers |
+
+The installer writes `server.env` (`JETLINK_TRT_KEEPALIVE` is the switch), so
+change them through it: a line added there by hand is gone at the next change.
+
+Measured on one Orin Nano Super with the GPU capped at 714 MHz, by
+`jetlink-server bench`: the defaults took a frame from about 28.5 to 33 ms and
+the board from 8.8 to 13.3 W, and were the quietest by ear. 4 rounds whined
+more and drew more power, and 1024 blocks was slower and no quieter.
 
 It costs power and heat the whole time the model runs, and the filler can draw
 beside a frame as well as between frames. On an Orin Nano Super in MAXN SUPER

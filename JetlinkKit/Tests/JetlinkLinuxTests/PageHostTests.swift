@@ -210,6 +210,41 @@
       #expect(throws: PageSystemError.self) { try none.host.apply(["gpu_max": "full"]) }
     }
 
+    @Test("The keep-alive: only from an installer that takes it, its numbers inside the installer's ranges")
+    func keepAlive() throws {
+      let modes = #"JETLINK_POWER_MODES=15W\ 25W\ MAXN_SUPER"#
+      let installed = Installed(
+        conf: modes + "\n"
+          + #"""
+          JETLINK_KEEPALIVE=on
+          JETLINK_KEEPALIVE_BLOCKS=1024
+          JETLINK_KEEPALIVE_ROUNDS=8
+          JETLINK_KEEPALIVE_MEMORY=0
+          JETLINK_DEFAULTS=keepalive=off\ keepalive_blocks=512\ keepalive_rounds=8\ keepalive_memory=0
+          """#)
+      let info = installed.host.info()
+      let settings = try #require(info["settings"] as? [String: String])
+      #expect(settings["keepalive"] == "on" && settings["keepalive_blocks"] == "1024")
+      #expect(settings["keepalive_rounds"] == "8" && settings["keepalive_memory"] == "0")
+      #expect((info["defaults"] as? [String: String])?["keepalive_blocks"] == "512")
+      try installed.host.apply(["keepalive": "off", "keepalive_blocks": "4096", "keepalive_rounds": "2", "keepalive_memory": "256"])
+      #expect(
+        installed.commands.ran.all.last?.suffix(8) == [
+          "--set", "keepalive=off", "--set", "keepalive_blocks=4096", "--set", "keepalive_memory=256", "--set", "keepalive_rounds=2",
+        ])
+      for (key, value) in [
+        ("keepalive", "1"), ("keepalive_blocks", "15"), ("keepalive_blocks", "4097"), ("keepalive_rounds", "1"), ("keepalive_rounds", "+8"),
+        ("keepalive_rounds", "08"), ("keepalive_memory", "-1"), ("keepalive_memory", "64 MB"), ("keepalive_memory", ""),
+      ] {
+        #expect(throws: PageSystemError.self, "\(key)=\(value)") { try installed.host.apply([key: value]) }
+      }
+      // an older installer would refuse the whole run for an answer it does not know
+      let older = Installed(conf: modes)
+      #expect((older.host.info()["settings"] as? [String: String])?["keepalive"] == nil)
+      #expect(throws: PageSystemError.self) { try older.host.apply(["keepalive": "on"]) }
+      #expect(throws: PageSystemError.self) { try older.host.apply(["keepalive_blocks": "512"]) }
+    }
+
     @Test("Settings become one installer run, as its own unit, its output beside it")
     func apply() throws {
       let installed = Installed()

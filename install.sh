@@ -24,7 +24,9 @@
 #                    the installed server; repeatable. On a Jetson:
 #                    power=always|switched, comma_poweroff=yes|no,
 #                    desktop=on|off, swap=on|off, power_mode=fastest|NAME,
-#                    clocks=on|off, gpu_max=full|MHZ. On a PC: autostart=yes|no
+#                    clocks=on|off, gpu_max=full|MHZ, keepalive=on|off,
+#                    keepalive_blocks=N, keepalive_rounds=N,
+#                    keepalive_memory=MB. On a PC: autostart=yes|no
 #
 # Everything runs from main(), called on the last line, so a download cut off
 # part way through runs nothing, and nothing reading stdin can eat the script.
@@ -835,6 +837,10 @@ POWER_MODE=fastest CLOCKS=on CLOCKS_SAVED=on
 # the GPU's top clock inside that mode: `full` for the mode's own, or one of
 # its steps in MHz, lower: less power at each frame, and less coil whine
 GPU_MAX=full GPU_MAX_SAVED=full
+# the GPU kept busy between frames (JETLINK_TRT_KEEPALIVE), against coil whine
+# too: an experiment, off by default. Blocks a launch, rounds a block and MB
+# of memory read: how much work that is
+KEEPALIVE=off KEEPALIVE_BLOCKS=512 KEEPALIVE_ROUNDS=8 KEEPALIVE_MEMORY=0 KEEPALIVE_SAVED='off 512 8 0'
 # 1 when the Jetson starts without its desktop; the default target changes
 # only when the answer does, so a desktop turned back on by hand stays on
 DESKTOP_OFF=0 DESKTOP_OFF_SAVED=0
@@ -884,6 +890,12 @@ load_previous() {
   [ "${JETLINK_CLOCKS:-on}" != off ] || CLOCKS=off
   CLOCKS_SAVED=$CLOCKS
   GPU_MAX="${JETLINK_GPU_MAX:-full}" GPU_MAX_SAVED="${JETLINK_GPU_MAX:-full}"
+  KEEPALIVE=off
+  [ "${JETLINK_KEEPALIVE:-off}" != on ] || KEEPALIVE=on
+  KEEPALIVE_BLOCKS="${JETLINK_KEEPALIVE_BLOCKS:-512}"
+  KEEPALIVE_ROUNDS="${JETLINK_KEEPALIVE_ROUNDS:-8}"
+  KEEPALIVE_MEMORY="${JETLINK_KEEPALIVE_MEMORY:-0}"
+  KEEPALIVE_SAVED="$KEEPALIVE $KEEPALIVE_BLOCKS $KEEPALIVE_ROUNDS $KEEPALIVE_MEMORY"
   MASKED_UNITS="${JETLINK_MASKED_UNITS:-}"
   JOURNALD_CAPPED="${JETLINK_JOURNALD_CAPPED:-0}"
   UEFI_TIMEOUT_PREV="${JETLINK_UEFI_TIMEOUT_PREV:-}"
@@ -998,8 +1010,17 @@ choose_web_password() {
 # --set: the install it changes, and the answers it gives, checked before
 # anything is shown. It keeps the server and the source that are here, so it
 # needs no network, and the web page can run it in the car.
-SET_KEYS="On a Jetson: power=always|switched, comma_poweroff=yes|no, desktop=on|off, swap=on|off, power_mode=fastest|<a mode it has>, clocks=on|off, gpu_max=full|<a GPU clock in MHz>. On a PC: autostart=yes|no."
+SET_KEYS="On a Jetson: power=always|switched, comma_poweroff=yes|no, desktop=on|off, swap=on|off, power_mode=fastest|<a mode it has>, clocks=on|off, gpu_max=full|<a GPU clock in MHz>, keepalive=on|off, keepalive_blocks=16..4096, keepalive_rounds=2..64, keepalive_memory=0..256. On a PC: autostart=yes|no."
 SET_POWER='' SET_POWEROFF='' SET_DESKTOP='' SET_SWAP='' SET_POWER_MODE='' SET_CLOCKS='' SET_GPU_MAX='' SET_AUTOSTART=''
+SET_KEEPALIVE='' SET_KEEPALIVE_BLOCKS='' SET_KEEPALIVE_ROUNDS='' SET_KEEPALIVE_MEMORY=''
+
+# A whole number from $3 to $4 for --set $1, without leading zeros: bash
+# would read those as octal.
+check_number() {
+  { [[ $2 =~ ^(0|[1-9][0-9]{0,4})$ ]] && [ "$2" -ge "$3" ] && [ "$2" -le "$4" ]; } \
+    || die "--set $1 takes a whole number from $3 to $4, not '$2'."
+}
+
 check_set() {
   [ ${#OPT_SET[@]} -gt 0 ] || return 0
   [ "$DOCKER_ERA" = 0 ] || die "This install runs the server in Docker, and --set changes only a native one." \
@@ -1013,7 +1034,7 @@ check_set() {
     [[ $kv == ?*=* ]] || die "--set takes KEY=VALUE, not '$kv'." "$SET_KEYS"
     key="${kv%%=*}" value="${kv#*=}"
     case "$key" in
-      power|comma_poweroff|desktop|swap|power_mode|clocks|gpu_max)
+      power|comma_poweroff|desktop|swap|power_mode|clocks|gpu_max|keepalive|keepalive_blocks|keepalive_rounds|keepalive_memory)
         [ "$JETSON" = 1 ] || die "--set $key is for a Jetson, and this computer is a PC." "$SET_KEYS" ;;
       autostart)
         [ "$JETSON" = 0 ] || die "--set autostart is for a PC: a Jetson always starts Jetlink." "$SET_KEYS" ;;
@@ -1038,9 +1059,14 @@ check_set() {
         # its fastest step is no cap
         [ "$value" != "${GPU_STEPS##* }" ] || value=full
         SET_GPU_MAX=$value ;;
+      keepalive=on|keepalive=off) SET_KEEPALIVE=$value ;;
+      # inside what the server takes: a block's rounds are how long a frame may wait for it
+      keepalive_blocks=*) check_number "$key" "$value" 16 4096; SET_KEEPALIVE_BLOCKS=$value ;;
+      keepalive_rounds=*) check_number "$key" "$value" 2 64; SET_KEEPALIVE_ROUNDS=$value ;;
+      keepalive_memory=*) check_number "$key" "$value" 0 256; SET_KEEPALIVE_MEMORY=$value ;;
       autostart=yes|autostart=no) SET_AUTOSTART=$value ;;
       power=*) die "--set power takes always or switched, not '$value'." ;;
-      desktop=*|swap=*|clocks=*) die "--set $key takes on or off, not '$value'." ;;
+      desktop=*|swap=*|clocks=*|keepalive=*) die "--set $key takes on or off, not '$value'." ;;
       *) die "--set $key takes yes or no, not '$value'." ;;
     esac
   done
@@ -1076,6 +1102,10 @@ apply_set() {
   [ -z "$SET_POWER_MODE" ] || POWER_MODE=$SET_POWER_MODE
   [ -z "$SET_CLOCKS" ] || CLOCKS=$SET_CLOCKS
   [ -z "$SET_GPU_MAX" ] || GPU_MAX=$SET_GPU_MAX
+  [ -z "$SET_KEEPALIVE" ] || KEEPALIVE=$SET_KEEPALIVE
+  [ -z "$SET_KEEPALIVE_BLOCKS" ] || KEEPALIVE_BLOCKS=$SET_KEEPALIVE_BLOCKS
+  [ -z "$SET_KEEPALIVE_ROUNDS" ] || KEEPALIVE_ROUNDS=$SET_KEEPALIVE_ROUNDS
+  [ -z "$SET_KEEPALIVE_MEMORY" ] || KEEPALIVE_MEMORY=$SET_KEEPALIVE_MEMORY
   case "$SET_AUTOSTART" in
     yes) AUTOSTART=1 ;;
     no) AUTOSTART=0 ;;
@@ -1086,12 +1116,13 @@ apply_set() {
 # The default answers here, as `--set` words: the questions offer them, and
 # the web page marks them and resets to them.
 default_answers() {
+  local keepalive='keepalive=off keepalive_blocks=512 keepalive_rounds=8 keepalive_memory=0'
   if [ "$JETSON" = 0 ]; then
     echo "autostart=yes"
   elif [ "$DEEP_SLEEP" = 1 ]; then
-    echo "power=always comma_poweroff=yes desktop=off swap=on power_mode=fastest clocks=on gpu_max=full"
+    echo "power=always comma_poweroff=yes desktop=off swap=on power_mode=fastest clocks=on gpu_max=full $keepalive"
   else
-    echo "power=switched comma_poweroff=yes desktop=off swap=on power_mode=fastest clocks=on gpu_max=full"
+    echo "power=switched comma_poweroff=yes desktop=off swap=on power_mode=fastest clocks=on gpu_max=full $keepalive"
   fi
 }
 
@@ -1490,6 +1521,13 @@ show_plan() {
         say "  • Let the GPU run at the power mode's top speed"
       else
         say "  • Cap the GPU at $GPU_MAX MHz ${D}(quieter, frames run slower)${N}"
+      fi
+    fi
+    if [ "$KEEPALIVE $KEEPALIVE_BLOCKS $KEEPALIVE_ROUNDS $KEEPALIVE_MEMORY" != "$KEEPALIVE_SAVED" ]; then
+      if [ "$KEEPALIVE" = on ]; then
+        say "  • Keep the GPU busy between frames: $KEEPALIVE_BLOCKS blocks, $KEEPALIVE_ROUNDS rounds, $KEEPALIVE_MEMORY MB ${D}(quieter; more power and heat, frames run slower)${N}"
+      elif [ "${KEEPALIVE_SAVED%% *}" = on ]; then
+        say "  • Let the GPU rest between frames"
       fi
     fi
     if [ "$ADD_SWAP_GB" -gt 0 ]; then
@@ -2596,6 +2634,13 @@ write_env() {
     printf 'JETLINK_TENSORRT="%s"\n' "${TRT_ARGS[*]}"
     printf 'JETLINK_LITERT="%s"\n' "${LITERT_ARGS[*]}"
     printf 'JETLINK_JETSON=%q\n' "$JETSON"
+    # read by the TensorRT backend (CudaKeepAlive)
+    if [ "$JETSON" = 1 ]; then
+      if [ "$KEEPALIVE" = on ]; then echo 'JETLINK_TRT_KEEPALIVE=1'; else echo 'JETLINK_TRT_KEEPALIVE=0'; fi
+      printf 'JETLINK_TRT_KEEPALIVE_BLOCKS=%q\n' "$KEEPALIVE_BLOCKS"
+      printf 'JETLINK_TRT_KEEPALIVE_ITERS=%q\n' "$KEEPALIVE_ROUNDS"
+      printf 'JETLINK_TRT_KEEPALIVE_TILE_MB=%q\n' "$KEEPALIVE_MEMORY"
+    fi
     printf 'JETLINK_FLAVOR=%q\n' "$FLAVOR"
     printf 'JETLINK_SERVER_VERSION=%q\n' "$SERVER_VERSION"
   } | root_write "$ENV_FILE"
@@ -2618,6 +2663,10 @@ write_conf() {
     printf 'JETLINK_POWER_MODES=%q\n' "$PM_NAMES"
     printf 'JETLINK_CLOCKS=%q\n' "$CLOCKS"
     printf 'JETLINK_GPU_MAX=%q\n' "$GPU_MAX"
+    printf 'JETLINK_KEEPALIVE=%q\n' "$KEEPALIVE"
+    printf 'JETLINK_KEEPALIVE_BLOCKS=%q\n' "$KEEPALIVE_BLOCKS"
+    printf 'JETLINK_KEEPALIVE_ROUNDS=%q\n' "$KEEPALIVE_ROUNDS"
+    printf 'JETLINK_KEEPALIVE_MEMORY=%q\n' "$KEEPALIVE_MEMORY"
     printf 'JETLINK_SWAP=%q\n' "$SWAP"
     printf 'JETLINK_SWAP_FILE=%q\n' "$SWAP_FILE"
     printf 'JETLINK_SWAP_GB=%q\n' "$SWAP_FILE_GB"
