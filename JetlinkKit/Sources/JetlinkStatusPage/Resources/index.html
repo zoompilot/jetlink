@@ -75,17 +75,21 @@ nav.tabs svg { width: 24px; height: 24px; }
 nav.tabs button[aria-current="page"] { color: var(--info); }
 
 @media (min-width: 900px) {
-  .app { display: grid; grid-template-columns: 236px minmax(0, 1fr); grid-template-rows: auto 1fr; min-height: 100vh; }
-  .top { grid-column: 1; grid-row: 1; flex-direction: column; align-items: flex-start; gap: 10px; padding: 24px 18px 18px;
-    background: var(--panel); border: 0; border-right: 1px solid var(--line); -webkit-backdrop-filter: none; backdrop-filter: none; }
-  nav.tabs { grid-column: 1; grid-row: 2; position: sticky; top: 0; align-self: stretch; display: flex; flex-direction: column; gap: 2px;
-    padding: 4px 12px; background: var(--panel); border: 0; border-right: 1px solid var(--line); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  /* The sidebar's panel is the grid's own background, as tall as the page.
+     The brand and the tabs share its one cell and each stick at their place in
+     it, the tabs under the brand, so on a long tab neither scrolls over the other. */
+  .app { --brand: 114px; display: grid; grid-template-columns: 236px minmax(0, 1fr); min-height: 100vh;
+    background: linear-gradient(90deg, var(--panel) 235px, var(--line) 235px 236px, transparent 236px); }
+  .top { grid-column: 1; grid-row: 1; align-self: start; height: var(--brand); flex-direction: column; align-items: flex-start; justify-content: flex-start;
+    gap: 10px; padding: 24px 18px 18px; background: none; border: 0; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  nav.tabs { grid-column: 1; grid-row: 1; position: sticky; top: var(--brand); align-self: start; display: flex; flex-direction: column; gap: 2px;
+    padding: 4px 12px; background: none; border: 0; -webkit-backdrop-filter: none; backdrop-filter: none; }
   nav.tabs button { height: 40px; flex-direction: row; justify-content: flex-start; gap: 12px; padding: 0 10px; border-radius: 9px;
     font-size: 15px; color: var(--dim); }
   nav.tabs svg { width: 20px; height: 20px; }
   nav.tabs button:hover { background: var(--raise); color: var(--text); }
   nav.tabs button[aria-current="page"] { background: var(--raise); color: var(--text); }
-  main { grid-column: 2; grid-row: 1 / span 2; padding: 28px 32px 48px; margin: 0; max-width: 1120px; width: 100%; }
+  main { grid-column: 2; grid-row: 1; padding: 28px 32px 48px; margin: 0; max-width: 1120px; width: 100%; }
   .tab { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
   .wide { grid-column: 1 / -1; }
 }
