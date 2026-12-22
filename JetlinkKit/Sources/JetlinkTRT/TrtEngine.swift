@@ -61,6 +61,8 @@ public final class TrtEngine: EngineCore, @unchecked Sendable {
   /// (unified addressing), and on a Jetson it is the same memory.
   /// JETLINK_TRT_MAP_FRAME=1 maps the stateful frame input. An experiment.
   private var mapped: Set<String> = []
+  /// JETLINK_TRT_KEEPALIVE=1: steady load between frames (CudaKeepAlive).
+  private var keepAlive: CudaKeepAlive?
   private var warmed = false
   private var served = 0
   private let log = ServerLog(category: "trt")
@@ -69,6 +71,7 @@ public final class TrtEngine: EngineCore, @unchecked Sendable {
 
   public override var notes: String {
     "cuda graph \(graph != nil ? "on" : "off")" + (vision != nil ? ", vision trunk runs ahead" : "") + (timing != nil ? ", cuda-event timing on" : "")
+      + (keepAlive.map { ", keep-alive on (\($0.settings))" } ?? "")
   }
 
   /// Whether this plan is split, and its trunk can run ahead of a request.
@@ -78,7 +81,10 @@ public final class TrtEngine: EngineCore, @unchecked Sendable {
   /// reply's path, and logs their spread every 1,200 frames, and what is left
   /// at `flushTiming` and `close`. `faultAfter` is TrtBackend's H6 fault hook.
   public init(plan: URL, trt: TensorRT, gpuTiming: Bool = false, faultAfter: Int? = nil) throws {
-    let (parts, vision) = try TrtPlan.load(plan, trt)
+    let keepAliveSettings = CudaKeepAlive.Settings(ProcessInfo.processInfo.environment)
+    // the frame's stream at the highest priority, so the keep-alive's filler
+    // waits for the frame's blocks
+    let (parts, vision) = try TrtPlan.load(plan, trt, urgent: keepAliveSettings != nil)
     self.trt = trt
     self.parts = parts
     self.vision = vision
@@ -126,6 +132,10 @@ public final class TrtEngine: EngineCore, @unchecked Sendable {
         try trt.check { jl_trt_context_set_address(reader.context, frame, jl_trt_dptr(UInt(bitPattern: host)), $0, $1) }
         mapped.insert(frame)
         log.info("\(frame) is read where the host stages it, with no copy to the device")
+      }
+      if let keepAliveSettings, let made = CudaKeepAlive.make(trt, keepAliveSettings, log: log) {
+        keepAlive = made
+        log.info("keep-alive on: \(keepAliveSettings) between frames, for \(CudaKeepAlive.idleSeconds) s after each")
       }
     } catch {
       close()
@@ -178,6 +188,9 @@ public final class TrtEngine: EngineCore, @unchecked Sendable {
       }
       served += 1
     }
+    if warmed {
+      keepAlive?.pulse()
+    }
     let copies = currentCopies()
     let h = trt.handle
     let stream = parts.stream
@@ -219,6 +232,7 @@ public final class TrtEngine: EngineCore, @unchecked Sendable {
   @discardableResult
   public override func runAhead() throws -> Bool {
     guard vision != nil, warmed, !aheadRan, !zeroState, !isClosed else { return false }
+    keepAlive?.pulse()
     if aheadPending {
       // A trunk launched for a frame that was then staged again, with no
       // request between: wait for it, so frames that keep arriving without
@@ -249,6 +263,9 @@ public final class TrtEngine: EngineCore, @unchecked Sendable {
   /// engine.
   public override func close() {
     guard !isClosed else { return }
+    // its thread first: it launches on the same device until stopped
+    keepAlive?.close()
+    keepAlive = nil
     let h = trt.handle
     _ = jl_trt_stream_sync(h, parts.stream, nil, 0)
     if let replyEvent {
@@ -406,13 +423,18 @@ private struct Parts {
   var outputs: [String: TensorSpec] = [:]
   var device: [String: jl_trt_dptr] = [:]
 
-  init(plan: UnsafeRawBufferPointer, name: String, trt: TensorRT) throws {
+  /// `urgent`: the stream at the device's highest priority.
+  init(plan: UnsafeRawBufferPointer, name: String, trt: TensorRT, urgent: Bool = false) throws {
     let h = trt.handle
     let engine = try deserialize(plan, name, trt)
     self.engine = engine
     do {
       try trt.check { jl_trt_context_create(engine, &context, $0, $1) }
-      try trt.check { jl_trt_stream_create(h, &stream, $0, $1) }
+      if urgent {
+        try trt.check { jl_trt_stream_create_priority(h, 1, &stream, $0, $1) }
+      } else {
+        try trt.check { jl_trt_stream_create(h, &stream, $0, $1) }
+      }
       for index in 0..<jl_trt_engine_io_count(engine) {
         let tensor = try io(engine, index, trt)
         var address: jl_trt_dptr = 0
@@ -454,7 +476,7 @@ enum TrtPlan {
   /// (D21): plans are valid for one TensorRT build only, and a JetPack update
   /// that keeps the tag strands them, so the host deletes it and rebuilds
   /// once.
-  fileprivate static func load(_ plan: URL, _ trt: TensorRT) throws -> (Parts, Parts?) {
+  fileprivate static func load(_ plan: URL, _ trt: TensorRT, urgent: Bool = false) throws -> (Parts, Parts?) {
     let name = plan.lastPathComponent
     let fd = open(plan.path, O_RDONLY | O_CLOEXEC)
     guard fd >= 0 else { throw TrtError("cannot open \(name): \(String(cString: strerror(errno)))") }
@@ -471,15 +493,16 @@ enum TrtPlan {
     defer { munmap(base, size) }
     let bytes = UnsafeRawBufferPointer(start: base, count: size)
     guard size > headerSize, bytes.prefix(magic.count).elementsEqual(magic) else {
-      return (try Parts(plan: bytes, name: name, trt: trt), nil)
+      return (try Parts(plan: bytes, name: name, trt: trt, urgent: urgent), nil)
     }
     // the length is the file's word: compared as it came, so no value of it overflows
     let declared = UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: magic.count, as: UInt64.self))
     guard declared > 0, declared < UInt64(size - headerSize) else { throw ArtifactInvalid("\(name): not a split plan") }
     let visionSize = Int(declared)
-    let vision = try Parts(plan: UnsafeRawBufferPointer(rebasing: bytes[headerSize..<headerSize + visionSize]), name: name, trt: trt)
+    let vision = try Parts(
+      plan: UnsafeRawBufferPointer(rebasing: bytes[headerSize..<headerSize + visionSize]), name: name, trt: trt, urgent: urgent)
     do {
-      var policy = try Parts(plan: UnsafeRawBufferPointer(rebasing: bytes[(headerSize + visionSize)...]), name: name, trt: trt)
+      var policy = try Parts(plan: UnsafeRawBufferPointer(rebasing: bytes[(headerSize + visionSize)...]), name: name, trt: trt, urgent: urgent)
       // The policy reads a handed tensor in the trunk's buffer, so the two
       // must agree on it: halves of different builds would read past its end.
       for (handed, written) in vision.outputs {

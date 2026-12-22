@@ -221,6 +221,30 @@ int jl_trt_graph_launch(jl_trt *trt, jl_trt_graph_exec *exec, jl_trt_stream *str
 void jl_trt_graph_destroy(jl_trt *trt, jl_trt_graph *graph);
 void jl_trt_graph_exec_destroy(jl_trt *trt, jl_trt_graph_exec *exec);
 
+// --- keep-alive -------------------------------------------------------------
+
+// A stream at the device's highest priority (high nonzero) or its lowest: a
+// frame's stream and a keep-alive filler's, so the block scheduler runs the
+// frame's blocks first as SMs free up. A graph launched into a stream runs at
+// its priority.
+int jl_trt_stream_create_priority(jl_trt *trt, int high, jl_trt_stream **out, char *err, size_t errlen);
+
+// Tensor-core work with no purpose but the load it puts on the GPU and its
+// power stage (CudaKeepAlive): `blocks` blocks of four warps, each doing
+// FP16 matrix multiply-accumulates. With tile_bytes above 0 each round reads
+// its tiles from a buffer that size, so memory draws too; 0 keeps them in
+// registers. The kernel is embedded PTX, JITted here: a driver too old for it
+// is JL_TRT_CUDA_ERROR, and the fake's answer is JL_TRT_UNAVAILABLE. The
+// tiles are initialized on `stream`, ahead of any launch on it.
+typedef struct jl_trt_filler jl_trt_filler;
+int jl_trt_filler_create(jl_trt *trt, int blocks, size_t tile_bytes, jl_trt_stream *stream, jl_trt_filler **out,
+                         char *err, size_t errlen);
+// One launch of `iters` rounds on stream, not waited for.
+int jl_trt_filler_launch(jl_trt *trt, jl_trt_filler *filler, unsigned iters, jl_trt_stream *stream, char *err,
+                         size_t errlen);
+// After its launches are done: sync the stream first.
+void jl_trt_filler_destroy(jl_trt *trt, jl_trt_filler *filler);
+
 // --- runtime ----------------------------------------------------------------
 
 // Over the caller's bytes, which TensorRT does not keep past the call. A plan

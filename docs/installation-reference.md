@@ -263,6 +263,32 @@ mode: a cap above the mode's own limit (612 MHz in an Orin Nano's 15W) changes
 nothing. Models run slower with it, so watch the frame budget on the Status
 tab: a frame over 50 ms is one the comma drives without.
 
+<a id="cuda-keep-alive"></a>
+
+#### CUDA keep-alive (an experiment)
+
+The other way at the whine: fill the gaps between frames, so the load does not
+step at all. With `JETLINK_TRT_KEEPALIVE=1` in `/etc/jetlink/server.env`, the
+TensorRT backend runs tensor-core work of no other use on a stream of the
+GPU's lowest priority, the frame's stream having its highest, from each frame
+until a second after the last. The frame's blocks go first as SMs free up, so
+each of a frame's kernels waits at most for the filler blocks already running,
+which last microseconds. Each launch's length is drawn at random, so what is
+left of the ripple is a hiss rather than a tone.
+
+| Variable | Default | |
+| --- | --- | --- |
+| `JETLINK_TRT_KEEPALIVE_BLOCKS` | `512` | blocks of four warps a launch: below about 96 an Orin Nano is part idle and draws less; above, a launch is several waves |
+| `JETLINK_TRT_KEEPALIVE_ITERS` | `8` | rounds a block, on average: fewer makes a frame's kernels wait less for the filler, more launches fewer times a second |
+| `JETLINK_TRT_KEEPALIVE_TILE_MB` | `0` | MB of tiles read each round, so memory draws too; `0` keeps them in registers |
+
+It costs power and heat the whole time the model runs, and the filler can draw
+beside a frame as well as between frames. On an Orin Nano Super in MAXN SUPER
+with the largest models, which already reach about 20 W of the board's 4.96 A
+at 5 V, use it with the GPU speed cap or a lower mode. Compare
+`jetlink-server bench` with and without it before driving with it. The server
+log says `keep-alive on` with its settings, or why it is off.
+
 <a id="the-web-page"></a>
 
 ### The web page

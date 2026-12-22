@@ -15,6 +15,7 @@
 // libraries stay loaded for the life of the process: TensorRT's process-wide
 // logger points into this one.
 #include "jl_trt.h"
+#include "jl_trt_keepalive_ptx.h"
 #include "jl_trt_util.h"
 
 #include <NvInfer.h>
@@ -68,6 +69,13 @@
   X(GraphLaunch, 10000, (CUgraphExec, CUstream))                                   \
   X(GraphDestroy, 10000, (CUgraph))                                                \
   X(GraphExecDestroy, 10000, (CUgraphExec))                                        \
+  X(CtxGetStreamPriorityRange, 5050, (int *, int *))                               \
+  X(StreamCreateWithPriority, 5050, (CUstream *, unsigned, int))                   \
+  X(ModuleLoadData, 2000, (CUmodule *, const void *))                              \
+  X(ModuleGetFunction, 2000, (CUfunction *, CUmodule, const char *))               \
+  X(ModuleUnload, 2000, (CUmodule))                                                \
+  X(LaunchKernel, 4000,                                                            \
+    (CUfunction, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, CUstream, void **, void **)) \
   X(GetErrorName, 6000, (CUresult, const char **))                                 \
   X(GetErrorString, 6000, (CUresult, const char **))
 
@@ -201,6 +209,19 @@ struct jl_trt_engine {
 struct jl_trt_context {
   jl_trt *trt;
   nvinfer1::IExecutionContext *context;
+};
+
+// The keep-alive's kernel (jl_trt_keepalive_ptx.h), its tiles and where its
+// sums go.
+struct jl_trt_filler {
+  CUmodule module = nullptr;
+  CUfunction kernel = nullptr;
+  CUdeviceptr tiles = 0;
+  // tiles of 256 halves: 512 bytes each
+  unsigned long long count = 0;
+  CUdeviceptr sums = 0;
+  unsigned blocks = 0;
+  int stream_tiles = 0;
 };
 
 struct jl_trt_build {
@@ -635,6 +656,99 @@ void jl_trt_graph_exec_destroy(jl_trt *t, jl_trt_graph_exec *exec) {
     enter_quietly(t);
     t->cu.GraphExecDestroy(reinterpret_cast<CUgraphExec>(exec));
   }
+}
+
+// --- keep-alive ----------------------------------------------------------------------------
+
+int jl_trt_stream_create_priority(jl_trt *t, int high, jl_trt_stream **out, char *err, size_t errlen) {
+  *out = nullptr;
+  JL_ENTER(t);
+  // numerically lower is more urgent: greatest is the most urgent, as low a number as the device has
+  int least = 0, greatest = 0;
+  CUresult r = t->cu.CtxGetStreamPriorityRange(&least, &greatest);
+  if (r != CUDA_SUCCESS) {
+    return cuda_fail(t, "cuCtxGetStreamPriorityRange", r, err, errlen);
+  }
+  CUstream s = nullptr;
+  // CU_STREAM_DEFAULT, as cudaStreamCreate
+  r = t->cu.StreamCreateWithPriority(&s, 0, high != 0 ? greatest : least);
+  if (r != CUDA_SUCCESS) {
+    return cuda_fail(t, "cuStreamCreateWithPriority", r, err, errlen);
+  }
+  *out = reinterpret_cast<jl_trt_stream *>(s);
+  return JL_TRT_OK;
+}
+
+int jl_trt_filler_create(jl_trt *t, int blocks, size_t tile_bytes, jl_trt_stream *stream, jl_trt_filler **out,
+                         char *err, size_t errlen) {
+  *out = nullptr;
+  if (blocks < 1 || blocks > 65535) {
+    return say(err, errlen, JL_TRT_ERROR, "a filler takes 1 to 65535 blocks, not %d", blocks);
+  }
+  JL_ENTER(t);
+  jl_trt_filler *f = new (std::nothrow) jl_trt_filler();
+  if (f == nullptr) {
+    return say(err, errlen, JL_TRT_ERROR, "out of memory");
+  }
+  f->blocks = static_cast<unsigned>(blocks);
+  f->stream_tiles = tile_bytes > 0 ? 1 : 0;
+  // two tiles at least: each round reads a pair
+  f->count = tile_bytes / 512 > 2 ? tile_bytes / 512 : 2;
+  size_t sums = static_cast<size_t>(blocks) * 4 * 256 * sizeof(float);
+  const char *step = "cuModuleLoadData";
+  CUresult r = t->cu.ModuleLoadData(&f->module, jl_trt_keepalive_ptx);
+  if (r == CUDA_SUCCESS) {
+    step = "cuModuleGetFunction";
+    r = t->cu.ModuleGetFunction(&f->kernel, f->module, "jl_keepalive");
+  }
+  if (r == CUDA_SUCCESS) {
+    step = "cuMemAlloc";
+    r = t->cu.MemAlloc(&f->tiles, f->count * 512);
+  }
+  if (r == CUDA_SUCCESS) {
+    r = t->cu.MemAlloc(&f->sums, sums);
+  }
+  if (r == CUDA_SUCCESS) {
+    // halves of 0x2020, about 0.008: no sum of them overflows
+    step = "cuMemsetD8Async";
+    r = t->cu.MemsetD8Async(f->tiles, 0x20, f->count * 512, cu(stream));
+  }
+  if (r != CUDA_SUCCESS) {
+    int rc = cuda_fail(t, step, r, err, errlen);
+    jl_trt_filler_destroy(t, f);
+    return rc;
+  }
+  *out = f;
+  return JL_TRT_OK;
+}
+
+int jl_trt_filler_launch(jl_trt *t, jl_trt_filler *f, unsigned iters, jl_trt_stream *stream, char *err,
+                         size_t errlen) {
+  CUdeviceptr tiles = f->tiles, sums = f->sums;
+  unsigned long long count = f->count;
+  int stream_tiles = f->stream_tiles;
+  // the kernel's parameters, in order: tiles, count, out, iters, stream_tiles
+  void *params[] = {&tiles, &count, &sums, &iters, &stream_tiles};
+  return call(t, "cuLaunchKernel", err, errlen, [&] {
+    return t->cu.LaunchKernel(f->kernel, f->blocks, 1, 1, 128, 1, 1, 0, cu(stream), params, nullptr);
+  });
+}
+
+void jl_trt_filler_destroy(jl_trt *t, jl_trt_filler *f) {
+  if (f == nullptr) {
+    return;
+  }
+  enter_quietly(t);
+  if (f->sums != 0) {
+    t->cu.MemFree(f->sums);
+  }
+  if (f->tiles != 0) {
+    t->cu.MemFree(f->tiles);
+  }
+  if (f->module != nullptr) {
+    t->cu.ModuleUnload(f->module);
+  }
+  delete f;
 }
 
 // --- runtime -------------------------------------------------------------------------------

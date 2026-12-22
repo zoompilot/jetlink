@@ -766,6 +766,33 @@ void jl_trt_graph_exec_destroy(jl_trt *t, jl_trt_graph_exec *exec) {
   destroy(t, OBJ_EXEC, exec, "a graph exec");
 }
 
+// --- keep-alive ------------------------------------------------------------------------
+
+// The fake has one queue per stream and no scheduler, so a priority changes
+// nothing: a plain stream.
+int jl_trt_stream_create_priority(jl_trt *t, int high, jl_trt_stream **out, char *err, size_t errlen) {
+  (void)high;
+  return jl_trt_stream_create(t, out, err, errlen);
+}
+
+// No GPU to keep under load: CudaKeepAlive runs without a filler here.
+int jl_trt_filler_create(jl_trt *t, int blocks, size_t tile_bytes, jl_trt_stream *stream, jl_trt_filler **out,
+                         char *err, size_t errlen) {
+  (void)t, (void)blocks, (void)tile_bytes, (void)stream;
+  *out = NULL;
+  return say(err, errlen, JL_TRT_UNAVAILABLE, "the fake shim has no GPU to keep alive");
+}
+
+int jl_trt_filler_launch(jl_trt *t, jl_trt_filler *filler, unsigned iters, jl_trt_stream *stream, char *err,
+                         size_t errlen) {
+  (void)t, (void)filler, (void)iters, (void)stream;
+  return say(err, errlen, JL_TRT_UNAVAILABLE, "the fake shim has no GPU to keep alive");
+}
+
+void jl_trt_filler_destroy(jl_trt *t, jl_trt_filler *filler) {
+  (void)t, (void)filler;
+}
+
 // --- runtime -------------------------------------------------------------------------
 
 static int parse_plan(jl_trt *t, char *text, jl_trt_engine *e, char *err, size_t errlen) {
