@@ -92,7 +92,7 @@
     public var steps: [Int] { gpu.steps.filter { $0 <= gpu.top } }
 
     public func limit(_ hertz: Int?, wait: Bool) {
-      let set = { [self] in
+      let set: @Sendable () -> Void = { [self] in
         let before = nodes[0].clock.top
         nodes[0].clock = JetsonPower.Clock(steps: gpu.steps, cap: min(gpu.top, hertz ?? gpu.top))
         let top = nodes[0].clock.top
