@@ -337,6 +337,14 @@ class TestTheFakes(unittest.TestCase):
     joined.close()
     self.assertTrue(joined.closed)
 
+  def test_the_end_of_a_turn_clears_the_small_models_desire_if_it_keeps_one(self):
+    # sunnypilot's modeld_v2 calls it on the model at the end of a turn
+    small = fakes.SmallModel(clear_turn_desire=mock.Mock())
+    FakeJoinedModel(small).clear_turn_desire()
+    small.clear_turn_desire.assert_called_once_with()
+    FakeJoinedModel(fakes.SmallModel()).clear_turn_desire()
+    FakeJoinedModel().clear_turn_desire()
+
   def test_the_guard_records_only_while_started(self):
     guard = Guard(('/forbidden/',))
     guard('open', ('/forbidden/x',))

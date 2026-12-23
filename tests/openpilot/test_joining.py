@@ -653,6 +653,43 @@ class JoiningTest(JoiningBase):
     self._run(s)
     self.assertEqual(s.new_constant, 'small')
 
+  def test_the_end_of_a_turn_clears_the_small_models_desire_whichever_drives(self):
+    # sunnypilot's modeld_v2 calls this on the frame loop when a turn ends; the
+    # large model has no such method, and an AttributeError there kills modeld
+    self.small.clear_turn_desire = mock.Mock()
+    s = self._state()
+    s.clear_turn_desire()
+    self._wait_joined(s)
+    s.in_control = False
+    self._run(s)
+    self.assertIs(s._active, self.big)
+    s.clear_turn_desire()
+    self.big.raises = RuntimeError('link gone')
+    self._run(s)
+    s.clear_turn_desire()
+    self.assertEqual(self.small.clear_turn_desire.call_count, 3)
+
+  def test_the_end_of_a_turn_is_nothing_over_a_small_model_without_it(self):
+    # stock modeld's ModelState keeps no turn to clear
+    s = self._state()
+    s.clear_turn_desire()
+    self._wait_joined(s)
+    s.in_control = False
+    self._run(s)
+    s.clear_turn_desire()
+
+  def test_the_end_of_a_turn_leaves_a_large_model_that_has_its_own_alone(self):
+    # its desire history is the host's, which the link resets only whole
+    self.small.clear_turn_desire, self.big.clear_turn_desire = mock.Mock(), mock.Mock()
+    s = self._state()
+    self._wait_joined(s)
+    s.in_control = False
+    self._run(s)
+    self.assertIs(s._active, self.big)
+    s.clear_turn_desire()
+    self.big.clear_turn_desire.assert_not_called()
+    self.small.clear_turn_desire.assert_called_once_with()
+
   def test_a_name_neither_model_has_is_still_an_error(self):
     s = self._state()
     with self.assertRaises(AttributeError):
