@@ -23,6 +23,7 @@ public final class TrtBackend: EngineBackend {
   public let trt: TensorRT
   let gpuTiming: Bool
   let faultAfter: Int?
+  let quiet: Bool
   /// MemAvailable, which the workspace is sized from.
   let available: @Sendable () -> Int
   private let log = ServerLog(category: "builder")
@@ -38,11 +39,13 @@ public final class TrtBackend: EngineBackend {
   /// `gpuTiming` times every launch with CUDA events and logs the spread
   /// (section 7's pure GPU time); `faultAfter` makes every frame after the
   /// first N throw a sticky CUDA error, to exercise the fatal exit and
-  /// restart (H6, D15). `available` is MemAvailable in bytes, 0 for unknown.
-  public init(trt: TensorRT, gpuTiming: Bool = false, faultAfter: Int? = nil, available: @escaping @Sendable () -> Int) {
+  /// restart (H6, D15). `quiet` makes the engines ready for Quiet Mode.
+  /// `available` is MemAvailable in bytes, 0 for unknown.
+  public init(trt: TensorRT, gpuTiming: Bool = false, faultAfter: Int? = nil, quiet: Bool = false, available: @escaping @Sendable () -> Int) {
     self.trt = trt
     self.gpuTiming = gpuTiming
     self.faultAfter = faultAfter
+    self.quiet = quiet
     self.available = available
   }
 
@@ -224,7 +227,7 @@ public final class TrtBackend: EngineBackend {
   /// The host reports "deserializing engine" before and "ready" after, as
   /// Python's did; a plan TensorRT refuses is `ArtifactInvalid`.
   public func load(artifact: URL, report: @escaping ProgressFn) throws -> any Engine {
-    try TrtEngine(plan: artifact, trt: trt, gpuTiming: gpuTiming, faultAfter: faultAfter)
+    try TrtEngine(plan: artifact, trt: trt, gpuTiming: gpuTiming, faultAfter: faultAfter, quiet: quiet)
   }
 }
 

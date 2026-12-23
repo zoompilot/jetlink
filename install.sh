@@ -24,7 +24,8 @@
 #                    the installed server; repeatable. On a Jetson:
 #                    power=always|switched, comma_poweroff=yes|no,
 #                    desktop=on|off, swap=on|off, power_mode=fastest|NAME,
-#                    clocks=on|off, gpu_max=full|MHZ. On a PC: autostart=yes|no
+#                    clocks=on|off, gpu_max=full|MHZ, quiet=on|off.
+#                    On a PC: autostart=yes|no
 #
 # Everything runs from main(), called on the last line, so a download cut off
 # part way through runs nothing, and nothing reading stdin can eat the script.
@@ -835,6 +836,9 @@ POWER_MODE=fastest CLOCKS=on CLOCKS_SAVED=on
 # the GPU's top clock inside that mode: `full` for the mode's own, or one of
 # its steps in MHz, lower: less power at each frame, and less coil whine
 GPU_MAX=full GPU_MAX_SAVED=full
+# Quiet Mode (--quiet), against coil whine too: the server finds the
+# lowest GPU clock each model can keep up at, and works lightly between frames
+QUIET=off QUIET_SAVED=off
 # 1 when the Jetson starts without its desktop; the default target changes
 # only when the answer does, so a desktop turned back on by hand stays on
 DESKTOP_OFF=0 DESKTOP_OFF_SAVED=0
@@ -884,6 +888,9 @@ load_previous() {
   [ "${JETLINK_CLOCKS:-on}" != off ] || CLOCKS=off
   CLOCKS_SAVED=$CLOCKS
   GPU_MAX="${JETLINK_GPU_MAX:-full}" GPU_MAX_SAVED="${JETLINK_GPU_MAX:-full}"
+  QUIET=off
+  [ "${JETLINK_QUIET:-off}" != on ] || QUIET=on
+  QUIET_SAVED=$QUIET
   MASKED_UNITS="${JETLINK_MASKED_UNITS:-}"
   JOURNALD_CAPPED="${JETLINK_JOURNALD_CAPPED:-0}"
   UEFI_TIMEOUT_PREV="${JETLINK_UEFI_TIMEOUT_PREV:-}"
@@ -998,8 +1005,8 @@ choose_web_password() {
 # --set: the install it changes, and the answers it gives, checked before
 # anything is shown. It keeps the server and the source that are here, so it
 # needs no network, and the web page can run it in the car.
-SET_KEYS="On a Jetson: power=always|switched, comma_poweroff=yes|no, desktop=on|off, swap=on|off, power_mode=fastest|<a mode it has>, clocks=on|off, gpu_max=full|<a GPU clock in MHz>. On a PC: autostart=yes|no."
-SET_POWER='' SET_POWEROFF='' SET_DESKTOP='' SET_SWAP='' SET_POWER_MODE='' SET_CLOCKS='' SET_GPU_MAX='' SET_AUTOSTART=''
+SET_KEYS="On a Jetson: power=always|switched, comma_poweroff=yes|no, desktop=on|off, swap=on|off, power_mode=fastest|<a mode it has>, clocks=on|off, gpu_max=full|<a GPU clock in MHz>, quiet=on|off. On a PC: autostart=yes|no."
+SET_POWER='' SET_POWEROFF='' SET_DESKTOP='' SET_SWAP='' SET_POWER_MODE='' SET_CLOCKS='' SET_GPU_MAX='' SET_QUIET='' SET_AUTOSTART=''
 check_set() {
   [ ${#OPT_SET[@]} -gt 0 ] || return 0
   [ "$DOCKER_ERA" = 0 ] || die "This install runs the server in Docker, and --set changes only a native one." \
@@ -1013,7 +1020,7 @@ check_set() {
     [[ $kv == ?*=* ]] || die "--set takes KEY=VALUE, not '$kv'." "$SET_KEYS"
     key="${kv%%=*}" value="${kv#*=}"
     case "$key" in
-      power|comma_poweroff|desktop|swap|power_mode|clocks|gpu_max)
+      power|comma_poweroff|desktop|swap|power_mode|clocks|gpu_max|quiet)
         [ "$JETSON" = 1 ] || die "--set $key is for a Jetson, and this computer is a PC." "$SET_KEYS" ;;
       autostart)
         [ "$JETSON" = 0 ] || die "--set autostart is for a PC: a Jetson always starts Jetlink." "$SET_KEYS" ;;
@@ -1038,9 +1045,10 @@ check_set() {
         # its fastest step is no cap
         [ "$value" != "${GPU_STEPS##* }" ] || value=full
         SET_GPU_MAX=$value ;;
+      quiet=on|quiet=off) SET_QUIET=$value ;;
       autostart=yes|autostart=no) SET_AUTOSTART=$value ;;
       power=*) die "--set power takes always or switched, not '$value'." ;;
-      desktop=*|swap=*|clocks=*) die "--set $key takes on or off, not '$value'." ;;
+      desktop=*|swap=*|clocks=*|quiet=*) die "--set $key takes on or off, not '$value'." ;;
       *) die "--set $key takes yes or no, not '$value'." ;;
     esac
   done
@@ -1076,6 +1084,7 @@ apply_set() {
   [ -z "$SET_POWER_MODE" ] || POWER_MODE=$SET_POWER_MODE
   [ -z "$SET_CLOCKS" ] || CLOCKS=$SET_CLOCKS
   [ -z "$SET_GPU_MAX" ] || GPU_MAX=$SET_GPU_MAX
+  [ -z "$SET_QUIET" ] || QUIET=$SET_QUIET
   case "$SET_AUTOSTART" in
     yes) AUTOSTART=1 ;;
     no) AUTOSTART=0 ;;
@@ -1089,9 +1098,9 @@ default_answers() {
   if [ "$JETSON" = 0 ]; then
     echo "autostart=yes"
   elif [ "$DEEP_SLEEP" = 1 ]; then
-    echo "power=always comma_poweroff=yes desktop=off swap=on power_mode=fastest clocks=on gpu_max=full"
+    echo "power=always comma_poweroff=yes desktop=off swap=on power_mode=fastest clocks=on gpu_max=full quiet=off"
   else
-    echo "power=switched comma_poweroff=yes desktop=off swap=on power_mode=fastest clocks=on gpu_max=full"
+    echo "power=switched comma_poweroff=yes desktop=off swap=on power_mode=fastest clocks=on gpu_max=full quiet=off"
   fi
 }
 
@@ -1490,6 +1499,13 @@ show_plan() {
         say "  • Let the GPU run at the power mode's top speed"
       else
         say "  • Cap the GPU at $GPU_MAX MHz ${D}(quieter, frames run slower)${N}"
+      fi
+    fi
+    if [ "$QUIET" != "$QUIET_SAVED" ]; then
+      if [ "$QUIET" = on ]; then
+        say "  • Turn on Quiet Mode ${D}(getting a model ready takes a little longer the first time)${N}"
+      else
+        say "  • Turn off Quiet Mode"
       fi
     fi
     if [ "$ADD_SWAP_GB" -gt 0 ]; then
@@ -2584,6 +2600,8 @@ write_env() {
     clocks="--clocks $CLOCKS --power-mode $PM_WANT_NAME"
     [ "$GPU_MAX" = full ] || clocks+=" --gpu-max $GPU_MAX"
   fi
+  # which then sets them itself, for each model
+  [ "$QUIET" = off ] || clocks+="${clocks:+ }--quiet"
   {
     echo "# Written by the Jetlink installer; run it again (jetlink setup) to change these."
     printf 'JETLINK_CACHE_DIR=%q\n' "$CACHE_DIR"
@@ -2618,6 +2636,7 @@ write_conf() {
     printf 'JETLINK_POWER_MODES=%q\n' "$PM_NAMES"
     printf 'JETLINK_CLOCKS=%q\n' "$CLOCKS"
     printf 'JETLINK_GPU_MAX=%q\n' "$GPU_MAX"
+    printf 'JETLINK_QUIET=%q\n' "$QUIET"
     printf 'JETLINK_SWAP=%q\n' "$SWAP"
     printf 'JETLINK_SWAP_FILE=%q\n' "$SWAP_FILE"
     printf 'JETLINK_SWAP_GB=%q\n' "$SWAP_FILE_GB"

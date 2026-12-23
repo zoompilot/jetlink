@@ -68,6 +68,7 @@ struct jl_trt {
   jl_trt_stream *capturing;
   pthread_t capture_thread;
   double clock_ms;
+  jl_trt_shape last_shape;
   char *build_tensors;
   int build_layers;
 };
@@ -764,6 +765,84 @@ void jl_trt_graph_destroy(jl_trt *t, jl_trt_graph *graph) {
 
 void jl_trt_graph_exec_destroy(jl_trt *t, jl_trt_graph_exec *exec) {
   destroy(t, OBJ_EXEC, exec, "a graph exec");
+}
+
+// --- the filler ------------------------------------------------------------------------
+
+// Everything the fake runs is over when it is queued: a wait checks that the
+// event it is for was recorded, since a wait for one that never was is over at
+// once on a GPU too, and the filler would run beside the frame.
+int jl_trt_stream_create_priority(jl_trt *t, int high, jl_trt_stream **out, char *err, size_t errlen) {
+  (void)high;
+  return jl_trt_stream_create(t, out, err, errlen);
+}
+
+int jl_trt_stream_wait(jl_trt *t, jl_trt_stream *s, jl_trt_event *event, char *err, size_t errlen) {
+  ENTER(t, "stream_wait");
+  if (!live(t, OBJ_STREAM, s) || !live(t, OBJ_EVENT, event)) {
+    return leave(t, bad_handle("cuStreamWaitEvent", err, errlen));
+  }
+  return leave(t, event->recorded ? JL_TRT_OK : invalid("cuStreamWaitEvent", "the event was never recorded", err, errlen));
+}
+
+struct jl_trt_filler {
+  uint32_t *stop;
+};
+
+int jl_trt_filler_create(jl_trt *t, jl_trt_stream *s, jl_trt_filler **out, char *err, size_t errlen) {
+  *out = NULL;
+  ENTER(t, "filler_create");
+  if (!live(t, OBJ_STREAM, s)) {
+    return leave(t, bad_handle("cuLaunchKernel", err, errlen));
+  }
+  jl_trt_filler *f = calloc(1, sizeof *f);
+  void *stop = NULL;
+  int rc = f != NULL ? alloc(t, "mem_alloc", OBJ_DEVICE, JL_TRT_FILLER_STOP_BYTES, &stop, err, errlen)
+                     : say(err, errlen, JL_TRT_ERROR, "out of memory");
+  if (rc != JL_TRT_OK) {
+    free(f);
+    return leave(t, rc);
+  }
+  f->stop = stop;
+  *f->stop = 0;
+  *out = f;
+  return leave(t, JL_TRT_OK);
+}
+
+jl_trt_dptr jl_trt_filler_stop(const jl_trt_filler *f) {
+  return (jl_trt_dptr)(uintptr_t)f->stop;
+}
+
+void jl_trt_filler_info(const jl_trt_filler *f, int *blocks, int *round_cycles) {
+  (void)f;
+  *blocks = 16;
+  *round_cycles = 1024;
+}
+
+int jl_trt_filler_launch(jl_trt *t, jl_trt_filler *f, const jl_trt_shape *shape, jl_trt_stream *s, char *err,
+                         size_t errlen) {
+  ENTER(t, "filler_launch");
+  if (!live(t, OBJ_STREAM, s) || !live(t, OBJ_DEVICE, f->stop)) {
+    return leave(t, bad_handle("cuLaunchKernel", err, errlen));
+  }
+  if (*f->stop == 0) {
+    t->stats.fills++;
+  }
+  t->last_shape = *shape;
+  return leave(t, JL_TRT_OK);
+}
+
+void jl_trt_filler_destroy(jl_trt *t, jl_trt_filler *f) {
+  if (f != NULL) {
+    destroy(t, OBJ_DEVICE, f->stop, "the filler's memory");
+    free(f);
+  }
+}
+
+void jl_trt_fake_last_shape(jl_trt *t, jl_trt_shape *out) {
+  pthread_mutex_lock(&t->lock);
+  *out = t->last_shape;
+  pthread_mutex_unlock(&t->lock);
 }
 
 // --- runtime -------------------------------------------------------------------------

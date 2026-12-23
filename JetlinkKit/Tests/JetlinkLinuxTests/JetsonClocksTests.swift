@@ -47,5 +47,31 @@
       #expect(eventually { tree.read("/sys/class/devfreq/17000000.gpu/max_freq") == "408000000" })
       #expect(tree.read("/sys/class/devfreq/17000000.gpu/min_freq") == "306000000")
     }
+
+    @Test("Quiet Mode's limit holds the GPU at one of its steps, inside the mode and the cap, and goes with the hold")
+    func limited() throws {
+      let tree = Self.tree()
+      let gpu = "/sys/class/devfreq/17000000.gpu"
+      func now() -> [Int?] { ["min_freq", "max_freq"].map { Sysfs.readInt(tree.path("\(gpu)/\($0)")).map { $0 / 1_000_000 } } }
+      let clocks = try #require(JetsonClocks(modeName: "MAXN_SUPER", gpuMax: 918_000_000, root: tree.root))
+      #expect(clocks.mode == "MAXN_SUPER" && clocks.steps.map { $0 / 1_000_000 } == [306, 408, 510, 612, 714, 816, 918])
+      // nothing is held yet, so nothing is written, but the limit is kept
+      clocks.limit(612_000_000, wait: true)
+      #expect(now() == [306, 1020])
+      clocks.hold(true)
+      #expect(now() == [612, 612])
+      clocks.limit(510_000_000, wait: true)
+      #expect(now() == [510, 510])
+      clocks.limit(816_000_000, wait: true)
+      #expect(now() == [816, 816])
+      clocks.limit(nil, wait: true)
+      #expect(now() == [918, 918])
+      clocks.limit(1_020_000_000, wait: true)
+      #expect(now() == [918, 918])
+      clocks.limit(510_000_000, wait: false)
+      #expect(eventually { now() == [510, 510] })
+      clocks.release()
+      #expect(eventually { now() == [306, 510] })
+    }
   }
 #endif

@@ -221,6 +221,51 @@ int jl_trt_graph_launch(jl_trt *trt, jl_trt_graph_exec *exec, jl_trt_stream *str
 void jl_trt_graph_destroy(jl_trt *trt, jl_trt_graph *graph);
 void jl_trt_graph_exec_destroy(jl_trt *trt, jl_trt_graph_exec *exec);
 
+// --- the filler ---------------------------------------------------------------
+
+// A stream at the device's highest priority (high nonzero) or its lowest: a
+// frame's stream and the filler's, so the block scheduler runs the frame's
+// blocks first where both have some. A graph launched into a stream runs at
+// its priority.
+int jl_trt_stream_create_priority(jl_trt *trt, int high, jl_trt_stream **out, char *err, size_t errlen);
+// What is queued on stream after this waits, on the GPU, for event's last
+// record. An event a graph records counts from the graph's launch on, so
+// launch the graph first.
+int jl_trt_stream_wait(jl_trt *trt, jl_trt_stream *stream, jl_trt_event *event, char *err, size_t errlen);
+
+// The load between two frames, in microseconds from the launch's start: `high`,
+// a share of the tensor cores' full rate, 0 to 1, falling to nothing over
+// `ramp`, nothing until `ramp` before `gap`, when the next frame is due, and
+// up to `high` again by then. `high` holds for `hold` past it, for a frame that
+// is late, then falls to nothing over one more `ramp`. With no `ramp` it is
+// `high` throughout.
+typedef struct {
+  float high;
+  float ramp, gap, hold;
+} jl_trt_shape;
+
+// Tensor-core work of no other use than the power it draws (CudaFiller): a
+// few warps an SM, following a jl_trt_shape by the GPU's own timer. The kernel
+// is embedded PTX, JITted here; then it runs for about 5 ms on `stream`, to
+// find how fast this GPU does it and to check that the timer counts
+// nanoseconds and that a quarter of the load is a quarter of the work.
+// JL_TRT_UNAVAILABLE where a check fails, JL_TRT_CUDA_ERROR for a driver too
+// old for the PTX.
+typedef struct jl_trt_filler jl_trt_filler;
+int jl_trt_filler_create(jl_trt *trt, jl_trt_stream *stream, jl_trt_filler **out, char *err, size_t errlen);
+// Four bytes the filler reads about once a microsecond: it leaves the GPU when
+// they are not zero, and one launched then does nothing. A frame sets them
+// ahead of its model and clears them behind it, on its own stream.
+#define JL_TRT_FILLER_STOP_BYTES 4
+jl_trt_dptr jl_trt_filler_stop(const jl_trt_filler *filler);
+// The blocks of a launch, and the cycles a warp's round takes at full rate.
+void jl_trt_filler_info(const jl_trt_filler *filler, int *blocks, int *round_cycles);
+// One launch on stream, not waited for.
+int jl_trt_filler_launch(jl_trt *trt, jl_trt_filler *filler, const jl_trt_shape *shape, jl_trt_stream *stream,
+                         char *err, size_t errlen);
+// After its launches are done: set the stop bytes and sync the stream first.
+void jl_trt_filler_destroy(jl_trt *trt, jl_trt_filler *filler);
+
 // --- runtime ----------------------------------------------------------------
 
 // Over the caller's bytes, which TensorRT does not keep past the call. A plan

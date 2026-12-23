@@ -28,6 +28,14 @@ func tinySpec() throws -> ModelSpec {
   try ModelSpec.from(TinyModel.spec(TinyModel.stateful))
 }
 
+/// The tiny model where `cache` looks for it, and the request for it.
+func tinyRequest(_ cache: ServerCache) throws -> Request {
+  let model = try Data(contentsOf: TinyModel.stateful)
+  let request = try Request(sha256: tinySpec().sha256, nbytes: Int64(model.count), frameSkip: 4)
+  try model.write(to: cache.modelPath(request))
+  return request
+}
+
 /// How many lines the CUDA-event timing has logged for a block of `frames`
 /// ("7 frames"), from the ring every server line goes to.
 func timingLines(_ frames: String) -> Int {
@@ -35,6 +43,18 @@ func timingLines(_ frames: String) -> Int {
 }
 
 #if JL_TRT_FAKE
+  /// The fake's model in two plans, as a split build writes them: the trunk
+  /// hands `feat` (= x) to the policy, which makes y = feat + state.
+  func fakeSplitPlan(in tmp: TemporaryDirectory) throws -> URL {
+    let vision = try tmp.file("vision.plan", fakePlan("input x float16 1 8\noutput feat float16 1 8\n"))
+    let policy = try tmp.file(
+      "policy.plan",
+      fakePlan("input feat float16 1 8\ninput state float16 1 8\noutput y float32 1 8\noutput next_state float16 1 8 from state\n"))
+    let plan = tmp.url.appending(path: "split.plan")
+    try TrtPlan.writeSplit(vision: vision, policy: policy, to: plan)
+    return plan
+  }
+
   struct FakeOpenFailed: Error {
     let message: String
   }

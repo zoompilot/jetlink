@@ -328,7 +328,9 @@ final class Session: @unchecked Sendable {
     host.loaded?.staging.newClient()
     // frame ids start over with the client: an earlier one's parts are not this one's
     host.loaded?.staging.arriving.clear()
-    host.lastSeenAt = ProcessInfo.processInfo.systemUptime
+    let now = ProcessInfo.processInfo.systemUptime
+    host.loaded?.quiet?.hello(idle: now - host.lastSeenAt)
+    host.lastSeenAt = now
     host.lock.unlock()
     log.info("hello from \(self.who) (seq \(message.seq))")
     return hello
@@ -623,8 +625,10 @@ final class Session: @unchecked Sendable {
     }
 
     let replied = status == .ok || status == .notFinite
+    let totalUs = microseconds(since: started)
+    loaded.quiet?.served(totalUs: totalUs)
     return InferReply(
-      frameID: frameID, status: status, gpuUs: loaded.engine.lastGpuUs, queueUs: queueUs, totalUs: microseconds(since: started),
+      frameID: frameID, status: status, gpuUs: loaded.engine.lastGpuUs, queueUs: queueUs, totalUs: totalUs,
       outputCount: replied ? count : 0, hidden: replied && !flags.contains(.wantHidden) ? layout.hidden : nil,
       wantsState: flags.contains(.wantState), ran: true, failure: failure)
   }

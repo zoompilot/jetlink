@@ -853,7 +853,7 @@ reset_box; jetson 39 2.1
 run_installer curl '' --yes
 expect_in /etc/jetlink/install.conf "JETLINK_POWER_MODE=fastest"
 expect_in /etc/jetlink/install.conf 'JETLINK_POWER_MODES=7W\ 15W\ 25W\ MAXN_SUPER'
-expect_in /etc/jetlink/install.conf 'JETLINK_DEFAULTS=power=always\ comma_poweroff=yes\ desktop=off\ swap=on\ power_mode=fastest\ clocks=on\ gpu_max=full'
+expect_in /etc/jetlink/install.conf 'JETLINK_DEFAULTS=power=always\ comma_poweroff=yes\ desktop=off\ swap=on\ power_mode=fastest\ clocks=on\ gpu_max=full\ quiet=off'
 expect_in /etc/jetlink/install.conf "JETLINK_CLOCKS=on"
 : >"$FAKE_LOG"
 cli setup --set power_mode=25W --set clocks=off </dev/null
@@ -933,13 +933,41 @@ expect_out "--set gpu_max takes full or one of this GPU's clocks in MHz (306, 61
 cli setup --set "gpu_max=306 612" </dev/null
 expect_rc 1
 
+scenario "jetlink power quiet turns Quiet Mode on, which sets the GPU itself, and an update keeps it"
+reset_box; jetson 39 2.1
+run_installer curl '' --yes
+expect_in /etc/jetlink/install.conf "JETLINK_QUIET=off"
+cli setup --set clocks=off --set gpu_max=612 </dev/null
+expect_rc 0
+: >"$FAKE_LOG"
+cli power quiet on </dev/null
+expect_rc 0
+expect_out "Turn on Quiet Mode"
+expect_in /etc/jetlink/install.conf "JETLINK_QUIET=on"
+expect_in /etc/jetlink/server.env 'JETLINK_CLOCK_FLAGS="--clocks off --power-mode MAXN_SUPER --gpu-max 612 --quiet"'
+expect_ran "systemctl restart jetlink-server"
+cli power
+expect_out "Quiet Mode  on"
+run_installer curl '' --update
+expect_rc 0
+expect_in /etc/jetlink/install.conf "JETLINK_QUIET=on"
+expect_in /etc/jetlink/server.env 'JETLINK_CLOCK_FLAGS="--clocks off --power-mode MAXN_SUPER --gpu-max 612 --quiet"'
+cli power quiet off </dev/null
+expect_rc 0
+expect_out "Turn off Quiet Mode"
+# and the answers it stood in for count again
+expect_in /etc/jetlink/server.env 'JETLINK_CLOCK_FLAGS="--clocks off --power-mode MAXN_SUPER --gpu-max 612"'
+cli setup --set quiet=1 </dev/null
+expect_rc 1
+expect_out "--set quiet takes on or off, not '1'."
+
 scenario "--set with an unknown key, a bad value or the other computer's key fails and changes nothing"
 cp /etc/jetlink/install.conf /tmp/install.conf.before
 : >"$FAKE_LOG"
 cli setup --set colour=blue </dev/null
 expect_rc 1
 expect_out "--set does not know 'colour'."
-expect_out "On a Jetson: power=always|switched, comma_poweroff=yes|no, desktop=on|off, swap=on|off, power_mode=fastest|<a mode it has>, clocks=on|off, gpu_max=full|<a GPU clock in MHz>. On a PC: autostart=yes|no."
+expect_out "On a Jetson: power=always|switched, comma_poweroff=yes|no, desktop=on|off, swap=on|off, power_mode=fastest|<a mode it has>, clocks=on|off, gpu_max=full|<a GPU clock in MHz>, quiet=on|off. On a PC: autostart=yes|no."
 cli setup --set power=sometimes </dev/null
 expect_rc 1
 expect_out "--set power takes always or switched, not 'sometimes'."

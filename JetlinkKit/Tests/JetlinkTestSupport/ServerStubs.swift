@@ -28,6 +28,27 @@ public final class NamingBackend: EngineBackend {
   }
 }
 
+/// A Jetson's GPU clocks that only take note of what is asked: an Orin Nano
+/// Super's unless told otherwise.
+public final class FakeGPUSpeed: GPUSpeed {
+  public static let orin = [306, 408, 510, 612, 714, 816, 918, 1020].map { $0 * 1_000_000 }
+  public let steps: [Int]
+  public let mode: String
+  public let limits = Recorded<Int?>()
+  public let holds = Recorded<Bool>()
+
+  public init(_ steps: [Int] = orin, mode: String = "MAXN_SUPER") {
+    self.steps = steps
+    self.mode = mode
+  }
+
+  public func limit(_ hertz: Int?, wait: Bool) { limits.append(hertz) }
+  public func hold(_ on: Bool) { holds.append(on) }
+
+  /// What it runs at.
+  public var now: Int { limits.all.last.flatMap { $0 } ?? steps.last! }
+}
+
 extension EngineHost {
   /// Whether the job in hand ends, ready or failed, within `timeout`.
   public func settles(timeout: TimeInterval = 120) -> Bool {

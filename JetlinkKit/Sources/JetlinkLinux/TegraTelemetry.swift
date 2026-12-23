@@ -1,6 +1,7 @@
 #if os(Linux)
   import Foundation
   import JetlinkKit
+  import JetlinkServer
 
   /// One of the kernel's thermal zones: its type ("tj-thermal") and where
   /// its temperature is.
@@ -51,6 +52,13 @@
     /// INA3221 channel 1, VDD_IN on an Orin: the whole board's input.
     let supplyMV: String?
     let supplyMA: String?
+    /// The INA3221's channel for the GPU's own supply (shared with the CPU on
+    /// an Orin Nano), by its label; nil where no label names the GPU.
+    let gpuMV: String?
+    let gpuMA: String?
+    /// One counter for each reason the board cuts its clocks for drawing too
+    /// much: soctherm's over-current events.
+    let cutCounts: [String]
     let fanRPM: String?
     let gpuLoad: String
     let gpuFrequency: String
@@ -64,6 +72,10 @@
       let ina3221 = hwmon(named: "ina3221", root)
       supplyMV = ina3221.map { "\($0)/in1_input" }
       supplyMA = ina3221.map { "\($0)/curr1_input" }
+      let gpuChannel = ina3221.flatMap { directory in (1...3).first { Sysfs.read("\(directory)/in\($0)_label")?.contains("GPU") == true } }
+      gpuMV = gpuChannel.map { "\(ina3221!)/in\($0)_input" }
+      gpuMA = gpuChannel.map { "\(ina3221!)/curr\($0)_input" }
+      cutCounts = hwmon(named: "soctherm_oc", root).map { directory in (1...3).map { "\(directory)/oc\($0)_event_cnt" } } ?? []
       fanRPM = hwmon(named: "pwm_tach", root).map { "\($0)/rpm" }
       gpuLoad = root.path("/sys/devices/platform/bus@0/17000000.gpu/load")
       gpuFrequency = (gpuDevfreq(root) ?? root.path("/sys/class/devfreq/17000000.gpu")) + "/cur_freq"
@@ -90,6 +102,16 @@
         "supply_mv": mv,
         "supply_ma": ma,
       ]
+    }
+
+    /// The draw now, for Quiet Mode; nil on a board without the power monitor.
+    public func power() -> PowerReading? {
+      func watts(_ mv: String?, _ ma: String?) -> Double? {
+        guard let mv = mv.flatMap(Sysfs.readInt), let ma = ma.flatMap(Sysfs.readInt) else { return nil }
+        return Double(mv * ma) / 1e6
+      }
+      guard let board = watts(supplyMV, supplyMA) else { return nil }
+      return PowerReading(board: board, gpu: watts(gpuMV, gpuMA), cuts: cutCounts.compactMap(Sysfs.readInt).reduce(0, +))
     }
 
     private func celsius(_ types: [String]) -> Double {

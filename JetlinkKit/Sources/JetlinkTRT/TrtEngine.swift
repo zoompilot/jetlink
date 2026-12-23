@@ -61,6 +61,9 @@ public final class TrtEngine: EngineCore, @unchecked Sendable {
   /// (unified addressing), and on a Jetson it is the same memory.
   /// JETLINK_TRT_MAP_FRAME=1 maps the stateful frame input. An experiment.
   private var mapped: Set<String> = []
+  /// The work between frames, for Quiet Mode.
+  private var cudaFiller: CudaFiller?
+  public override var filler: (any FrameFiller)? { cudaFiller }
   private var warmed = false
   private var served = 0
   private let log = ServerLog(category: "trt")
@@ -69,6 +72,7 @@ public final class TrtEngine: EngineCore, @unchecked Sendable {
 
   public override var notes: String {
     "cuda graph \(graph != nil ? "on" : "off")" + (vision != nil ? ", vision trunk runs ahead" : "") + (timing != nil ? ", cuda-event timing on" : "")
+      + (cudaFiller.map { ", work between frames at \($0.level)" } ?? "")
   }
 
   /// Whether this plan is split, and its trunk can run ahead of a request.
@@ -77,8 +81,11 @@ public final class TrtEngine: EngineCore, @unchecked Sendable {
   /// `gpuTiming` puts a pair of timing events around every launch, off the
   /// reply's path, and logs their spread every 1,200 frames, and what is left
   /// at `flushTiming` and `close`. `faultAfter` is TrtBackend's H6 fault hook.
-  public init(plan: URL, trt: TensorRT, gpuTiming: Bool = false, faultAfter: Int? = nil) throws {
-    let (parts, vision) = try TrtPlan.load(plan, trt)
+  /// `quiet` is Quiet Mode's: the GPU is made ready to work between frames.
+  public init(plan: URL, trt: TensorRT, gpuTiming: Bool = false, faultAfter: Int? = nil, quiet: Bool = false) throws {
+    // then the frame's stream has the highest priority, and its blocks go
+    // ahead of the filler's
+    let (parts, vision) = try TrtPlan.load(plan, trt, urgent: quiet)
     self.trt = trt
     self.parts = parts
     self.vision = vision
@@ -127,6 +134,9 @@ public final class TrtEngine: EngineCore, @unchecked Sendable {
         mapped.insert(frame)
         log.info("\(frame) is read where the host stages it, with no copy to the device")
       }
+      if quiet {
+        cudaFiller = CudaFiller.make(trt, timing: gpuTiming, log: log)
+      }
     } catch {
       close()
       throw error
@@ -156,6 +166,7 @@ public final class TrtEngine: EngineCore, @unchecked Sendable {
 
   public override func flushTiming() {
     timing?.flush(trt, log: log)
+    cudaFiller?.flushTiming()
   }
 
   /// One plain run so lazy CUDA state is paid for, then the graph, then one
@@ -177,6 +188,11 @@ public final class TrtEngine: EngineCore, @unchecked Sendable {
         throw TrtError(code: Int32(JL_TRT_CUDA_STICKY), "CUDA_ERROR_ILLEGAL_ADDRESS: injected by JETLINK_FAULT_CUDA_AFTER=\(faultAfter)")
       }
       served += 1
+    }
+    // what is ahead of the warm-up's end is not a frame
+    let filler = warmed ? cudaFiller : nil
+    if !aheadRan {
+      filler?.frameBegins()
     }
     let copies = currentCopies()
     let h = trt.handle
@@ -203,6 +219,7 @@ public final class TrtEngine: EngineCore, @unchecked Sendable {
     } else {
       try enqueue(copies, reply: nil)
     }
+    filler?.fill()
     try timing?.end(trt, stream: stream)
     // behind this run on the stream, so waited for with it
     aheadPending = false
@@ -211,6 +228,7 @@ public final class TrtEngine: EngineCore, @unchecked Sendable {
     } else {
       try trt.check { jl_trt_stream_sync(h, stream, $0, $1) }
     }
+    filler?.frameEnds()
   }
 
   /// The trunk, launched for the frame as staged and not waited for. Nothing
@@ -219,6 +237,7 @@ public final class TrtEngine: EngineCore, @unchecked Sendable {
   @discardableResult
   public override func runAhead() throws -> Bool {
     guard vision != nil, warmed, !aheadRan, !zeroState, !isClosed else { return false }
+    cudaFiller?.frameBegins()
     if aheadPending {
       // A trunk launched for a frame that was then staged again, with no
       // request between: wait for it, so frames that keep arriving without
@@ -251,6 +270,8 @@ public final class TrtEngine: EngineCore, @unchecked Sendable {
     guard !isClosed else { return }
     let h = trt.handle
     _ = jl_trt_stream_sync(h, parts.stream, nil, 0)
+    cudaFiller?.close(parts.stream)
+    cudaFiller = nil
     if let replyEvent {
       jl_trt_event_destroy(h, replyEvent)
       self.replyEvent = nil
@@ -317,19 +338,23 @@ public final class TrtEngine: EngineCore, @unchecked Sendable {
     for copy in copies.h2dVision {
       try trt.check { jl_trt_copy_h2d(h, copy.device, copy.host, copy.bytes, stream, $0, $1) }
     }
+    try cudaFiller?.clear(stream)
     try trt.check { jl_trt_context_enqueue(vision.context, stream, $0, $1) }
   }
 
   /// H2D the host's inputs, run, D2H the host's outputs, mark the reply,
   /// then advance the looped state. For a split plan this is the policy
-  /// half, behind `enqueueVision` on the stream.
-  private func enqueue(_ copies: Copies, reply: OpaquePointer?) throws(TrtError) {
+  /// half, behind `enqueueVision` on the stream. In Quiet Mode the model is
+  /// between the filler's two marks.
+  private func enqueue(_ copies: Copies, reply: OpaquePointer?, capturing: Bool = false) throws(TrtError) {
     let h = trt.handle
     let stream = parts.stream
     for copy in copies.h2d {
       try trt.check { jl_trt_copy_h2d(h, copy.device, copy.host, copy.bytes, stream, $0, $1) }
     }
+    try cudaFiller?.clear(stream)
     try trt.check { jl_trt_context_enqueue(parts.context, stream, $0, $1) }
+    try cudaFiller?.release(stream, capturing: capturing)
     for copy in copies.d2h {
       try trt.check { jl_trt_copy_d2h(h, copy.host, copy.device, copy.bytes, stream, $0, $1) }
     }
@@ -384,7 +409,7 @@ public final class TrtEngine: EngineCore, @unchecked Sendable {
       if vision != nil, visionGraph == nil {
         visionGraph = try captured { try enqueueVision(copies) }
       }
-      graph = try captured { try enqueue(copies, reply: event) }
+      graph = try captured { try enqueue(copies, reply: event, capturing: true) }
       replyEvent = event
       return true
     } catch {
@@ -406,13 +431,18 @@ private struct Parts {
   var outputs: [String: TensorSpec] = [:]
   var device: [String: jl_trt_dptr] = [:]
 
-  init(plan: UnsafeRawBufferPointer, name: String, trt: TensorRT) throws {
+  /// `urgent`: the stream at the device's highest priority.
+  init(plan: UnsafeRawBufferPointer, name: String, trt: TensorRT, urgent: Bool) throws {
     let h = trt.handle
     let engine = try deserialize(plan, name, trt)
     self.engine = engine
     do {
       try trt.check { jl_trt_context_create(engine, &context, $0, $1) }
-      try trt.check { jl_trt_stream_create(h, &stream, $0, $1) }
+      if urgent {
+        try trt.check { jl_trt_stream_create_priority(h, 1, &stream, $0, $1) }
+      } else {
+        try trt.check { jl_trt_stream_create(h, &stream, $0, $1) }
+      }
       for index in 0..<jl_trt_engine_io_count(engine) {
         let tensor = try io(engine, index, trt)
         var address: jl_trt_dptr = 0
@@ -454,7 +484,7 @@ enum TrtPlan {
   /// (D21): plans are valid for one TensorRT build only, and a JetPack update
   /// that keeps the tag strands them, so the host deletes it and rebuilds
   /// once.
-  fileprivate static func load(_ plan: URL, _ trt: TensorRT) throws -> (Parts, Parts?) {
+  fileprivate static func load(_ plan: URL, _ trt: TensorRT, urgent: Bool) throws -> (Parts, Parts?) {
     let name = plan.lastPathComponent
     let fd = open(plan.path, O_RDONLY | O_CLOEXEC)
     guard fd >= 0 else { throw TrtError("cannot open \(name): \(String(cString: strerror(errno)))") }
@@ -471,15 +501,16 @@ enum TrtPlan {
     defer { munmap(base, size) }
     let bytes = UnsafeRawBufferPointer(start: base, count: size)
     guard size > headerSize, bytes.prefix(magic.count).elementsEqual(magic) else {
-      return (try Parts(plan: bytes, name: name, trt: trt), nil)
+      return (try Parts(plan: bytes, name: name, trt: trt, urgent: urgent), nil)
     }
     // the length is the file's word: compared as it came, so no value of it overflows
     let declared = UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: magic.count, as: UInt64.self))
     guard declared > 0, declared < UInt64(size - headerSize) else { throw ArtifactInvalid("\(name): not a split plan") }
     let visionSize = Int(declared)
-    let vision = try Parts(plan: UnsafeRawBufferPointer(rebasing: bytes[headerSize..<headerSize + visionSize]), name: name, trt: trt)
+    let vision = try Parts(
+      plan: UnsafeRawBufferPointer(rebasing: bytes[headerSize..<headerSize + visionSize]), name: name, trt: trt, urgent: urgent)
     do {
-      var policy = try Parts(plan: UnsafeRawBufferPointer(rebasing: bytes[(headerSize + visionSize)...]), name: name, trt: trt)
+      var policy = try Parts(plan: UnsafeRawBufferPointer(rebasing: bytes[(headerSize + visionSize)...]), name: name, trt: trt, urgent: urgent)
       // The policy reads a handed tensor in the trunk's buffer, so the two
       // must agree on it: halves of different builds would read past its end.
       for (handed, written) in vision.outputs {
@@ -561,16 +592,29 @@ private func io(_ engine: OpaquePointer, _ index: Int32, _ trt: TensorRT) throws
 /// so the reply never waits on them. The last frame's are read at `flush`.
 final class GPUTiming {
   static let block = 1200
+  private let label: String
+  /// What a sample is in, and how many of it a millisecond has.
+  private let unit: String
+  private let perMs: Double
+  /// The caller records this one, and frees it.
+  private let given: OpaquePointer?
   private var start: OpaquePointer?
   private var stop: OpaquePointer?
   private var pending = false
   private(set) var samples: [Double] = []
 
-  init(_ trt: TensorRT) throws {
+  /// From `given`'s last record, or from `begin`.
+  init(_ trt: TensorRT, _ label: String = "gpu (cuda events)", from given: OpaquePointer? = nil, unit: String = "ms", perMs: Double = 1) throws(TrtError) {
+    self.label = label
+    self.given = given
+    self.unit = unit
+    self.perMs = perMs
     let h = trt.handle
     let flags = UInt32(JL_TRT_EVENT_BLOCKING_SYNC)
-    do {
-      try trt.check { jl_trt_event_create(h, flags, &start, $0, $1) }
+    do throws(TrtError) {
+      if given == nil {
+        try trt.check { jl_trt_event_create(h, flags, &start, $0, $1) }
+      }
       try trt.check { jl_trt_event_create(h, flags, &stop, $0, $1) }
     } catch {
       destroy(trt)
@@ -584,6 +628,7 @@ final class GPUTiming {
     if samples.count == Self.block {
       report(log)
     }
+    guard given == nil else { return }
     try trt.check { jl_trt_event_record(trt.handle, start, stream, 0, $0, $1) }
   }
 
@@ -598,9 +643,9 @@ final class GPUTiming {
     let h = trt.handle
     var ms: Float = 0
     try trt.check { jl_trt_event_sync(h, stop, $0, $1) }
-    try trt.check { jl_trt_event_elapsed(h, start, stop, &ms, $0, $1) }
+    try trt.check { jl_trt_event_elapsed(h, given ?? start, stop, &ms, $0, $1) }
     pending = false
-    samples.append(Double(ms))
+    samples.append(Double(ms) * perMs)
   }
 
   /// Logs what the block holds so far, the last launch included, and starts
@@ -617,7 +662,7 @@ final class GPUTiming {
   private func report(_ log: ServerLog) {
     guard !samples.isEmpty else { return }
     let stats = BenchmarkStats.of(samples)
-    log.info("gpu (cuda events), \(samples.count) frames: mean \(stats.mean) p50 \(stats.p50) p99 \(stats.p99) max \(stats.max) ms")
+    log.info("\(label), \(samples.count) frames: mean \(stats.mean) p50 \(stats.p50) p99 \(stats.p99) max \(stats.max) \(unit)")
     samples.removeAll(keepingCapacity: true)
   }
 

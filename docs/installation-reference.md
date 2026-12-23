@@ -135,7 +135,8 @@ any systemd distribution with glibc 2.35 or newer:
    `sudo systemctl daemon-reload && sudo systemctl enable --now jetlink-server`.
 5. Jetson: `JETLINK_CLOCK_FLAGS="--clocks on --power-mode MAXN_SUPER"` (the
    mode's name in `/etc/nvpmodel.conf`) in `server.env`, so the server sets
-   the clocks ([power mode and clocks](#power-mode-and-clocks)). Do not order
+   the clocks ([power mode and clocks](#power-mode-and-clocks)); `--quiet` in it
+   turns on [Quiet Mode](#quiet-mode). Do not order
    the server after nvpmodel: that waits for the desktop's login screen. Have
    the server wait for `/dev/nvhost-ctrl-gpu` instead, in an `ExecStartPre`
    (the installer's is in `jetlink-server.service.d/20-jetson-gpu.conf`).
@@ -201,6 +202,7 @@ server. Give `--set` once for each answer; `install.sh --set` is the same.
 | `power_mode` | `fastest` or one of the Jetson's modes (`15W`, `25W`, `MAXN_SUPER` on an Orin Nano) | a Jetson |
 | `clocks` | `on` or `off` ([power mode and clocks](#power-mode-and-clocks)) | a Jetson |
 | `gpu_max` | `full` or one of the GPU's clocks in MHz (`306` to `1020` on an Orin Nano Super) ([GPU speed cap](#gpu-speed-cap)) | a Jetson |
+| `quiet` | `on` or `off` ([Quiet Mode](#quiet-mode)) | a Jetson |
 | `autostart` | `yes` or `no` | a PC |
 
 - An answer the install already has changes nothing.
@@ -262,6 +264,64 @@ default, leaves it at the mode's top. The server keeps the cap inside the
 mode: a cap above the mode's own limit (612 MHz in an Orin Nano's 15W) changes
 nothing. Models run slower with it, so watch the frame budget on the Status
 tab: a frame over 50 ms is one the comma drives without.
+[Quiet Mode](#quiet-mode) finds the speed for each model itself.
+
+<a id="quiet-mode"></a>
+
+#### Quiet Mode
+
+Quiet Mode softens the chirp a Jetson can make while it runs a model. Turn it on
+in the web page's Performance settings, with `sudo jetlink power quiet on`, or
+with `--set quiet=on`. It is off by default.
+
+The chirp is the step in power at each end of a frame, 20 times a second. Quiet
+Mode makes that step smaller in two ways:
+
+- **The lowest power each model needs.** It finds the slowest GPU speed at which
+  the model still keeps up, with time to spare for the comma.
+- **Light work between frames.** The GPU starts this work at the model's own
+  power when a frame ends, eases it down to nothing, and has it back up when
+  the next frame is due.
+
+The first time a model gets ready, the server spends about 20 seconds finding
+both, shown as **Optimizing for Quiet Mode**. Until it is done, the comma drives
+on its small model. The result is saved with the prepared model, so later starts
+go straight to it. A change of power mode finds it again.
+
+How it decides:
+
+1. It times the model at a few GPU speeds, and picks the slowest that runs an
+   ordinary frame in 33.5 ms or less.
+2. It measures how much work between frames draws the same power as the model.
+3. It runs the model with both at 20 frames a second for 10 seconds. 99 of 100
+   frames must take 35 ms or less, and every frame 38 ms or less. The link and
+   the comma add about 8 ms, and the comma stops using a frame at 46 ms. If the
+   work between frames slows the model by more than 0.5 ms, or makes the Jetson
+   cut its clocks, it is left out. If the model does not keep up, the next GPU
+   speed is tried.
+
+A model that needs the GPU's full speed is left as it is without Quiet Mode.
+While driving, 3 late frames within 2 seconds put the GPU back at full speed for
+the rest of that drive.
+
+Good to know:
+
+- Frames take longer than at full speed, inside the limits above. That is what
+  saves the power.
+- A frame does not wait for the work between frames. The GPU itself ends that
+  work when the frame's model starts, and it stops by itself when frames stop
+  coming.
+- Quiet Mode sets the GPU's speed itself, so **Full speed while connected** and
+  the GPU speed cap do nothing while it is on. They are kept for when it is off.
+- The power mode still counts: it is the most the Jetson may use, and Quiet Mode
+  stays within it. The fastest mode leaves it the most room.
+- The sound, power and temperature with it have not been measured on a Jetson yet.
+
+`jetlink logs` shows what it measured and chose, on the lines that start with
+`quiet:`. If the GPU cannot keep time for the work between frames, the log says
+`no work between frames` and why, and Quiet Mode only lowers the GPU's speed.
+The work is `scripts/filler/jl_filler.cu`; `scripts/filler/ptx.sh` writes the
+copy the server carries.
 
 <a id="the-web-page"></a>
 

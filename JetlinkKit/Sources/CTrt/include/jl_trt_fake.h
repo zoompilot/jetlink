@@ -82,11 +82,16 @@ void jl_trt_fake_set_build(jl_trt *trt, const char *tensor_lines, int layers);
 typedef struct {
   // Stream-ordered work done, direct or replayed by a graph; engine runs.
   uint64_t h2d, d2h, d2d, memsets, enqueues, graph_launches;
+  // Fillers launched with their stop bytes clear: with them set one does nothing.
+  uint64_t fills;
   // Live objects: all 0 once everything is destroyed.
   int64_t device_allocs, host_allocs, streams, events, graphs, graph_execs, engines, contexts, builds;
 } jl_trt_fake_stats;
 
 void jl_trt_fake_get_stats(jl_trt *trt, jl_trt_fake_stats *out);
+
+// The shape the filler was launched with last.
+void jl_trt_fake_last_shape(jl_trt *trt, jl_trt_shape *out);
 
 #ifdef __cplusplus
 }

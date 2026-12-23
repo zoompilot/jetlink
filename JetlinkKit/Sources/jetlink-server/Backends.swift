@@ -45,20 +45,21 @@
     var litertLibs: String?
 
     /// The options, with "auto" read as each backend's default device.
-    func options(keepAlive: Bool = true, keepCPUWarm: Bool = true) -> BackendOptions {
+    func options(keepAlive: Bool = true, keepCPUWarm: Bool = true, quiet: Bool = false) -> BackendOptions {
       BackendOptions(
-        device: device == "auto" ? nil : device, keepAlive: keepAlive, keepCPUWarm: keepCPUWarm, nativeCoreML: !noNativeCoreML, gpuTiming: gpuTiming,
+        device: device == "auto" ? nil : device, keepAlive: keepAlive, keepCPUWarm: keepCPUWarm, nativeCoreML: !noNativeCoreML,
+        gpuTiming: gpuTiming, quiet: quiet,
         tensorrtLibs: tensorrtLibs ?? bundledTensorRT(),
         litertLibs: litertLibs ?? LiteRtRuntime.environmentDirectory ?? bundled("lib/litert"))
     }
 
     /// The backend asked for; with none, logs why and exits 1. `auto` logs
     /// why it passed over each one it did not take.
-    func pick(keepAlive: Bool = true, keepCPUWarm: Bool = true) throws -> any EngineBackend {
+    func pick(keepAlive: Bool = true, keepCPUWarm: Bool = true, quiet: Bool = false) throws -> any EngineBackend {
       let log = ServerLog(category: "main")
       let backend: any EngineBackend
       do {
-        backend = try options(keepAlive: keepAlive, keepCPUWarm: keepCPUWarm).pick(self.backend) { name, why in
+        backend = try options(keepAlive: keepAlive, keepCPUWarm: keepCPUWarm, quiet: quiet).pick(self.backend) { name, why in
           log.info("not using \(name.rawValue): \(why)")
         }
       } catch {
@@ -81,6 +82,8 @@
     var keepCPUWarm = true
     var nativeCoreML = true
     var gpuTiming = false
+    /// trt: Quiet Mode, whose engines can work between frames.
+    var quiet = false
     /// Where TensorRT's libraries are; nil for the loader path.
     var tensorrtLibs: String?
     /// Where LiteRT's libraries are; nil for the loader path.
@@ -99,7 +102,7 @@
         }
         let faultAfter = ProcessInfo.processInfo.environment["JETLINK_FAULT_CUDA_AFTER"].flatMap { Int($0) }
         return TrtBackend(
-          trt: try TensorRT(device: index, libraries: tensorrtLibs), gpuTiming: gpuTiming, faultAfter: faultAfter,
+          trt: try TensorRT(device: index, libraries: tensorrtLibs), gpuTiming: gpuTiming, faultAfter: faultAfter, quiet: quiet,
           available: { Platform.memAvailableBytes() })
       #else
         throw HostError.invalid("TensorRT runs on Linux only")

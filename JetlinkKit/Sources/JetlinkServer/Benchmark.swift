@@ -68,6 +68,20 @@ public func platformThermal() -> String {
   }
 #endif
 
+/// A frame's bytes with no camera to take them from, and room for its output.
+final class FrameInput {
+  let warped: [UInt8]
+  let packed: [Float]
+  var output: [Float]
+
+  init(_ spec: ModelSpec) {
+    var generator = SystemRandomNumberGenerator()
+    warped = (0..<spec.warpedBytes).map { _ in UInt8.random(in: 0...255, using: &generator) }
+    packed = [Float](repeating: 0, count: spec.packedCount)
+    output = [Float](repeating: 0, count: spec.outputCount)
+  }
+}
+
 extension EngineHost {
   /// Windows the run is reported in, seconds.
   public static let benchmarkWindow = 10
@@ -159,36 +173,41 @@ extension EngineHost {
   /// through the queues, run, read back into `output` as float32, and its
   /// hidden state kept for the next when it is finite.
   func runFrame(_ l: Loaded, warped: [UInt8], packed: [Float], into output: inout [Float]) throws -> FrameRun {
+    try lock.withLock {
+      guard loaded === l else { throw HostError.failed("the engine was unloaded during the run") }
+      return try EngineHost.frame(l, warped: warped, packed: packed, into: &output)
+    }
+  }
+
+  /// `runFrame` on an engine nobody else has yet, or with the lock held.
+  static func frame(_ l: Loaded, warped: [UInt8], packed: [Float], into output: inout [Float]) throws -> FrameRun {
     guard let io = l.engine.outputs[ModelConstants.drivingOutput], io.type == .float || io.type == .float16 else {
       throw HostError.failed("the engine's driving output is not float")
     }
     let count = l.spec.outputCount
-    return try lock.withLock {
-      guard loaded === l else { throw HostError.failed("the engine was unloaded during the run") }
-      let started = DispatchTime.now().uptimeNanoseconds
-      try warped.withUnsafeBytes { w in
-        try packed.withUnsafeBytes { p in try l.staging.stage(warped: w.baseAddress!, packed: p.baseAddress!) }
-      }
-      let queueUs = microseconds(since: started)
-      try l.engine.run()
-      let readStarted = DispatchTime.now().uptimeNanoseconds
-      let out = l.staging.layout.output!
-      output.withUnsafeMutableBytes { o in
-        if io.type == .float16 {
-          Convert.f16ToF32(out, o.baseAddress!, count: count)
-        } else {
-          o.baseAddress!.copyMemory(from: out, byteCount: count * 4)
-        }
-      }
-      let finite = output.withUnsafeBytes { Convert.allFinite($0.baseAddress!, count: count) }
-      let outputUs = microseconds(since: readStarted)
-      let totalUs = microseconds(since: started)
-      if finite {
-        // the hidden state back into the queues, as a frame from the comma does
-        l.staging.keep(outputs: out, type: io.type)
-      }
-      return FrameRun(queueUs: queueUs, acceleratorUs: l.engine.lastGpuUs, outputUs: outputUs, totalUs: totalUs, finite: finite)
+    let started = DispatchTime.now().uptimeNanoseconds
+    try warped.withUnsafeBytes { w in
+      try packed.withUnsafeBytes { p in try l.staging.stage(warped: w.baseAddress!, packed: p.baseAddress!) }
     }
+    let queueUs = microseconds(since: started)
+    try l.engine.run()
+    let readStarted = DispatchTime.now().uptimeNanoseconds
+    let out = l.staging.layout.output!
+    output.withUnsafeMutableBytes { o in
+      if io.type == .float16 {
+        Convert.f16ToF32(out, o.baseAddress!, count: count)
+      } else {
+        o.baseAddress!.copyMemory(from: out, byteCount: count * 4)
+      }
+    }
+    let finite = output.withUnsafeBytes { Convert.allFinite($0.baseAddress!, count: count) }
+    let outputUs = microseconds(since: readStarted)
+    let totalUs = microseconds(since: started)
+    if finite {
+      // the hidden state back into the queues, as a frame from the comma does
+      l.staging.keep(outputs: out, type: io.type)
+    }
+    return FrameRun(queueUs: queueUs, acceleratorUs: l.engine.lastGpuUs, outputUs: outputUs, totalUs: totalUs, finite: finite)
   }
 
   private func measure(_ l: Loaded, seconds: Double, run: BenchmarkRun) throws -> BenchmarkReport {
@@ -196,11 +215,7 @@ extension EngineHost {
     let device = backend.describe()["device"] ?? ""
     log.info("benchmark: \(device), \(Int(seconds)) s at \(ModelConstants.runFrequency) Hz")
 
-    var generator = SystemRandomNumberGenerator()
-    let warped = (0..<spec.warpedBytes).map { _ in UInt8.random(in: 0...255, using: &generator) }
-    let packed = [Float](repeating: 0, count: spec.packedCount)
-    var output = [Float](repeating: 0, count: spec.outputCount)
-
+    let input = FrameInput(spec)
     var frameMs: [Double] = [], accelMs: [Double] = [], queueMs: [Double] = [], outMs: [Double] = []
     var windows: [BenchmarkWindow] = []
     var windowFrames: [Double] = []
@@ -232,7 +247,7 @@ extension EngineHost {
       next += period
 
       let frameAt = ProcessInfo.processInfo.systemUptime - t0
-      let frame = try runFrame(l, warped: warped, packed: packed, into: &output)
+      let frame = try runFrame(l, warped: input.warped, packed: input.packed, into: &input.output)
 
       i += 1
       if i <= warmup && frameAt < EngineHost.benchmarkWarmupSeconds { continue }

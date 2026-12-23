@@ -66,6 +66,11 @@
         "With --clocks, the GPU's top clock in MHz, inside the power mode's own: a lower peak draw, for less coil whine. Frames run slower.",
         valueName: "MHz"))
     var gpuMax: Int?
+    @Flag(
+      help:
+        "Quiet Mode, for a Jetson's coil whine: finds the slowest GPU clock each model keeps up at, once, and works lightly between frames. It holds the clocks itself, whatever --clocks and --gpu-max say."
+    )
+    var quiet = false
     @Flag(name: .customLong("no-preload"), help: "Do not load the engine loaded last before a comma asks.")
     var noPreload = false
     @Flag(name: .customLong("no-keepalive"), help: "Do not keep the GPU clocked up between frames (a Mac's onnxruntime).")
@@ -93,7 +98,7 @@
       holdStopSignals()
       setUpLogging(logLevel)
       let log = ServerLog(category: "main")
-      let backend = try chosen.pick(keepAlive: !noKeepAlive, keepCPUWarm: !noCPUKeepWarm)
+      let backend = try chosen.pick(keepAlive: !noKeepAlive, keepCPUWarm: !noCPUKeepWarm, quiet: quiet)
       let root = cache.root
 
       var hooks = ServerHooks()
@@ -109,7 +114,9 @@
         hooks = LinuxHost.hooks(sleepAfter: sleepAfter, poweroff: poweroff, telemetry: gpu)
         // MHz as the installer shows a step, rounded down: the cap is the top
         // of that MHz, so a step such as 624.75 MHz is under a 624 cap
-        let jetsonClocks = powerMode.flatMap { JetsonClocks(modeName: $0, gpuMax: gpuMax.map { ($0 + 1) * 1_000_000 - 1 }) }
+        let cap = quiet ? nil : gpuMax.map { ($0 + 1) * 1_000_000 - 1 }
+        let jetsonClocks = powerMode.flatMap { JetsonClocks(modeName: $0, gpuMax: cap) }
+        if quiet { hooks.quiet = QuietHooks(speed: jetsonClocks, power: gpu?.power) }
       #endif
       hooks.fatal = exitOnFatal
 
@@ -123,7 +130,7 @@
           backend: backend, gadget: gadget, hooks: hooks)
         #if os(Linux)
           // the clocks follow the comma and the builds, or go back to NVIDIA's scaling
-          if clocks == "on" { jetsonClocks?.follow(server.host) } else if clocks == "off" { jetsonClocks?.release() }
+          if quiet || clocks == "on" { jetsonClocks?.follow(server.host) } else if clocks == "off" { jetsonClocks?.release() }
         #endif
         // Made before the server starts, so it hears the first link event:
         // a comma on the bus at boot connects at once. With the page off too:

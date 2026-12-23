@@ -47,16 +47,8 @@
       engine.close()
     }
 
-    /// The fake's model in two plans, as a split build writes them: the
-    /// trunk hands `feat` (= x) to the policy, which makes y = feat + state.
     func loadSplit() throws -> TrtEngine {
-      let vision = try tmp.file("vision.plan", fakePlan("input x float16 1 8\noutput feat float16 1 8\n"))
-      let policy = try tmp.file(
-        "policy.plan",
-        fakePlan("input feat float16 1 8\ninput state float16 1 8\noutput y float32 1 8\noutput next_state float16 1 8 from state\n"))
-      let plan = vision.deletingLastPathComponent().appending(path: "split.plan")
-      try TrtPlan.writeSplit(vision: vision, policy: policy, to: plan)
-      return try TrtEngine(plan: plan, trt: trt)
+      try TrtEngine(plan: fakeSplitPlan(in: tmp), trt: trt)
     }
 
     @Test("A split plan is the model in two halves: the trunk ahead of the request or with it, the same numbers")

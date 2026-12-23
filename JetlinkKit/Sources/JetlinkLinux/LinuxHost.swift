@@ -87,7 +87,7 @@
       if tegra {
         let telemetry = TegraTelemetry(root: root)
         log.info("telemetry from Tegra sysfs")
-        return GPUTelemetry(read: { telemetry.read() }, name: nil, tegra: true)
+        return GPUTelemetry(read: { telemetry.read() }, name: nil, tegra: true, power: { telemetry.power() })
       }
       if let drm, let telemetry = DrmTelemetry(vendorID: drm.vendorID, deviceID: drm.deviceID, root: root) {
         log.info("telemetry from \(telemetry.driver) sysfs for \(drm.name)")
@@ -112,5 +112,7 @@
     /// NVML's name for the GPU; nil on a Jetson, whose device tree names it.
     public let name: String?
     public let tegra: Bool
+    /// What the board draws, on a Jetson: `QuietHooks.power`.
+    public var power: (@Sendable () -> PowerReading?)? = nil
   }
 #endif
