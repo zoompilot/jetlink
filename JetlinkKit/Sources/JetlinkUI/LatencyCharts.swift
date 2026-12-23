@@ -68,7 +68,8 @@
 
   /// A capsule on a neutral track, filled to `fraction` of the width.
   /// Never thinner than it is tall, so a stage of a tenth of a millisecond still
-  /// shows as a dot rather than vanishing.
+  /// shows as a dot rather than vanishing. Not animated, for the same reason as
+  /// `HeadroomRing`.
   struct CapsuleBar: View {
     let fraction: Double
     let color: Color
@@ -82,7 +83,6 @@
           Capsule()
             .fill(color.gradient)
             .frame(width: max(height, proxy.size.width * min(max(fraction, 0), 1)))
-            .animation(.smooth(duration: 0.6), value: fraction)
         }
       }
       .frame(height: height)
