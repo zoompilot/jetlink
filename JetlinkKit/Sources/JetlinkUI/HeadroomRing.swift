@@ -10,6 +10,9 @@
   /// The fill carries the state (the same three the frame budget view uses);
   /// the track is a lighter step of the same colour, so the state reads across
   /// the whole ring, and the state is also spelled out underneath with its icon.
+  ///
+  /// Nothing here animates: the number moves every second for a whole drive, and
+  /// animating it kept the app redrawing on the CPU.
   public struct HeadroomRing: View {
     let p99: Double
     let lineWidth: CGFloat
@@ -37,7 +40,6 @@
               startAngle: .degrees(135), endAngle: .degrees(135 + 360 * HeadroomRing.sweep * max(fraction, 0.001))),
             style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
           )
-          .animation(.smooth(duration: 0.6), value: fraction)
         center(room: room)
         Text("\(Int(FrameBudgetView.budgetMs)) ms")
           .font(.footnote.weight(.semibold))
@@ -62,8 +64,6 @@
         HStack(alignment: .firstTextBaseline, spacing: 4) {
           Text(abs(headroom).formatted(.number.precision(.fractionLength(1))))
             .font(.system(size: 64, weight: .bold, design: .rounded))
-            .contentTransition(.numericText(value: headroom))
-            .animation(.smooth, value: headroom)
           Text(headroom >= 0 ? "ms" : "ms over")
             .font(.system(.title3, design: .rounded, weight: .semibold))
             .foregroundStyle(.secondary)
