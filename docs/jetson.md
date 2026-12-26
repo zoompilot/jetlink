@@ -9,6 +9,8 @@ Allow about an hour. Set up offroad with the Jetson and comma powered and online
 - A **comma 3X or comma 4** and a **USB 3 A-to-C data cable**.
 - Separate power for the Jetson and comma (the comma cannot power the Jetson).
 
+If your case has a 128×64 SSD1306, you can [set up the optional OLED status display](../contrib/oled/) after installing Jetlink.
+
 ## 1. Choose your power setup
 
 **Recommended: always-on 12 V power with deep sleep.** Use a straight

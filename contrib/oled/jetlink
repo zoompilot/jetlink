@@ -1,0 +1,21 @@
+#!/bin/sh
+# Called by systemd-sleep or by Jetlink's direct sysfs suspend.
+set -eu
+unit=jetlink-oled.service
+marker=/run/jetlink-oled-resume
+case "$1" in
+  pre)
+    # Wait for the writer to clear the panel and exit before suspending.
+    if systemctl is-active --quiet "$unit"; then
+      touch "$marker"
+      systemctl stop "$unit"
+    fi
+    ;;
+  post)
+    # Leave a manually stopped display alone.
+    if [ -e "$marker" ]; then
+      systemctl start "$unit"
+      rm -f "$marker"
+    fi
+    ;;
+esac
