@@ -78,7 +78,7 @@ struct WinusbGadgetTests {
     #expect(refusal([parent]).contains("without the Jetlink interface"))
     #expect(refusal([parent, unbound]).contains("no WinUSB driver bound to the comma (driver: none, problem code 28)"))
     #expect(refusal([WinusbNode(service: "libusbK", isLink: true)]).contains("driver: libusbK"))
-    #expect(refusal([WinusbNode(service: "WINUSB", pathError: 2, isLink: true)]).contains("Bind WinUSB again"))
+    #expect(refusal([WinusbNode(service: "WINUSB", pathError: 2, isLink: true)]).contains("Install USB driver"))
     #expect(refusal([WinusbNode(service: "WinUSB", pathError: 1168, isLink: true)]).contains("(error 1168, problem code 0). Unplug"))
   }
 

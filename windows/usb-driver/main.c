@@ -52,7 +52,7 @@ static const DEVPROPKEY PRODUCT_NAME = {{0x540b947e, 0x8b40, 0x45bc, {0xa8, 0xa2
 static bool is_jetlink(char *instance) {
   DEVINST node;
   wchar_t name[128] = L"";
-  DEVPROPTYPE type;
+  DEVPROPTYPE type = 0;  // DEVPROP_TYPE_EMPTY
   ULONG size = sizeof name - sizeof *name;
   CONFIGRET result = CM_Locate_DevNodeA(&node, instance, CM_LOCATE_DEVNODE_NORMAL);
   if (result == CR_SUCCESS) result = CM_Get_DevNode_PropertyW(node, &PRODUCT_NAME, &type, (BYTE *)name, &size, 0);
