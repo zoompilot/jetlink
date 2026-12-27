@@ -314,31 +314,45 @@ net_remove() {
 # interface number in such a request.
 windows_on() {
   local dir="$GADGET/os_desc" err
-  if [[ ! -L "$dir/c.1" ]]; then
-    if ! err=$( { echo 0x4A > "$dir/b_vendor_code" && echo MSFT100 > "$dir/qw_sign" && echo 1 > "$dir/use" &&
-        ln -s "$GADGET/configs/c.1" "$dir/c.1"; } 2>&1 ); then
-      err=${err//$'\n'/ }
-      echo "jetlink: no Microsoft OS descriptors: ${err:-no reason given}" >&2
-      echo "error: ${err:-no reason given}" > "$WINDOWS_STATUS_FILE" || echo "jetlink: could not write $WINDOWS_STATUS_FILE" >&2
-      if [[ -e "$dir/use" ]]; then put 0 "$dir/use" "could not switch the OS descriptors off" || true; fi # rule2-ok: put says it, and the gadget comes up without them
-      return 1
-    fi
+  if [[ -L "$dir/c.1" && "$(cat "$dir/use")" == 1 ]]; then
+    windows_status ok
+    return 0
   fi
-  echo ok > "$WINDOWS_STATUS_FILE" || echo "jetlink: could not write $WINDOWS_STATUS_FILE" >&2
+  # the kernel reads these at the bind, so a bound gadget would only get the number
+  if [[ -n "$(cat "$GADGET/UDC")" ]]; then
+    err="the gadget is bound already, restart the comma"
+  elif err=$( { echo 0x4A > "$dir/b_vendor_code" && echo MSFT100 > "$dir/qw_sign" && echo 1 > "$dir/use" &&
+      { [[ -L "$dir/c.1" ]] || ln -s "$GADGET/configs/c.1" "$dir/c.1"; }; } 2>&1 ); then
+    windows_status ok
+    return 0
+  else
+    err="${err//$'\n'/ }$(windows_off 2>&1 || true)" # rule2-ok: its reason goes into err
+  fi
+  windows_status "error: ${err:-no reason given}"
+  return 1
 }
 
-# Removing the link force-unbinds a bound UDC, and configs/c.1 cannot go before it.
+# Off, and nothing half on: the reason on stderr and a failure otherwise. Removing
+# the link force-unbinds a bound UDC, and configs/c.1 cannot go before it.
 windows_off() {
   local dir="$GADGET/os_desc"
-  [[ -L "$dir/c.1" ]] || return 0
-  rm -f "$dir/c.1" || echo "jetlink: could not remove $dir/c.1" >&2
-  put 0 "$dir/use" "could not switch the OS descriptors off" || true # rule2-ok: put says it
+  [[ -d "$dir" ]] || return 0
+  if [[ -L "$dir/c.1" ]]; then
+    rm -f "$dir/c.1" || return 1   # `use` stays on with it
+  fi
+  [[ "$(cat "$dir/use")" == 0 ]] || put 0 "$dir/use" "could not switch the OS descriptors off"
+}
+
+# root.py drops the stderr of a run that ended well, so setup_gadget reads this.
+windows_status() {
+  [[ "$1" == ok ]] || echo "jetlink: Microsoft OS descriptors: $1" >&2
+  { echo "$1" > "$WINDOWS_STATUS_FILE" && chmod 0644 "$WINDOWS_STATUS_FILE"; } || echo "jetlink: could not write $WINDOWS_STATUS_FILE" >&2
 }
 
 # -- subcommands ----------------------------------------------------------------
 
 cmd_gadget() {
-  local ios=0 udcs other owner bound serial uid gid
+  local ios=0 udcs other owner bound serial uid gid err
   case "${1:-}" in
     "") ;;
     --ios) ios=1 ;;
@@ -438,7 +452,7 @@ cmd_gadget() {
     # for good (HKLM's usbflags), so with them it must be a new number.
     if windows_on; then echo 0x0102 > bcdDevice; else echo 0x0100 > bcdDevice; fi
   else
-    windows_off
+    if err=$(windows_off 2>&1); then windows_status ok; else windows_status "error: still on: $err"; fi
     mkdir -p "functions/$NET_FN" || fail "could not create the $NET_FN gadget function"
     # after ffs, so it takes the next interface numbers
     [[ -L "configs/c.1/$NET_FN" ]] ||
@@ -459,8 +473,10 @@ cmd_gadget() {
   # descriptors and bind the controller
   [[ -e "$FFS_MOUNT/ep0" ]] || fail "functionfs mounted at $FFS_MOUNT but has no ep0"
 
-  # the owner binds the UDC as the openpilot user, so hand it that one attribute
+  # the owner binds the UDC as the openpilot user, so hand it that attribute, and
+  # bcdDevice for a bind that only works without the OS descriptors (ffs.py)
   chown "$OPENPILOT_USER" "$GADGET/UDC" 2>/dev/null || true
+  chown "$OPENPILOT_USER" "$GADGET/bcdDevice" || windows_status "error: could not hand over bcdDevice"
 
   status ok
   echo "gadget ready at $GADGET"
@@ -494,7 +510,7 @@ cmd_teardown() {
   net_remove
   if [[ -d "$GADGET" ]]; then
     echo "" > "$GADGET/UDC" 2>/dev/null || true
-    windows_off
+    windows_off || echo "jetlink: the Microsoft OS descriptors stay on" >&2
     rm -f "$GADGET/configs/c.1/ffs.$FFS_NAME" 2>/dev/null || true
     rmdir "$GADGET/configs/c.1/strings/0x409" 2>/dev/null || true
     # a config with a function still linked cannot go, and trying is a

@@ -107,6 +107,8 @@ READER_JOIN_TIMEOUT = 1.0
 # How long a rebind leaves the gadget off the bus. Long enough that the host
 # sees a disconnect and not a glitch; a dwc3 pull-down is immediate.
 REBIND_SETTLE = 0.5
+# what FunctionFS answers to descriptors it does not know or take
+_REFUSED = (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP)
 _NOT_READY = (errno.EIO, errno.ESHUTDOWN, errno.ENODEV)
 
 # A signal inside a synchronous FunctionFS transfer is not a retry:
@@ -221,17 +223,29 @@ class FfsTransport(StreamTransport):
       try:
         self._bring_up(udc, ms_os=True)
       except OSError as e:
-        if self.ep0 < 0:
-          raise   # not the descriptors: ep0 did not open
+        if self.ep0 < 0 or e.errno not in _REFUSED:
+          raise   # ep0 did not open, or a bind that failed for another reason
         log.error("jetlink: the gadget did not come up with the Microsoft OS descriptors (%s), trying without them; "
                   "a Windows computer then needs its USB driver installed by hand", e)
         self._close_fds(('ep0',), None)
+        self._plain_number()
         self._bring_up(udc, ms_os=False)
       # ep1/ep2 exist now, but opening one before a host enables it costs the
       # gadget until the next reboot; see _ensure_epfiles.
     except BaseException:
       self.close()   # otherwise a failed bring-up leaks the descriptors it did open
       raise
+
+  def _plain_number(self) -> None:
+    """bcdDevice back to the one of a gadget without the OS descriptors, so
+    Windows learns nothing false about the other one (jetlink-root.sh)."""
+    if self.gadget is None:
+      return
+    try:
+      with open(os.path.join(self.gadget, 'bcdDevice'), 'w') as f:
+        f.write('0x0100\n')
+    except OSError as e:
+      log.error("jetlink: bcdDevice stays the one with the Microsoft OS descriptors: %s", e)
 
   def _bring_up(self, udc: str | None, ms_os: bool) -> None:
     self.ep0 = os.open(os.path.join(self.mount, 'ep0'), os.O_RDWR)

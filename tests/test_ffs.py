@@ -48,12 +48,12 @@ def mount(tmp_path):
 # by Microsoft's "WinUSB device" page: the compatible ID WINUSB, and the property
 # DeviceInterfaceGUID of 40 bytes with a GUID of 78, both UTF-16 with their NUL.
 OS_DESCS = (
-  b'\x00' b'\x23\x00\x00\x00' b'\x01\x00' b'\x04\x00' b'\x01' b'\x00'   # interface 0, 35 bytes, 1.0, index 4, one
-  b'\x00' b'\x01' b'WINUSB\x00\x00' b'\x00\x00\x00\x00\x00\x00\x00\x00' b'\x00\x00\x00\x00\x00\x00'
-  b'\x00' b'\x54\x00\x00\x00' b'\x01\x00' b'\x05\x00' b'\x01\x00'       # interface 0, 84 bytes, 1.0, index 5, one
-  b'\x49\x00\x00\x00' b'\x01\x00\x00\x00'                            # 73 bytes, a string
-  b'\x14\x00' b'DeviceInterfaceGUID\x00'
-  b'\x27\x00\x00\x00' b'{3C6E7B52-9D1F-4A8B-B0E4-5F27A1C9D683}\x00')
+  bytes.fromhex('00 23000000 0100 0400 01 00')   # interface 0, 35 bytes, 1.0, index 4, one
+  + bytes.fromhex('00 01') + b'WINUSB\0\0' + bytes(8 + 6)
+  + bytes.fromhex('00 54000000 0100 0500 0100')  # interface 0, 84 bytes, 1.0, index 5, one
+  + bytes.fromhex('49000000 01000000')           # 73 bytes, a string
+  + bytes.fromhex('1400') + b'DeviceInterfaceGUID\0'
+  + bytes.fromhex('27000000') + b'{3C6E7B52-9D1F-4A8B-B0E4-5F27A1C9D683}\0')
 
 
 def test_the_os_descriptors_are_the_documented_bytes():
@@ -69,8 +69,8 @@ def test_the_os_descriptors_are_the_documented_bytes():
 class Kernel:
   """ep0 and the bind of a kernel that refuses the OS descriptors at `step`."""
 
-  def __init__(self, monkeypatch, step):
-    self.step, self.written = step, []
+  def __init__(self, monkeypatch, step, error=errno.EINVAL):
+    self.step, self.error, self.written = step, error, []
     monkeypatch.setattr(ffs.os, 'write', self.write)
     monkeypatch.setattr(FfsTransport, 'bind', lambda t, udc=None: self.bind(t, udc))
     monkeypatch.setattr(FfsTransport, 'unbind', lambda t, gadget=None: None)
@@ -83,12 +83,13 @@ class Kernel:
 
   def bind(self, transport, udc=None):
     if self.step == 'bind' and self.written[-2].endswith(OS_DESCS):
-      raise OSError(errno.EINVAL, 'Invalid argument')
+      raise OSError(self.error, 'refused')
     transport.bound_udc = udc
 
 
 @pytest.mark.parametrize('step, tries', [('never', 1), ('write', 2), ('bind', 2)])
 def test_a_kernel_that_refuses_the_os_descriptors_gets_the_gadget_without_them(mount, monkeypatch, caplog, step, tries):
+  (mount / 'bcdDevice').write_text('0x0102\n')
   kernel = Kernel(monkeypatch, step)
   t = FfsTransport(str(mount), gadget=str(mount), udc='a600000.dwc3')
   try:
@@ -96,9 +97,25 @@ def test_a_kernel_that_refuses_the_os_descriptors_gets_the_gadget_without_them(m
     sent = [w for w in kernel.written if w[:4] == struct.pack('<I', 3)]
     assert sent == [ffs.build_descriptors(), ffs.build_descriptors(ms_os=False)][:tries]
     lines = [r for r in caplog.records if 'Microsoft OS descriptors' in r.getMessage()]
+    assert (mount / 'bcdDevice').read_text() == ('0x0102\n' if tries == 1 else '0x0100\n')
     assert len(lines) == tries - 1 and all(r.levelname == 'ERROR' for r in lines)
   finally:
     t.close()
+
+
+@pytest.mark.parametrize('error', [errno.EBUSY, errno.ENODEV, None])
+def test_a_bind_that_fails_for_another_reason_is_not_the_descriptors(mount, monkeypatch, caplog, error):
+  # a controller another gadget still holds, or none (LinkError has no errno)
+  (mount / 'bcdDevice').write_text('0x0102\n')
+  kernel = Kernel(monkeypatch, 'bind', error)
+  if error is None:
+    def no_controller(transport, udc=None):
+      raise LinkError('no USB device controller found')
+    monkeypatch.setattr(FfsTransport, 'bind', no_controller)
+  with pytest.raises(OSError):
+    FfsTransport(str(mount), gadget=str(mount), udc='a600000.dwc3')
+  assert len(kernel.written) == 2 and (mount / 'bcdDevice').read_text() == '0x0102\n'
+  assert not [r for r in caplog.records if 'Microsoft' in r.getMessage()]
 
 
 def test_a_kernel_that_refuses_everything_still_raises_and_lets_go_of_ep0(mount, monkeypatch):

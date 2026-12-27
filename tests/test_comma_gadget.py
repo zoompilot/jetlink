@@ -195,12 +195,16 @@ class TestGadgetSetup(unittest.TestCase):
       status.write_text('ok\n')
       self.assertTrue(gadget.setup_gadget(False))
       log.error.assert_not_called()
-      status.write_text('error: Invalid argument\n')
-      self.assertTrue(gadget.setup_gadget(False))
-      self.assertEqual(log.error.call_count, 1)
-      self.assertIn('Invalid argument', str(log.error.call_args))
-      self.assertTrue(gadget.setup_gadget(True))   # an iPhone needs none
-      self.assertEqual(log.error.call_count, 1)
+      for text, said in (('error: Invalid argument\n', 'Invalid argument'), ('', 'missing, empty or not readable'), (None, 'missing')):
+        log.error.reset_mock()
+        status.unlink()
+        if text is not None:
+          status.write_text(text)
+        for ios in (False, True):
+          self.assertTrue(gadget.setup_gadget(ios))
+        self.assertEqual(log.error.call_count, 2)
+        self.assertIn(said, str(log.error.call_args))
+        status.touch()
 
   def test_the_network_is_brought_up_by_the_same_script_and_judged_by_its_status(self):
     # the netdev exists only once the UDC is bound, so this runs after the

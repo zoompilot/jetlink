@@ -150,7 +150,7 @@ NET_FUNCTION = 'ncm.usb0'
 # link is on and there is no gadget: "ok", or "error: <reason>"
 GADGET_STATUS = Path("/dev/shm/jetlink-gadget")
 # jetlink-root.sh's too: "ok", or "error: <reason>" when the kernel would not take
-# what makes Windows bind its USB driver by itself; the gadget works without
+# (or for iOS, not drop) what makes Windows bind its USB driver by itself; the gadget works without
 WINDOWS_STATUS = Path("/dev/shm/jetlink-windows")
 # the owner's own: "error: the lender could not listen: <reason>" while nothing
 # can borrow the gadget from it, absent otherwise. Not GADGET_STATUS, which
@@ -386,8 +386,9 @@ def setup_gadget(ios: bool) -> bool:
   if not root.run('gadget', *(['--ios'] if ios else [])):
     return False
   log.warning("jetlink: gadget set up for %s", 'iOS' if ios else 'USB')
-  if not ios and (why := _status_error(WINDOWS_STATUS)) is not None:
-    log.error("jetlink: no Microsoft OS descriptors (%s): a Windows computer needs its USB driver installed by hand", why)
+  if (why := read(WINDOWS_STATUS)) != 'ok':   # missing or unreadable is not ok either
+    log.error("jetlink: the Microsoft OS descriptors are not as they should be, a Windows computer may need its USB driver "
+              "installed by hand: %s", why or f"{WINDOWS_STATUS} is missing, empty or not readable")
   return link_configured()
 
 

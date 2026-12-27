@@ -384,7 +384,7 @@ def test_anything_else_is_usage(tmp_path, args):
 
 def windows(tmp: Path, call: str) -> subprocess.CompletedProcess:
   text = root.SCRIPT.read_text()
-  functions = [re.search(rf'^{name}\(\) {{$.*?^}}$', text, re.M | re.S).group(0) for name in ('put', 'windows_on', 'windows_off')]
+  functions = [re.search(rf'^{name}\(\) {{$.*?^}}$', text, re.M | re.S).group(0) for name in ('put', 'windows_on', 'windows_off', 'windows_status')]
   return subprocess.run(['bash', '-c', '\n'.join(['set -euo pipefail', *functions, call])], capture_output=True, text=True,
                         env={**os.environ, 'GADGET': str(tmp / 'g'), 'WINDOWS_STATUS_FILE': str(tmp / 'status')})
 
@@ -392,6 +392,7 @@ def windows(tmp: Path, call: str) -> subprocess.CompletedProcess:
 @pytest.fixture
 def os_desc(tmp_path):
   (tmp_path / 'g' / 'configs' / 'c.1').mkdir(parents=True)
+  (tmp_path / 'g' / 'UDC').write_text('\n')
   d = tmp_path / 'g' / 'os_desc'
   d.mkdir()
   for name in ('use', 'b_vendor_code', 'qw_sign'):
@@ -405,13 +406,46 @@ def test_the_os_descriptors_are_switched_on_once_and_off(tmp_path, os_desc):
   assert os.readlink(os_desc / 'c.1') == str(tmp_path / 'g' / 'configs' / 'c.1')
   assert (tmp_path / 'status').read_text() == 'ok\n'
   # again, as every deploy does: a bound gadget is not touched
-  (os_desc / 'use').write_text('untouched')
+  (tmp_path / 'g' / 'UDC').write_text('a600000.dwc3\n')
+  (os_desc / 'qw_sign').write_text('untouched')
   assert windows(tmp_path, 'windows_on').returncode == 0
-  assert (os_desc / 'use').read_text() == 'untouched'
+  assert (os_desc / 'qw_sign').read_text() == 'untouched'
   # and off: the configuration cannot go while the link is there
   assert windows(tmp_path, 'windows_off').returncode == 0
   assert not os.path.lexists(os_desc / 'c.1') and (os_desc / 'use').read_text() == '0\n'
   assert windows(tmp_path, 'windows_off').returncode == 0
+
+
+def test_the_status_is_readable_by_openpilot_whatever_the_umask(tmp_path, os_desc):
+  assert windows(tmp_path, 'umask 077; windows_on').returncode == 0
+  assert (tmp_path / 'status').stat().st_mode & 0o777 == 0o644
+
+
+@pytest.mark.parametrize('link, use', [(True, '0'), (False, '1')])
+def test_half_on_is_neither_on_nor_off(tmp_path, os_desc, link, use):
+  def half():
+    if link and not (os_desc / 'c.1').is_symlink():
+      (os_desc / 'c.1').symlink_to(tmp_path / 'g' / 'configs' / 'c.1')
+    (os_desc / 'use').write_text(use)
+  half()
+  assert windows(tmp_path, 'windows_on').returncode == 0
+  assert (os_desc / 'c.1').is_symlink() and (os_desc / 'use').read_text() == '1\n'
+  half()
+  assert windows(tmp_path, 'windows_off').returncode == 0
+  assert not (os_desc / 'c.1').is_symlink() and (os_desc / 'use').read_text().strip() == '0'
+
+
+def test_a_bound_gadget_without_them_stays_as_it_is(tmp_path, os_desc):
+  (tmp_path / 'g' / 'UDC').write_text('a600000.dwc3\n')
+  assert windows(tmp_path, 'windows_on').returncode == 1
+  assert (os_desc / 'use').read_text() == '0\n' and 'restart the comma' in (tmp_path / 'status').read_text()
+
+
+def test_off_that_fails_says_so_and_fails(tmp_path, os_desc):
+  assert windows(tmp_path, 'windows_on').returncode == 0
+  result = windows(tmp_path, 'rm() { echo "rm: refused" >&2; return 1; }; windows_off')
+  assert result.returncode == 1 and 'refused' in result.stderr
+  assert (os_desc / 'use').read_text() == '1\n'   # with the link, not without
 
 
 @pytest.mark.parametrize('refused', ['b_vendor_code', 'qw_sign', 'use', 'c.1', None])
@@ -425,7 +459,7 @@ def test_a_kernel_that_refuses_them_leaves_a_reason_and_nothing_half_on(tmp_path
       (os_desc / refused / 'c.1').mkdir()           # and so does a link into it
   result = windows(tmp_path, 'if windows_on; then echo 0x0102; else echo 0x0100; fi')
   assert (result.returncode, result.stdout) == (0, '0x0100\n')
-  assert (tmp_path / 'status').read_text().startswith('error: ') and 'no Microsoft OS descriptors' in result.stderr
+  assert (tmp_path / 'status').read_text().startswith('error: ') and 'Microsoft OS descriptors: error' in result.stderr
   assert not (os_desc / 'c.1').is_symlink()
   if refused in ('b_vendor_code', 'qw_sign', 'c.1'):
     assert (os_desc / 'use').read_text() == '0\n'
