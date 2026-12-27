@@ -153,8 +153,12 @@ static class Tests {
     Check("1 MB together", 2 * limit == 1 << 20);
     Log.File = Path.Combine(folder, "small.log");
     Log.Limit = 1000;
-    for (int i = 0; i < 200; i++) Log.Write("line " + i);
-    Check("two files, none over the limit", size(Log.File) <= 1000 && size(old) <= 1000 && size(old) > 900);
+    long most = 0;
+    for (int i = 0; i < 200; i++) {
+      Log.Write("line " + i);
+      most = Math.Max(most, size(Log.File));
+    }
+    Check("two files, never over the limit", most <= 1000 && size(old) <= 1000 && size(old) > 900);
     Check("the last line is there", File.ReadAllText(Log.File).Contains("line 199"));
     Log.Limit = limit;
     // What an older version left.
