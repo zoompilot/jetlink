@@ -10,6 +10,7 @@
 #   sudo jetlink/comma/jetlink-root.sh gadget --ios      # the gadget for an iPhone
 #   sudo jetlink/comma/jetlink-root.sh net               # after a bind, iOS only: address, DHCP
 #   sudo jetlink/comma/jetlink-root.sh rps               # the cable's receive work onto core 6, read back
+#   sudo jetlink/comma/jetlink-root.sh windows off       # the Microsoft OS descriptors, when the kernel refuses them
 #   sudo jetlink/comma/jetlink-root.sh check             # what is there now
 #   sudo jetlink/comma/jetlink-root.sh teardown
 #   sudo jetlink/comma/jetlink-root.sh port hold|off     # the USB-C port held as the device, or let go
@@ -153,7 +154,7 @@ PROC_SYS=${JETLINK_PROC_SYS:-/proc/sys}
 SYSCTL_PREV=${JETLINK_SYSCTL_PREV:-/dev/shm/jetlink-sysctl-prev}
 
 usage() {
-  echo "usage: $0 gadget [--ios] | net | rps | check | teardown | port hold|off|device|reset|source|sink | udc apply|restore|start|stop | vm apply|restore | draw off|on | boot SETTING" >&2
+  echo "usage: $0 gadget [--ios] | net | rps | windows off | check | teardown | port hold|off|device|reset|source|sink | udc apply|restore|start|stop | vm apply|restore | draw off|on | boot SETTING" >&2
   exit 2
 }
 
@@ -314,12 +315,13 @@ net_remove() {
 # interface number in such a request.
 windows_on() {
   local dir="$GADGET/os_desc" err
-  if [[ -L "$dir/c.1" && "$(cat "$dir/use")" == 1 ]]; then
-    windows_status ok
-    return 0
-  fi
-  # the kernel reads these at the bind, so a bound gadget would only get the number
+  # the kernel reads these at the bind: a bound gadget has them if its number says
+  # so (the owner goes by it too), and otherwise would only get the number
   if [[ -n "$(cat "$GADGET/UDC")" ]]; then
+    if [[ "$(cat "$GADGET/bcdDevice")" == 0x0102 ]]; then
+      windows_status ok
+      return 0
+    fi
     err="the gadget is bound already, restart the comma"
   elif err=$( { echo 0x4A > "$dir/b_vendor_code" && echo MSFT100 > "$dir/qw_sign" && echo 1 > "$dir/use" &&
       { [[ -L "$dir/c.1" ]] || ln -s "$GADGET/configs/c.1" "$dir/c.1"; }; } 2>&1 ); then
@@ -349,6 +351,16 @@ windows_status() {
   { echo "$1" > "$WINDOWS_STATUS_FILE" && chmod 0644 "$WINDOWS_STATUS_FILE"; } || echo "jetlink: could not write $WINDOWS_STATUS_FILE" >&2
 }
 
+# The kernel refused them at the owner's bind, which only root can mend. The
+# number first: the owner goes by it, so whatever fails after it, the next bind
+# is without them. The next gadget run tries them again.
+cmd_windows() {
+  [[ "$*" == off ]] || usage
+  put 0x0100 "$GADGET/bcdDevice" "could not take back the number of the OS descriptors" || exit 1
+  windows_status "error: the kernel refused them at the bind"
+  windows_off || exit 1
+}
+
 # -- subcommands ----------------------------------------------------------------
 
 cmd_gadget() {
@@ -359,6 +371,8 @@ cmd_gadget() {
     *) usage ;;
   esac
   [[ $EUID -eq 0 ]] || fail "jetlink-root.sh gadget must run as root"
+  # an old "ok" must not stand for this run
+  rm -f "$WINDOWS_STATUS_FILE" || echo "jetlink: could not remove $WINDOWS_STATUS_FILE" >&2
 
   # set -e alone exits without going through fail, leaving last boot's "ok" in
   # $STATUS_FILE for the openpilot side to read.
@@ -473,10 +487,8 @@ cmd_gadget() {
   # descriptors and bind the controller
   [[ -e "$FFS_MOUNT/ep0" ]] || fail "functionfs mounted at $FFS_MOUNT but has no ep0"
 
-  # the owner binds the UDC as the openpilot user, so hand it that attribute, and
-  # bcdDevice for a bind that only works without the OS descriptors (ffs.py)
+  # the owner binds the UDC as the openpilot user, so hand it that one attribute
   chown "$OPENPILOT_USER" "$GADGET/UDC" 2>/dev/null || true
-  chown "$OPENPILOT_USER" "$GADGET/bcdDevice" || windows_status "error: could not hand over bcdDevice"
 
   status ok
   echo "gadget ready at $GADGET"
@@ -771,6 +783,7 @@ case "$cmd" in
   gadget) cmd_gadget "$@" ;;
   net) cmd_net ;;
   rps) cmd_rps ;;
+  windows) cmd_windows "$@" ;;
   check) cmd_check ;;
   teardown) cmd_teardown ;;
   port) cmd_port "$@" ;;

@@ -66,69 +66,16 @@ def test_the_os_descriptors_are_the_documented_bytes():
   assert full[28:-len(OS_DESCS)] == plain[24:]
 
 
-class Kernel:
-  """ep0 and the bind of a kernel that refuses the OS descriptors at `step`."""
-
-  def __init__(self, monkeypatch, step, error=errno.EINVAL):
-    self.step, self.error, self.written = step, error, []
-    monkeypatch.setattr(ffs.os, 'write', self.write)
-    monkeypatch.setattr(FfsTransport, 'bind', lambda t, udc=None: self.bind(t, udc))
-    monkeypatch.setattr(FfsTransport, 'unbind', lambda t, gadget=None: None)
-
-  def write(self, fd, data):
-    self.written.append(bytes(data))
-    if self.step == 'always' or self.step == 'write' and data.endswith(OS_DESCS):
-      raise OSError(errno.EINVAL, 'Invalid argument')
-    return len(data)
-
-  def bind(self, transport, udc=None):
-    if self.step == 'bind' and self.written[-2].endswith(OS_DESCS):
-      raise OSError(self.error, 'refused')
-    transport.bound_udc = udc
-
-
-@pytest.mark.parametrize('step, tries', [('never', 1), ('write', 2), ('bind', 2)])
-def test_a_kernel_that_refuses_the_os_descriptors_gets_the_gadget_without_them(mount, monkeypatch, caplog, step, tries):
-  (mount / 'bcdDevice').write_text('0x0102\n')
-  kernel = Kernel(monkeypatch, step)
-  t = FfsTransport(str(mount), gadget=str(mount), udc='a600000.dwc3')
-  try:
-    assert t.ep0 >= 0 and t.bound_udc == 'a600000.dwc3'
-    sent = [w for w in kernel.written if w[:4] == struct.pack('<I', 3)]
-    assert sent == [ffs.build_descriptors(), ffs.build_descriptors(ms_os=False)][:tries]
-    lines = [r for r in caplog.records if 'Microsoft OS descriptors' in r.getMessage()]
-    assert (mount / 'bcdDevice').read_text() == ('0x0102\n' if tries == 1 else '0x0100\n')
-    assert len(lines) == tries - 1 and all(r.levelname == 'ERROR' for r in lines)
-  finally:
-    t.close()
-
-
-@pytest.mark.parametrize('error', [errno.EBUSY, errno.ENODEV, None])
-def test_a_bind_that_fails_for_another_reason_is_not_the_descriptors(mount, monkeypatch, caplog, error):
-  # a controller another gadget still holds, or none (LinkError has no errno)
-  (mount / 'bcdDevice').write_text('0x0102\n')
-  kernel = Kernel(monkeypatch, 'bind', error)
-  if error is None:
-    def no_controller(transport, udc=None):
-      raise LinkError('no USB device controller found')
-    monkeypatch.setattr(FfsTransport, 'bind', no_controller)
-  with pytest.raises(OSError):
-    FfsTransport(str(mount), gadget=str(mount), udc='a600000.dwc3')
-  assert len(kernel.written) == 2 and (mount / 'bcdDevice').read_text() == '0x0102\n'
-  assert not [r for r in caplog.records if 'Microsoft' in r.getMessage()]
-
-
-def test_a_kernel_that_refuses_everything_still_raises_and_lets_go_of_ep0(mount, monkeypatch):
-  Kernel(monkeypatch, 'always')
-  opened = []
-  real = os.open
-  monkeypatch.setattr(ffs.os, 'open', lambda *a: opened.append(real(*a)) or opened[-1])
-  with pytest.raises(OSError):
-    FfsTransport(str(mount), gadget=str(mount), udc='a600000.dwc3')
-  assert len(opened) == 2
-  for fd in opened:
-    with pytest.raises(OSError):
-      os.fstat(fd)
+@pytest.mark.parametrize('number, windows', [('0x0102', True), ('0x0101', False), ('0x0100', False)])
+def test_the_os_descriptors_go_out_under_their_own_number_only(mount, monkeypatch, number, windows):
+  # 0x0101 is the iPhone's gadget, 0x0100 one whose kernel refused them
+  written = []
+  monkeypatch.setattr(ffs.os, 'write', lambda fd, data: written.append(bytes(data)) or len(data))
+  monkeypatch.setattr(FfsTransport, 'bind', lambda t, udc=None: None)
+  (mount / 'bcdDevice').write_text(number + '\n')
+  FfsTransport(str(mount), gadget=str(mount)).close()
+  assert written == [ffs.build_descriptors(ms_os=windows), ffs.build_strings()]
+  assert (mount / 'bcdDevice').read_text() == number + '\n'
 
 
 def test_no_endpoint_is_opened_before_a_host_has_enabled_it(mount):

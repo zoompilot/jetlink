@@ -12,16 +12,19 @@ tested here.
 """
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import re
 import shutil
 import subprocess
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
-from jetlink.comma import root
+from jetlink.comma import gadget, owner, root
+from jetlink.transport import ffs
 from tests.comma_fakes import (STOCK, TUNED, cable_netdev, dual_role, ffs_log_off, pe_params, proc_sys, read_all, read_sys, record,
                                 run_script, udc_glue, usb_icl, usbpd, voter)
 
@@ -384,7 +387,8 @@ def test_anything_else_is_usage(tmp_path, args):
 
 def windows(tmp: Path, call: str) -> subprocess.CompletedProcess:
   text = root.SCRIPT.read_text()
-  functions = [re.search(rf'^{name}\(\) {{$.*?^}}$', text, re.M | re.S).group(0) for name in ('put', 'windows_on', 'windows_off', 'windows_status')]
+  names = ('put', 'windows_on', 'windows_off', 'windows_status', 'cmd_windows')
+  functions = [re.search(rf'^{name}\(\) {{$.*?^}}$', text, re.M | re.S).group(0) for name in names]
   return subprocess.run(['bash', '-c', '\n'.join(['set -euo pipefail', *functions, call])], capture_output=True, text=True,
                         env={**os.environ, 'GADGET': str(tmp / 'g'), 'WINDOWS_STATUS_FILE': str(tmp / 'status')})
 
@@ -407,6 +411,7 @@ def test_the_os_descriptors_are_switched_on_once_and_off(tmp_path, os_desc):
   assert (tmp_path / 'status').read_text() == 'ok\n'
   # again, as every deploy does: a bound gadget is not touched
   (tmp_path / 'g' / 'UDC').write_text('a600000.dwc3\n')
+  (tmp_path / 'g' / 'bcdDevice').write_text('0x0102\n')
   (os_desc / 'qw_sign').write_text('untouched')
   assert windows(tmp_path, 'windows_on').returncode == 0
   assert (os_desc / 'qw_sign').read_text() == 'untouched'
@@ -437,8 +442,28 @@ def test_half_on_is_neither_on_nor_off(tmp_path, os_desc, link, use):
 
 def test_a_bound_gadget_without_them_stays_as_it_is(tmp_path, os_desc):
   (tmp_path / 'g' / 'UDC').write_text('a600000.dwc3\n')
+  (tmp_path / 'g' / 'bcdDevice').write_text('0x0100\n')
   assert windows(tmp_path, 'windows_on').returncode == 1
   assert (os_desc / 'use').read_text() == '0\n' and 'restart the comma' in (tmp_path / 'status').read_text()
+
+
+@pytest.mark.parametrize('stuck', [False, True])
+def test_refused_at_the_bind_the_number_goes_first_and_does_not_come_back(tmp_path, os_desc, stuck):
+  number = tmp_path / 'g' / 'bcdDevice'
+  assert windows(tmp_path, 'windows_on').returncode == 0
+  number.write_text('0x0102\n')
+  result = windows(tmp_path, ('rm() { return 1; }; ' if stuck else '') + 'cmd_windows off')
+  assert result.returncode == int(stuck) and number.read_text() == '0x0100\n'
+  assert (tmp_path / 'status').read_text().startswith('error: ')
+  # bound without them, and set up again as a deploy does
+  (tmp_path / 'g' / 'UDC').write_text('a600000.dwc3\n')
+  assert windows(tmp_path, 'windows_on').returncode == 1
+
+
+def test_an_old_status_does_not_stand_for_a_new_run():
+  text = root.SCRIPT.read_text()
+  body = text[text.index('cmd_gadget() {'):text.index('cmd_net() {')]
+  assert body.index('rm -f "$WINDOWS_STATUS_FILE"') < body.index("trap 'fail") < body.index('if windows_on;')
 
 
 def test_off_that_fails_says_so_and_fails(tmp_path, os_desc):
@@ -469,6 +494,71 @@ def test_the_gadget_has_its_own_number_with_them_and_the_old_one_without():
   # Windows never asks a VID/PID/bcdDevice again that once had none
   text = root.SCRIPT.read_text()
   assert 'if windows_on; then echo 0x0102 > bcdDevice; else echo 0x0100 > bcdDevice; fi' in text
-  assert text.count('> bcdDevice') == 3
+  assert text.count('> bcdDevice') == 3 and text.count('/bcdDevice"') == 2
+  assert 'chown "$OPENPILOT_USER" "$GADGET/bcdDevice"' not in text
   teardown = text[text.index('cmd_teardown() {'):text.index('cmd_check() {')]
   assert teardown.index('windows_off') < teardown.index('rmdir "$GADGET/configs/c.1"')
+
+
+class RefusingKernel:
+  """ep0 and the UDC of a kernel that takes a gadget only without the OS
+  descriptors: refused at the write to ep0, or at the bind, where both what
+  ep0 got and what configfs has on count."""
+
+  def __init__(self, monkeypatch, tmp, step, error):
+    self.g, self.step, self.error, self.sent, self.bound = tmp / 'g', step, error, b'', []
+    monkeypatch.setattr(ffs.os, 'write', self.write)
+    monkeypatch.setattr(ffs.FfsTransport, 'bind', lambda t, udc=None: self.bind(t))
+    monkeypatch.setattr(ffs.FfsTransport, 'unbind', lambda t, gadget=None: None)
+
+  def write(self, fd, data):
+    if data[:4] == ffs.build_descriptors()[:4]:
+      self.sent = bytes(data)
+      if self.step == 'write' and self.sent == ffs.build_descriptors(ms_os=True):
+        raise OSError(self.error, 'refused')
+    return len(data)
+
+  def bind(self, transport):
+    on = (self.g / 'os_desc' / 'use').read_text().strip() == '1' or os.path.lexists(self.g / 'os_desc' / 'c.1')
+    if self.step == 'bind' and (on or self.sent == ffs.build_descriptors(ms_os=True)):
+      raise OSError(self.error, 'refused')
+    transport.bound_udc = 'a600000.dwc3'
+    self.bound.append(((self.g / 'bcdDevice').read_text().strip(), self.sent == ffs.build_descriptors(ms_os=True)))
+
+
+@pytest.mark.parametrize('error', [errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP])
+@pytest.mark.parametrize('step', ['write', 'bind', 'never'])
+def test_a_refusal_never_keeps_the_link_down(tmp_path, os_desc, monkeypatch, step, error):
+  assert windows(tmp_path, 'windows_on').returncode == 0
+  (tmp_path / 'g' / 'bcdDevice').write_text('0x0102\n')
+  os.mkfifo(tmp_path / 'ep0')
+  kernel = RefusingKernel(monkeypatch, tmp_path, step, error)
+  monkeypatch.setattr(gadget, 'GADGET_PATH', tmp_path / 'g')
+  monkeypatch.setattr(gadget, 'FFS_MOUNT', tmp_path)
+  calls = []
+  def run(*args, **kwargs):
+    calls.append(args)
+    return windows(tmp_path, f'cmd_{args[0]} {args[1]}').returncode == 0
+  monkeypatch.setattr(root, 'run', run)
+  o = owner.Owner.__new__(owner.Owner)
+  o.transport, o.ep0_busy = None, False
+  tries = 1
+  while not o.open_link():
+    tries += 1
+    assert tries < 4, 'the link never came up'
+  o.transport.close()
+  # up at the next attempt, and the number says what is there
+  assert (tries, calls) == ((1, []) if step == 'never' else (2, [('windows', 'off')]))
+  assert kernel.bound == [('0x0102', True) if step == 'never' else ('0x0100', False)]
+
+
+@pytest.mark.parametrize('error, number', [(errno.EBUSY, '0x0102'), (errno.EINVAL, '0x0101'), (errno.EINVAL, '0x0100')])
+def test_another_failure_does_not_switch_them_off(tmp_path, monkeypatch, error, number):
+  (tmp_path / 'bcdDevice').write_text(number + '\n')
+  monkeypatch.setattr(gadget, 'GADGET_PATH', tmp_path)
+  monkeypatch.setattr(ffs, 'FfsTransport', mock.Mock(side_effect=OSError(error, 'refused', 'UDC')))
+  monkeypatch.setattr(root, 'run', mock.Mock())
+  o = owner.Owner.__new__(owner.Owner)
+  o.transport, o.ep0_busy = None, False
+  assert not o.open_link()
+  root.run.assert_not_called()

@@ -52,6 +52,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from jetlink.comma import gadget, lending, network, port, root
+from jetlink.transport import ffs
 
 POLL = 0.5
 # how long the gadget is held after the last thing that wanted it. The server
@@ -65,6 +66,8 @@ SETTLE_TIMEOUT = 10.0
 # the gadget and reopening it, two seconds at a time
 LEASE_SETTLE = 4.0
 RECONNECT_BACKOFF = 5.0
+# what the kernel answers to descriptors it does not know or take
+REFUSED = (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP)
 GADGET_SETUP_BACKOFF = 60.0
 # a build refused because another gadget holds the controller: the host turns
 # that one off itself (openpilot's ADB toggle with the link on), within seconds
@@ -323,8 +326,7 @@ class Owner:
     if self.transport is not None:
       return True
     try:
-      from jetlink.transport.ffs import FfsTransport
-      self.transport = FfsTransport(str(gadget.FFS_MOUNT), gadget=str(gadget.GADGET_PATH))
+      self.transport = ffs.FfsTransport(str(gadget.FFS_MOUNT), gadget=str(gadget.GADGET_PATH))
       gadget.log.warning("jetlink: gadget presented, waiting for a jetson")
       self.net_ready = False
       self.next_net_attempt = 0.0
@@ -342,6 +344,11 @@ class Owner:
           self.ep0_busy = True
         self.next_attempt = time.monotonic() + EP0_BUSY_RETRY
         return False
+      if e.errno in REFUSED and gadget.read(gadget.GADGET_PATH / 'bcdDevice') == ffs.WINDOWS_BCD:
+        # the link matters more than the driver: the next attempt goes without them
+        gadget.log.error("jetlink: the gadget did not come up with the Microsoft OS descriptors (%s), switching them off; "
+                         "a Windows computer then needs its USB driver installed by hand", e)
+        root.run('windows', 'off')
       return self._open_failed()
     except Exception:
       return self._open_failed()
