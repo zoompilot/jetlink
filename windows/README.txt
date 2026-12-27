@@ -57,6 +57,8 @@ software refuses it, stop and ask who manages the PC.
    right: the status page then opens on this PC only, and USB does not need it.
 
    Use the charger and leave the lid open. Quit from the menu.
+   The log is %LOCALAPPDATA%\Jetlink\tray.log. With the older part, tray.old.log,
+   it never needs more than 1 MB.
 
 4. UPDATE OR REMOVE
 
