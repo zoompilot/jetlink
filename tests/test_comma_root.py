@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -376,3 +377,64 @@ def test_anything_else_is_usage(tmp_path, args):
   result = run_script(tmp_path, *args)
   assert result.returncode == 2
   assert 'usage:' in result.stderr
+
+
+# -- Windows' own USB driver --------------------------------------------------
+# The two functions alone, cut out of the script: gadget itself needs configfs.
+
+def windows(tmp: Path, call: str) -> subprocess.CompletedProcess:
+  text = root.SCRIPT.read_text()
+  functions = [re.search(rf'^{name}\(\) {{$.*?^}}$', text, re.M | re.S).group(0) for name in ('put', 'windows_on', 'windows_off')]
+  return subprocess.run(['bash', '-c', '\n'.join(['set -euo pipefail', *functions, call])], capture_output=True, text=True,
+                        env={**os.environ, 'GADGET': str(tmp / 'g'), 'WINDOWS_STATUS_FILE': str(tmp / 'status')})
+
+
+@pytest.fixture
+def os_desc(tmp_path):
+  (tmp_path / 'g' / 'configs' / 'c.1').mkdir(parents=True)
+  d = tmp_path / 'g' / 'os_desc'
+  d.mkdir()
+  for name in ('use', 'b_vendor_code', 'qw_sign'):
+    (d / name).write_text('0\n')
+  return d
+
+
+def test_the_os_descriptors_are_switched_on_once_and_off(tmp_path, os_desc):
+  assert windows(tmp_path, 'windows_on').returncode == 0
+  assert [(os_desc / n).read_text() for n in ('use', 'b_vendor_code', 'qw_sign')] == ['1\n', '0x4A\n', 'MSFT100\n']
+  assert os.readlink(os_desc / 'c.1') == str(tmp_path / 'g' / 'configs' / 'c.1')
+  assert (tmp_path / 'status').read_text() == 'ok\n'
+  # again, as every deploy does: a bound gadget is not touched
+  (os_desc / 'use').write_text('untouched')
+  assert windows(tmp_path, 'windows_on').returncode == 0
+  assert (os_desc / 'use').read_text() == 'untouched'
+  # and off: the configuration cannot go while the link is there
+  assert windows(tmp_path, 'windows_off').returncode == 0
+  assert not os.path.lexists(os_desc / 'c.1') and (os_desc / 'use').read_text() == '0\n'
+  assert windows(tmp_path, 'windows_off').returncode == 0
+
+
+@pytest.mark.parametrize('refused', ['b_vendor_code', 'qw_sign', 'use', 'c.1', None])
+def test_a_kernel_that_refuses_them_leaves_a_reason_and_nothing_half_on(tmp_path, os_desc, refused):
+  if refused is None:
+    shutil.rmtree(os_desc)            # a kernel with no os_desc at all
+  else:
+    (os_desc / refused).unlink(missing_ok=True)
+    (os_desc / refused / 'x').mkdir(parents=True)   # a write to it fails
+    if refused == 'c.1':
+      (os_desc / refused / 'c.1').mkdir()           # and so does a link into it
+  result = windows(tmp_path, 'if windows_on; then echo 0x0102; else echo 0x0100; fi')
+  assert (result.returncode, result.stdout) == (0, '0x0100\n')
+  assert (tmp_path / 'status').read_text().startswith('error: ') and 'no Microsoft OS descriptors' in result.stderr
+  assert not (os_desc / 'c.1').is_symlink()
+  if refused in ('b_vendor_code', 'qw_sign', 'c.1'):
+    assert (os_desc / 'use').read_text() == '0\n'
+
+
+def test_the_gadget_has_its_own_number_with_them_and_the_old_one_without():
+  # Windows never asks a VID/PID/bcdDevice again that once had none
+  text = root.SCRIPT.read_text()
+  assert 'if windows_on; then echo 0x0102 > bcdDevice; else echo 0x0100 > bcdDevice; fi' in text
+  assert text.count('> bcdDevice') == 3
+  teardown = text[text.index('cmd_teardown() {'):text.index('cmd_check() {')]
+  assert teardown.index('windows_off') < teardown.index('rmdir "$GADGET/configs/c.1"')

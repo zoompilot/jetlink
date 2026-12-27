@@ -55,6 +55,7 @@ OPENPILOT_USER=comma
 # tmpfs on purpose: per-boot state, and the comma's flash is precious
 STATUS_FILE=/dev/shm/jetlink-gadget
 NET_STATUS_FILE=/dev/shm/jetlink-net
+WINDOWS_STATUS_FILE=${JETLINK_WINDOWS_STATUS:-/dev/shm/jetlink-windows}
 # pid.codes test allocation; get a real PID before distributing this
 VID=0x1209
 PID=0x0001
@@ -302,6 +303,38 @@ net_remove() {
   done
 }
 
+# -- Windows' own USB driver ----------------------------------------------------
+
+# Windows binds its WinUSB driver by itself, with nothing to install, to a device
+# that answers its Microsoft OS 1.0 descriptor requests. The kernel answers them:
+# the string at index 0xEE from here, the rest from what transport/ffs.py writes
+# to ep0. The link in os_desc names the configuration they are about. Fails, and
+# leaves the reason, when the kernel takes less than all of it.
+# Not for iOS: Windows has no part in it, and this kernel does not check the
+# interface number in such a request.
+windows_on() {
+  local dir="$GADGET/os_desc" err
+  if [[ ! -L "$dir/c.1" ]]; then
+    if ! err=$( { echo 0x4A > "$dir/b_vendor_code" && echo MSFT100 > "$dir/qw_sign" && echo 1 > "$dir/use" &&
+        ln -s "$GADGET/configs/c.1" "$dir/c.1"; } 2>&1 ); then
+      err=${err//$'\n'/ }
+      echo "jetlink: no Microsoft OS descriptors: ${err:-no reason given}" >&2
+      echo "error: ${err:-no reason given}" > "$WINDOWS_STATUS_FILE" || echo "jetlink: could not write $WINDOWS_STATUS_FILE" >&2
+      if [[ -e "$dir/use" ]]; then put 0 "$dir/use" "could not switch the OS descriptors off" || true; fi # rule2-ok: put says it, and the gadget comes up without them
+      return 1
+    fi
+  fi
+  echo ok > "$WINDOWS_STATUS_FILE" || echo "jetlink: could not write $WINDOWS_STATUS_FILE" >&2
+}
+
+# Removing the link force-unbinds a bound UDC, and configs/c.1 cannot go before it.
+windows_off() {
+  local dir="$GADGET/os_desc"
+  [[ -L "$dir/c.1" ]] || return 0
+  rm -f "$dir/c.1" || echo "jetlink: could not remove $dir/c.1" >&2
+  put 0 "$dir/use" "could not switch the OS descriptors off" || true # rule2-ok: put says it
+}
+
 # -- subcommands ----------------------------------------------------------------
 
 cmd_gadget() {
@@ -362,8 +395,7 @@ cmd_gadget() {
     echo 0x02   > bDeviceSubClass
     echo 0x01   > bDeviceProtocol
   else
-    # the plain gadget: class per interface
-    echo 0x0100 > bcdDevice
+    # the plain gadget: class per interface; bcdDevice comes with windows_on below
     echo 0x00   > bDeviceClass
     echo 0x00   > bDeviceSubClass
     echo 0x00   > bDeviceProtocol
@@ -402,7 +434,11 @@ cmd_gadget() {
   # addresses itself and refuses them from configfs; DHCP makes that harmless.
   if [[ $ios -eq 0 ]]; then
     if net_present; then net_remove; fi
+    # Windows asks a VID/PID/bcdDevice for OS descriptors once and remembers a no
+    # for good (HKLM's usbflags), so with them it must be a new number.
+    if windows_on; then echo 0x0102 > bcdDevice; else echo 0x0100 > bcdDevice; fi
   else
+    windows_off
     mkdir -p "functions/$NET_FN" || fail "could not create the $NET_FN gadget function"
     # after ffs, so it takes the next interface numbers
     [[ -L "configs/c.1/$NET_FN" ]] ||
@@ -458,6 +494,7 @@ cmd_teardown() {
   net_remove
   if [[ -d "$GADGET" ]]; then
     echo "" > "$GADGET/UDC" 2>/dev/null || true
+    windows_off
     rm -f "$GADGET/configs/c.1/ffs.$FFS_NAME" 2>/dev/null || true
     rmdir "$GADGET/configs/c.1/strings/0x409" 2>/dev/null || true
     # a config with a function still linked cannot go, and trying is a

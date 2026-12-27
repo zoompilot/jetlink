@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import errno
 import os
+import struct
 import threading
 import time
 from collections import deque
@@ -39,6 +40,78 @@ def mount(tmp_path):
   for ep in ('ep0', 'ep1', 'ep2'):
     os.mkfifo(tmp_path / ep)
   return tmp_path
+
+
+# -- the Microsoft OS descriptors ---------------------------------------------
+
+# By hand from linux/usb/functionfs.h's OSDesc[] tables. What Windows gets of it,
+# by Microsoft's "WinUSB device" page: the compatible ID WINUSB, and the property
+# DeviceInterfaceGUID of 40 bytes with a GUID of 78, both UTF-16 with their NUL.
+OS_DESCS = (
+  b'\x00' b'\x23\x00\x00\x00' b'\x01\x00' b'\x04\x00' b'\x01' b'\x00'   # interface 0, 35 bytes, 1.0, index 4, one
+  b'\x00' b'\x01' b'WINUSB\x00\x00' b'\x00\x00\x00\x00\x00\x00\x00\x00' b'\x00\x00\x00\x00\x00\x00'
+  b'\x00' b'\x54\x00\x00\x00' b'\x01\x00' b'\x05\x00' b'\x01\x00'       # interface 0, 84 bytes, 1.0, index 5, one
+  b'\x49\x00\x00\x00' b'\x01\x00\x00\x00'                            # 73 bytes, a string
+  b'\x14\x00' b'DeviceInterfaceGUID\x00'
+  b'\x27\x00\x00\x00' b'{3C6E7B52-9D1F-4A8B-B0E4-5F27A1C9D683}\x00')
+
+
+def test_the_os_descriptors_are_the_documented_bytes():
+  plain, full = ffs.build_descriptors(ms_os=False), ffs.build_descriptors()
+  assert full.endswith(OS_DESCS) and len(OS_DESCS) == 35 + 84
+  assert (len('DeviceInterfaceGUID\0'.encode('utf-16-le')), len((ffs.WINDOWS_GUID + '\0').encode('utf-16-le'))) == (40, 78)
+  # magic, length, flags with 8 added, the counts with a 2 added; then the same USB descriptors
+  assert full[:28] == struct.pack('<7I', 3, len(full), 15, 3, 3, 5, 2)
+  assert plain[:24] == struct.pack('<6I', 3, len(plain), 7, 3, 3, 5)
+  assert full[28:-len(OS_DESCS)] == plain[24:]
+
+
+class Kernel:
+  """ep0 and the bind of a kernel that refuses the OS descriptors at `step`."""
+
+  def __init__(self, monkeypatch, step):
+    self.step, self.written = step, []
+    monkeypatch.setattr(ffs.os, 'write', self.write)
+    monkeypatch.setattr(FfsTransport, 'bind', lambda t, udc=None: self.bind(t, udc))
+    monkeypatch.setattr(FfsTransport, 'unbind', lambda t, gadget=None: None)
+
+  def write(self, fd, data):
+    self.written.append(bytes(data))
+    if self.step == 'always' or self.step == 'write' and data.endswith(OS_DESCS):
+      raise OSError(errno.EINVAL, 'Invalid argument')
+    return len(data)
+
+  def bind(self, transport, udc=None):
+    if self.step == 'bind' and self.written[-2].endswith(OS_DESCS):
+      raise OSError(errno.EINVAL, 'Invalid argument')
+    transport.bound_udc = udc
+
+
+@pytest.mark.parametrize('step, tries', [('never', 1), ('write', 2), ('bind', 2)])
+def test_a_kernel_that_refuses_the_os_descriptors_gets_the_gadget_without_them(mount, monkeypatch, caplog, step, tries):
+  kernel = Kernel(monkeypatch, step)
+  t = FfsTransport(str(mount), gadget=str(mount), udc='a600000.dwc3')
+  try:
+    assert t.ep0 >= 0 and t.bound_udc == 'a600000.dwc3'
+    sent = [w for w in kernel.written if w[:4] == struct.pack('<I', 3)]
+    assert sent == [ffs.build_descriptors(), ffs.build_descriptors(ms_os=False)][:tries]
+    lines = [r for r in caplog.records if 'Microsoft OS descriptors' in r.getMessage()]
+    assert len(lines) == tries - 1 and all(r.levelname == 'ERROR' for r in lines)
+  finally:
+    t.close()
+
+
+def test_a_kernel_that_refuses_everything_still_raises_and_lets_go_of_ep0(mount, monkeypatch):
+  Kernel(monkeypatch, 'always')
+  opened = []
+  real = os.open
+  monkeypatch.setattr(ffs.os, 'open', lambda *a: opened.append(real(*a)) or opened[-1])
+  with pytest.raises(OSError):
+    FfsTransport(str(mount), gadget=str(mount), udc='a600000.dwc3')
+  assert len(opened) == 2
+  for fd in opened:
+    with pytest.raises(OSError):
+      os.fstat(fd)
 
 
 def test_no_endpoint_is_opened_before_a_host_has_enabled_it(mount):
