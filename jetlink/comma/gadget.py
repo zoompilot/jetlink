@@ -392,6 +392,13 @@ def setup_gadget(ios: bool) -> bool:
   return link_configured()
 
 
+def windows_on() -> bool:
+  """Is anything of the Microsoft OS descriptors on: the number, or a half that
+  a failed `windows off` or a failed set-up left? Never for iOS's gadget."""
+  number, os_desc = read(GADGET_PATH / 'bcdDevice'), GADGET_PATH / 'os_desc'
+  return number != '0x0101' and (number == ffs.WINDOWS_BCD or read(os_desc / 'use') == '1' or os.path.lexists(os_desc / 'c.1'))
+
+
 def built_for_ios() -> bool:
   """Does the gadget carry the network function, as jetlink-root.sh gadget --ios builds it?"""
   return os.path.lexists(GADGET_PATH / 'configs' / 'c.1' / NET_FUNCTION)

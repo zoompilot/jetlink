@@ -356,9 +356,11 @@ windows_status() {
 # it is on, and the next gadget run tries them again.
 cmd_windows() {
   [[ "$*" == off ]] || usage
-  local err
+  local err number
   windows_status "error: the kernel refused them at the bind"
-  if ! err=$( { put 0x0100 "$GADGET/bcdDevice" "could not take back their number" && windows_off; } 2>&1 ); then
+  # only their own number: 0x0101 is iOS's
+  if ! err=$( { number=$(cat "$GADGET/bcdDevice") &&
+      { [[ "$number" != 0x0102 ]] || put 0x0100 "$GADGET/bcdDevice" "could not take back their number"; } && windows_off; } 2>&1 ); then
     windows_status "error: the kernel refused them at the bind, and they are still on: $err"
     exit 1
   fi

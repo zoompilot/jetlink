@@ -349,7 +349,7 @@ class Owner:
           self.ep0_busy = True
         self.next_attempt = time.monotonic() + EP0_BUSY_RETRY
         return False
-      if e.errno in REFUSED and not self.windows_refused and gadget.read(gadget.GADGET_PATH / 'bcdDevice') == ffs.WINDOWS_BCD:
+      if e.errno in REFUSED and not self.windows_refused and gadget.windows_on():
         # the link matters more than the driver: every attempt from here goes without them
         gadget.log.error("jetlink: the gadget did not come up with the Microsoft OS descriptors (%s), going without them; "
                          "a Windows computer then needs its USB driver installed by hand", e)
@@ -362,21 +362,21 @@ class Owner:
     """After a refusal, the gadget's own half of the Microsoft OS descriptors
     off too, which takes root. Asked before each attempt while any of it is
     on, but not faster than the backoff: a shutdown opens the link every step."""
-    os_desc = gadget.GADGET_PATH / 'os_desc'
-    if not (gadget.read(gadget.GADGET_PATH / 'bcdDevice') == ffs.WINDOWS_BCD or gadget.read(os_desc / 'use') == '1'
-            or os.path.lexists(os_desc / 'c.1')):
+    if not gadget.windows_on():
       return
     now = time.monotonic()
     if now < self.next_windows_off:
       return
     self.next_windows_off = now + RECONNECT_BACKOFF
     if root.run('windows', 'off', timeout=root.PORT_TIMEOUT):
+      self.windows_off_error = None
       return
     why = gadget.read(gadget.WINDOWS_STATUS)
+    if why in ('', 'ok'):   # the set-up's, not this step's
+      why = 'the root step did not get as far as a reason'
     if why != self.windows_off_error:
       self.windows_off_error = why
-      gadget.log.error("jetlink: could not switch the Microsoft OS descriptors off (%s: %s), trying the link without them all the same",
-                       gadget.WINDOWS_STATUS, why or 'nothing')
+      gadget.log.error("jetlink: could not switch the Microsoft OS descriptors off (%s), trying the link without them all the same", why)
 
   def _open_failed(self) -> bool:
     gadget.log.exception("jetlink: could not present the gadget")
@@ -406,7 +406,7 @@ class Owner:
       self.next_gadget_attempt = now + (GADGET_HELD_RETRY if held else GADGET_SETUP_BACKOFF)
       return False
     self.failed_ios = None
-    self.windows_refused = False
+    self.windows_refused, self.windows_off_error = False, None
     self.built_ios = ios
     self.publish()
     return True

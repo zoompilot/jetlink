@@ -494,7 +494,7 @@ def test_the_gadget_has_its_own_number_with_them_and_the_old_one_without():
   # Windows never asks a VID/PID/bcdDevice again that once had none
   text = root.SCRIPT.read_text()
   assert 'if windows_on; then echo 0x0102 > bcdDevice; else echo 0x0100 > bcdDevice; fi' in text
-  assert text.count('> bcdDevice') == 3 and text.count('/bcdDevice"') == 2
+  assert text.count('> bcdDevice') == 3
   assert 'chown "$OPENPILOT_USER" "$GADGET/bcdDevice"' not in text
   teardown = text[text.index('cmd_teardown() {'):text.index('cmd_check() {')]
   assert teardown.index('windows_off') < teardown.index('rmdir "$GADGET/configs/c.1"')
@@ -585,19 +585,65 @@ def test_a_half_switched_off_gadget_is_asked_again_and_a_shutdown_does_not_hamme
   stuck[0] = False
   owner.time.monotonic.return_value += 5.0
   assert an_owner.open_link() and kernel.bound == [('0x0100', False)]
+  assert an_owner.windows_off_error is None
+  owner.time.monotonic.return_value += 5.0
+  an_owner.windows_off()                # nothing is on any more
+  assert run.call_count == 3
   an_owner.transport.close()
 
 
 def test_the_next_build_tries_them_again(monkeypatch, an_owner):
-  an_owner.windows_refused = True
+  an_owner.windows_refused, an_owner.windows_off_error = True, 'a reason'
   monkeypatch.setattr(gadget, 'setup_gadget', mock.Mock(return_value=True))
   monkeypatch.setattr(an_owner, 'publish', mock.Mock())
-  assert an_owner.build(False) and not an_owner.windows_refused
+  assert an_owner.build(False) and not an_owner.windows_refused and an_owner.windows_off_error is None
+
+
+@pytest.mark.parametrize('left', ['off, then a new owner', 'a rollback in the set-up'])
+def test_a_half_that_was_left_on_does_not_keep_the_link_down(tmp_path, os_desc, monkeypatch, an_owner, left):
+  if left == 'off, then a new owner':
+    assert windows(tmp_path, 'windows_on').returncode == 0
+    (tmp_path / 'g' / 'bcdDevice').write_text('0x0102\n')
+    assert windows(tmp_path, 'rm() { return 1; }; cmd_windows off').returncode == 1
+  else:                                  # `use` went on, the link and the way back did not
+    assert windows(tmp_path, 'ln() { return 1; }; put() { return 1; }; windows_on').returncode == 1
+    (tmp_path / 'g' / 'bcdDevice').write_text('0x0100\n')
+  assert (os_desc / 'use').read_text() == '1\n' and (tmp_path / 'g' / 'bcdDevice').read_text() == '0x0100\n'
+  os.mkfifo(tmp_path / 'ep0')
+  kernel = RefusingKernel(monkeypatch, tmp_path, 'bind', errno.EINVAL)
+  monkeypatch.setattr(root, 'run', lambda *a, timeout: windows(tmp_path, 'cmd_windows off').returncode == 0)
+  assert not an_owner.open_link()
+  owner.time.monotonic.return_value = an_owner.next_attempt
+  assert an_owner.open_link() and kernel.bound == [('0x0100', False)]
+  an_owner.transport.close()
+
+
+def test_an_old_ok_is_no_reason(tmp_path, os_desc, monkeypatch, an_owner):
+  (tmp_path / 'g' / 'bcdDevice').write_text('0x0102\n')
+  (tmp_path / 'status').write_text('ok\n')
+  monkeypatch.setattr(root, 'run', mock.Mock(return_value=False))
+  monkeypatch.setattr(gadget, 'log', mock.Mock())
+  an_owner.windows_off()
+  assert 'did not get as far' in str(gadget.log.error.call_args)
+
+
+@pytest.mark.parametrize('number, after, code', [('0x0101', '0x0101', 0), ('0x0102', '0x0100', 0), (None, None, 1)])
+def test_off_takes_back_its_own_number_only(tmp_path, os_desc, number, after, code):
+  assert windows(tmp_path, 'windows_on').returncode == 0
+  path = tmp_path / 'g' / 'bcdDevice'
+  if number:
+    path.write_text(number + '\n')
+  assert windows(tmp_path, 'cmd_windows off').returncode == code
+  assert (path.read_text().strip() if path.exists() else None) == after
+  assert ('still on' in (tmp_path / 'status').read_text()) == bool(code)
 
 
 @pytest.mark.parametrize('error, number', [(errno.EBUSY, '0x0102'), (errno.EINVAL, '0x0101'), (errno.EINVAL, '0x0100')])
 def test_another_failure_does_not_switch_them_off(tmp_path, monkeypatch, error, number):
   (tmp_path / 'bcdDevice').write_text(number + '\n')
+  if number == '0x0101':   # never iOS's, even with a half left on
+    (tmp_path / 'os_desc').mkdir()
+    (tmp_path / 'os_desc' / 'use').write_text('1\n')
   monkeypatch.setattr(gadget, 'GADGET_PATH', tmp_path)
   monkeypatch.setattr(ffs, 'FfsTransport', mock.Mock(side_effect=OSError(error, 'refused', 'UDC')))
   monkeypatch.setattr(root, 'run', mock.Mock())
