@@ -1227,9 +1227,12 @@ static class Clock {
   public static double Now { get { return watch.Elapsed.TotalSeconds; } }
 }
 
-/// tray.log, and tray.old.log once it is full.
+/// tray.log, and tray.old.log once it is full: together at most 1 MB. That is
+/// over 10 hours of driving at about 70 KB an hour, so there is no age rule.
 static class Log {
-  public static long Limit = 5 << 20;
+  /// Bytes in each of the two files.
+  public static int Limit = 512 << 10;
+  const int LongestText = 10000;
   public static string File;
   /// Why the last line could not be written; the menu shows it.
   public static volatile string Problem;
@@ -1238,13 +1241,22 @@ static class Log {
   public static void Write(string text) {
     lock (gate) {
       try {
-        var info = new FileInfo(File);
-        if (info.Exists && info.Length > Limit) {
-          string old = Path.ChangeExtension(File, ".old.log");
-          System.IO.File.Delete(old);
-          info.MoveTo(old);
+        if (text.Length > LongestText) text = text.Substring(0, LongestText) + "... (" + text.Length + " characters)";
+        string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff ", CultureInfo.InvariantCulture) + text + Environment.NewLine;
+        FileInfo info = new FileInfo(File), old = new FileInfo(Path.ChangeExtension(File, ".old.log"));
+        // Before 0.11.2.1 each file could be 5 MB.
+        if (old.Exists && old.Length > Limit) old.Delete();
+        if (info.Exists && info.Length + Encoding.UTF8.GetByteCount(line) > Limit) {
+          if (info.Length > Limit) {
+            byte[] all = System.IO.File.ReadAllBytes(File);
+            System.IO.File.WriteAllBytes(old.FullName, all.Skip(all.Length - Limit).ToArray());
+            info.Delete();
+          } else {
+            old.Delete();
+            info.MoveTo(old.FullName);
+          }
         }
-        System.IO.File.AppendAllText(File, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff ", CultureInfo.InvariantCulture) + text + Environment.NewLine);
+        System.IO.File.AppendAllText(File, line);
         Problem = null;
       } catch (Exception e) {
         if (!(e is IOException || e is UnauthorizedAccessException)) throw;

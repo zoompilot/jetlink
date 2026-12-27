@@ -147,17 +147,33 @@ static class Tests {
 
   static void LogLimit() {
     string normal = Log.File;
-    long limit = Log.Limit;
+    int limit = Log.Limit;
+    string old = Path.Combine(folder, "small.old.log");
+    Func<string, long> size = path => new FileInfo(path).Length;
+    Check("1 MB together", 2 * limit == 1 << 20);
     Log.File = Path.Combine(folder, "small.log");
     Log.Limit = 1000;
     for (int i = 0; i < 200; i++) Log.Write("line " + i);
-    Check("two small files", new FileInfo(Log.File).Length < 1100 && new FileInfo(Path.Combine(folder, "small.old.log")).Length < 1100);
+    Check("two files, none over the limit", size(Log.File) <= 1000 && size(old) <= 1000 && size(old) > 900);
     Check("the last line is there", File.ReadAllText(Log.File).Contains("line 199"));
+    Log.Limit = limit;
+    // What an older version left.
+    File.WriteAllText(old, new string('o', 5 << 20));
+    File.WriteAllText(Log.File, "short\r\n");
+    Log.Write("after the update");
+    Check("a big old file goes at once", !File.Exists(old) && Count("short") == 1 && Count("after the update") == 1);
+    File.WriteAllText(old, new string('o', 5 << 20));
+    File.WriteAllText(Log.File, new string('x', 5 << 20) + "the end\r\n");
+    Log.Write("after the update");
+    Check("of a big log the last part stays", size(old) == limit && File.ReadAllText(old).EndsWith("xthe end\r\n") && size(Log.File) < 100);
+    Log.Write(new string('\u20ac', 5 << 20));
+    Check("one huge line is cut, and says so", size(Log.File) < 31000 && Count("... (5242880 characters)") == 1);
+    for (int i = 0; i < 100; i++) Log.Write(new string('\u20ac', 20000));
+    Check("many of them stay within 1 MB", size(Log.File) <= limit && size(old) <= limit && size(old) > limit - 31000);
     Log.File = folder;
     Log.Write("cannot be written");
     Check("says it cannot write", Log.Problem != null);
     Log.File = normal;
-    Log.Limit = limit;
     Log.Write("back");
     Check("and that it can again", Log.Problem == null);
   }

@@ -1,0 +1,33 @@
+name: Log check
+on:
+  push:
+    branches: [windows-winusb]
+permissions: {contents: read}
+jobs:
+  mutation:
+    name: ${{ matrix.name }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{"name": "limit", "a": "Limit = 512 << 10", "b": "Limit = 5 << 20"}, {"name": "old", "a": "if (old.Exists && old.Length > Limit) old.Delete();", "b": ""}, {"name": "tail", "a": "if (info.Length > Limit) {", "b": "if (info.Length < 0) {"}, {"name": "cut", "a": "text.Length > LongestText", "b": "text.Length < 0"}, {"name": "count", "a": "info.Length + Encoding.UTF8.GetByteCount(line) > Limit", "b": "info.Length > Limit"}]
+    steps:
+      - run: git config --global core.protectNTFS false
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false, sparse-checkout: windows}
+      - name: Each change must make a log test fail
+        shell: pwsh
+        env: {A: "${{ matrix.a }}", B: "${{ matrix.b }}"}
+        run: |
+          $f = "$pwd\windows\tray\JetlinkTray.cs"
+          $s = [IO.File]::ReadAllText($f)
+          if (-not $s.Contains($env:A)) { throw 'nothing to change' }
+          [IO.File]::WriteAllText($f, $s.Replace($env:A, $env:B))
+          cmd /c windows\tray\build.cmd
+          if ($LASTEXITCODE) { throw 'does not build' }
+          windows\tray\out-tests\Tests.exe windows\tray\out\try-with-fake-server > out.txt
+          $code = $LASTEXITCODE
+          Get-Content out.txt | Select-String -Raw 'FAIL', 'passed,'
+          if ($code -eq 0) { throw 'NOT CAUGHT' }
+          exit 0
