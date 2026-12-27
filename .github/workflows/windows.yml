@@ -1,12 +1,13 @@
 # jetlink-server on Windows: the build, the Swift tests, the comma's client
-# against it, and one folder with the server and the tray app to use on a PC. The runner has no
+# against it, one folder with the server and the tray app to use on a PC, and
+# Jetlink-Setup.exe, which installs that folder. The runner has no
 # GPU, so the tests run on TensorRT's fake shim and onnxruntime's CPU provider,
 # and the real shim is only compiled, into the artifact.
 name: Windows
 
 on:
   push:
-    branches: [windows, windows-all, windows-setup-firstrun]
+    branches: [windows, windows-all, windows-setup-installer, windows-setup-firstrun]
     paths:
       - "JetlinkKit/**"
       - "windows/**"
@@ -185,3 +186,53 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 14
+
+  setup:
+    name: Jetlink-Setup.exe
+    needs: server
+    # Windows 11's own version number, and none of the build's files. Has Inno Setup.
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Let Git read names Windows cannot write
+        run: git config --global core.protectNTFS false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: windows
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: Jetlink-Windows-x86_64
+          path: dist
+
+      - name: Build
+        run: |
+          MSYS2_ARG_CONV_EXCL='*' "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" 'windows\setup\Jetlink.iss'
+          cp dist/Jetlink/VERSION dist/setup/
+          cd dist/setup
+          sha256sum --text Jetlink-Setup.exe | tee Jetlink-Setup.exe.sha256
+          ls -l
+
+      - name: Install, update and uninstall it
+        shell: pwsh
+        run: windows\setup\test.ps1 -Setup dist\setup\Jetlink-Setup.exe -Folder dist\Jetlink -Pictures pictures
+
+      - name: Upload the pictures and logs of the test
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: Jetlink-Setup-test
+          path: pictures/
+          if-no-files-found: warn
+          retention-days: 14
+
+      # last: only a setup that passed
+      - name: Upload the setup
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: Jetlink-Setup
+          path: dist/setup/
+          if-no-files-found: error
+          retention-days: 90
