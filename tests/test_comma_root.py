@@ -526,30 +526,73 @@ class RefusingKernel:
     self.bound.append(((self.g / 'bcdDevice').read_text().strip(), self.sent == ffs.build_descriptors(ms_os=True)))
 
 
-@pytest.mark.parametrize('error', [errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP])
-@pytest.mark.parametrize('step', ['write', 'bind', 'never'])
-def test_a_refusal_never_keeps_the_link_down(tmp_path, os_desc, monkeypatch, step, error):
+@pytest.fixture
+def an_owner(tmp_path, monkeypatch):
+  """An owner's open_link() over tmp_path, with a clock that a failed attempt moves."""
+  monkeypatch.setattr(gadget, 'GADGET_PATH', tmp_path / 'g')
+  monkeypatch.setattr(gadget, 'FFS_MOUNT', tmp_path)
+  monkeypatch.setattr(gadget, 'WINDOWS_STATUS', tmp_path / 'status')
+  monkeypatch.setattr(owner, 'time', mock.Mock(monotonic=mock.Mock(return_value=100.0)))
+  return owner.Owner((), settings=mock.Mock(), chestnut_ids=())
+
+
+# how many root calls fail before they work; None: all, as a script from before the subcommand
+@pytest.mark.parametrize('step, error, failing, tries, last', [
+  ('never', errno.EINVAL, 0, 1, ('0x0102', True)),
+  *[(step, error, 0, 2, ('0x0100', False)) for step in ('write', 'bind') for error in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP)],
+  ('write', errno.EINVAL, None, 2, ('0x0102', False)),
+  ('bind', errno.EINVAL, 2, 4, ('0x0100', False)),
+])
+def test_a_refusal_never_keeps_the_link_down(tmp_path, os_desc, monkeypatch, an_owner, step, error, failing, tries, last):
   assert windows(tmp_path, 'windows_on').returncode == 0
   (tmp_path / 'g' / 'bcdDevice').write_text('0x0102\n')
   os.mkfifo(tmp_path / 'ep0')
   kernel = RefusingKernel(monkeypatch, tmp_path, step, error)
-  monkeypatch.setattr(gadget, 'GADGET_PATH', tmp_path / 'g')
-  monkeypatch.setattr(gadget, 'FFS_MOUNT', tmp_path)
   calls = []
-  def run(*args, **kwargs):
-    calls.append(args)
+  def run(*args, timeout):
+    calls.append((args, timeout))
+    if failing is None or len(calls) <= failing:
+      return False
     return windows(tmp_path, f'cmd_{args[0]} {args[1]}').returncode == 0
   monkeypatch.setattr(root, 'run', run)
-  o = owner.Owner.__new__(owner.Owner)
-  o.transport, o.ep0_busy = None, False
-  tries = 1
-  while not o.open_link():
-    tries += 1
-    assert tries < 4, 'the link never came up'
-  o.transport.close()
-  # up at the next attempt, and the number says what is there
-  assert (tries, calls) == ((1, []) if step == 'never' else (2, [('windows', 'off')]))
-  assert kernel.bound == [('0x0102', True) if step == 'never' else ('0x0100', False)]
+  attempts = 1
+  while not an_owner.open_link():
+    attempts += 1
+    assert attempts < 9, 'the link never came up'
+    owner.time.monotonic.return_value = an_owner.next_attempt
+  an_owner.transport.close()
+  assert attempts == tries and kernel.bound == [last]
+  assert calls == [(('windows', 'off'), root.PORT_TIMEOUT)] * (tries - 1)
+
+
+def test_a_half_switched_off_gadget_is_asked_again_and_a_shutdown_does_not_hammer(tmp_path, os_desc, monkeypatch, an_owner):
+  # the number went back, the rest stayed on; a shutdown opens the link every step, 0.5 s
+  assert windows(tmp_path, 'windows_on').returncode == 0
+  (tmp_path / 'g' / 'bcdDevice').write_text('0x0102\n')
+  os.mkfifo(tmp_path / 'ep0')
+  kernel = RefusingKernel(monkeypatch, tmp_path, 'bind', errno.EINVAL)
+  stuck = [True]
+  run = mock.Mock(side_effect=lambda *a, timeout: windows(tmp_path, ('rm() { return 1; }; ' if stuck[0] else '') + 'cmd_windows off').returncode == 0)
+  monkeypatch.setattr(root, 'run', run)
+  log = mock.Mock()
+  monkeypatch.setattr(gadget, 'log', log)
+  for _ in range(21):   # 10 s: refused at 0, asked at 0.5, 5.5
+    assert not an_owner.open_link()
+    owner.time.monotonic.return_value += 0.5
+  assert run.call_count == 2 and (tmp_path / 'g' / 'bcdDevice').read_text() == '0x0100\n'
+  assert 'still on' in (tmp_path / 'status').read_text()
+  assert log.error.call_count == 2   # the refusal, and the one reason, once each
+  stuck[0] = False
+  owner.time.monotonic.return_value += 5.0
+  assert an_owner.open_link() and kernel.bound == [('0x0100', False)]
+  an_owner.transport.close()
+
+
+def test_the_next_build_tries_them_again(monkeypatch, an_owner):
+  an_owner.windows_refused = True
+  monkeypatch.setattr(gadget, 'setup_gadget', mock.Mock(return_value=True))
+  monkeypatch.setattr(an_owner, 'publish', mock.Mock())
+  assert an_owner.build(False) and not an_owner.windows_refused
 
 
 @pytest.mark.parametrize('error, number', [(errno.EBUSY, '0x0102'), (errno.EINVAL, '0x0101'), (errno.EINVAL, '0x0100')])
@@ -558,7 +601,6 @@ def test_another_failure_does_not_switch_them_off(tmp_path, monkeypatch, error, 
   monkeypatch.setattr(gadget, 'GADGET_PATH', tmp_path)
   monkeypatch.setattr(ffs, 'FfsTransport', mock.Mock(side_effect=OSError(error, 'refused', 'UDC')))
   monkeypatch.setattr(root, 'run', mock.Mock())
-  o = owner.Owner.__new__(owner.Owner)
-  o.transport, o.ep0_busy = None, False
-  assert not o.open_link()
+  o = owner.Owner((), settings=mock.Mock(), chestnut_ids=())
+  assert not o.open_link() and not o.open_link() and not o.windows_refused
   root.run.assert_not_called()

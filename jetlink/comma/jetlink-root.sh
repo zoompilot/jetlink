@@ -352,13 +352,16 @@ windows_status() {
 }
 
 # The kernel refused them at the owner's bind, which only root can mend. The
-# number first: the owner goes by it, so whatever fails after it, the next bind
-# is without them. The next gadget run tries them again.
+# number first: that is what Windows remembers. The owner asks again while any of
+# it is on, and the next gadget run tries them again.
 cmd_windows() {
   [[ "$*" == off ]] || usage
-  put 0x0100 "$GADGET/bcdDevice" "could not take back the number of the OS descriptors" || exit 1
+  local err
   windows_status "error: the kernel refused them at the bind"
-  windows_off || exit 1
+  if ! err=$( { put 0x0100 "$GADGET/bcdDevice" "could not take back their number" && windows_off; } 2>&1 ); then
+    windows_status "error: the kernel refused them at the bind, and they are still on: $err"
+    exit 1
+  fi
 }
 
 # -- subcommands ----------------------------------------------------------------

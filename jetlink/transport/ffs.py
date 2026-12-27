@@ -217,19 +217,20 @@ class FfsTransport(StreamTransport):
     return self.try_send(msg_type, seq, parts)
 
   def __init__(self, mount: str = MOUNT, gadget: str | None = None,
-               udc: str | None = None):
+               udc: str | None = None, ms_os: bool = True):
+    """ms_os False: without the Microsoft OS descriptors, whatever the gadget's number says."""
     self._prepare(mount, gadget)
     try:
-      self._bring_up(udc)
+      self._bring_up(udc, ms_os)
       # ep1/ep2 exist now, but opening one before a host enables it costs the
       # gadget until the next reboot; see _ensure_epfiles.
     except BaseException:
       self.close()   # otherwise a failed bring-up leaks the descriptors it did open
       raise
 
-  def _bring_up(self, udc: str | None) -> None:
+  def _bring_up(self, udc: str | None, ms_os: bool) -> None:
     self.ep0 = os.open(os.path.join(self.mount, 'ep0'), os.O_RDWR)
-    os.write(self.ep0, build_descriptors(self._windows_gadget()))
+    os.write(self.ep0, build_descriptors(ms_os and self._windows_gadget()))
     os.write(self.ep0, build_strings())
     if self.gadget is not None:
       # Bind last: a FunctionFS gadget cannot attach until its descriptors

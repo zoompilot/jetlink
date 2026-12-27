@@ -75,6 +75,9 @@ def test_the_os_descriptors_go_out_under_their_own_number_only(mount, monkeypatc
   (mount / 'bcdDevice').write_text(number + '\n')
   FfsTransport(str(mount), gadget=str(mount)).close()
   assert written == [ffs.build_descriptors(ms_os=windows), ffs.build_strings()]
+  written.clear()
+  FfsTransport(str(mount), gadget=str(mount), ms_os=False).close()   # after a refusal
+  assert written[0] == ffs.build_descriptors(ms_os=False)
   assert (mount / 'bcdDevice').read_text() == number + '\n'
 
 
