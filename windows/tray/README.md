@@ -62,7 +62,8 @@ server's list of models, found by the model's sha256. For a model that is not
 in the list they show the start of the sha256: `Model be6030a8`.
 
 The log (`tray.log` and its older part `tray.old.log`, together at most 1 MB)
-and the password files are in `%LOCALAPPDATA%\Jetlink`.
+and the password files are in `%LOCALAPPDATA%\Jetlink`. A line of the log
+over 10000 characters is cut and says how long it was.
 
 Use the charger: on battery, Windows can sleep even while the app asks it not to.
 
