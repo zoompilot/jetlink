@@ -30,6 +30,7 @@ typedef struct {
   uint32_t problem;     // Device Manager's problem code: 28 is "no driver", 0 none
   uint32_t path_error;  // why `path` is empty with WinUSB bound; 2: no DeviceInterfaceGUIDs value
   int link;             // 1: the Jetlink interface, class FF/FF/FF
+  char instance[201];   // Windows' name of the node, for SetupDiOpenDeviceInfo
 } jl_winusb_device;
 
 typedef struct jl_winusb jl_winusb;

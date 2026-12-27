@@ -52,6 +52,7 @@ Set-Content "$data\models\marker.onnx" mine
 '--- a silent install'
 Check 'it ends well' ((Install) -eq 0)
 Check 'every file is there, and no other' (SameFiles)
+Check 'it looked for the USB driver, and found no comma' ([bool] (Select-String -Quiet -SimpleMatch 'USB driver: answer 0x4A4C0001' "$logs\$calls.log"))
 Check 'the server says its version' ((& "$app\bin\jetlink-server.exe" --version) -eq $version)
 Check 'the Start menu opens the tray app' ((Test-Path $link) -and (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath -eq "$app\bin\JetlinkTray.exe")
 Check 'Windows lists it with its version' ((Get-ItemProperty $entry).DisplayVersion -eq $version)

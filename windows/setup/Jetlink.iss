@@ -51,7 +51,8 @@ Name: "{autoprograms}\Jetlink"; Filename: "{app}\bin\JetlinkTray.exe"
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "JetlinkTray"; Flags: dontcreatekey uninsdeletevalue
 
 [Run]
-Filename: "{app}\bin\JetlinkTray.exe"; Description: "Start Jetlink"; Flags: nowait postinstall; Check: StartAtEnd
+; The app looks for the comma's USB driver at its start, and offers to install it
+Filename: "{app}\bin\JetlinkTray.exe"; Parameters: "{code:TrayArguments}"; Description: "Start Jetlink"; Flags: nowait postinstall; Check: StartAtEnd
 
 [Code]
 function IsUpdate: Boolean;
@@ -62,6 +63,30 @@ end;
 function StartAtEnd: Boolean;
 begin
   Result := not WizardSilent or (ExpandConstant('{param:START|0}') = '1');
+end;
+
+{ Nobody sits at a silent setup. }
+function TrayArguments(Param: String): String;
+begin
+  if WizardSilent then Result := '--no-offer' else Result := '';
+end;
+
+{ The USB driver after each install and update. The setup itself has no
+  administrator rights and needs none: whatever happens here, it is done.
+  One place asks: the tray app, at its start or with --usb-driver alone. }
+procedure CurStepChanged(Step: TSetupStep);
+var
+  Code: Integer;
+begin
+  if (Step = ssPostInstall) and WizardSilent then begin
+    if Exec(ExpandConstant('{app}\bin\jetlink-usb-driver.exe'), '', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+      Log(Format('USB driver: answer 0x%.8x (0: installed, 4A4C0001: no comma, 4A4C0002: not installed)', [Code]))
+    else
+      Log('USB driver: the check did not start: ' + SysErrorMessage(Code));
+  end;
+  if (Step = ssDone) and not WizardSilent and not WizardForm.RunList.Checked[0] then
+    if not Exec(ExpandConstant('{app}\bin\JetlinkTray.exe'), '--usb-driver', '', SW_SHOWNORMAL, ewNoWait, Code) then
+      Log('--usb-driver did not start: ' + SysErrorMessage(Code));
 end;
 
 { Windows does not open a program that runs for writing. }

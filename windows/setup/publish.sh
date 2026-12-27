@@ -48,7 +48,7 @@ This is a test version. Watch the road and be ready to take over at all times.
 
 **Install**
 Download \`$FILE\`, open it, and click Install. The setup needs no administrator. To update, open the newer file the same way: your models and settings stay.
-The comma needs a USB driver, once, and that step does need an administrator. README.txt in the folder of the program says how, and it is [here](https://github.com/$SOURCE/blob/$commit/windows/README.txt) too.
+The comma needs a USB driver, which is part of Windows. A comma with a new version gets it by itself. For an older one Jetlink opens a window when you plug it in, and that step needs the approval of an administrator, once.
 
 **The program is not signed**
 Windows or the security software of the PC can warn about it or refuse it. If it is refused, stop and ask the person who manages the PC. Do not turn security software off for it.

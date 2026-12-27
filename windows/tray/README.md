@@ -36,6 +36,19 @@ that one and downloads none.
 `JetlinkTray.exe --quit` asks the running app to stop the server and to end. It
 ends with 0 when none runs any more, and with 1 after 15 seconds.
 
+## The USB driver
+
+`jetlink-usb-driver.exe` ([source](../usb-driver/main.c)) looks if the comma's
+link can be opened, and with `--install` binds Windows' own WinUSB driver to it.
+The app runs it at its start and when a device comes or goes. When the driver is
+still missing after 10 seconds, a window offers the installation, once in the
+life of the app; the menu item **Install USB driver...** opens it at any time. Only
+**Install driver** starts the administrator prompt.
+
+- `JetlinkTray.exe --usb-driver` does only this and ends. The setup runs it when
+  it does not start the app.
+- `JetlinkTray.exe --no-offer` opens that window only from the menu: a silent setup.
+
 ## The server
 
 The app runs `jetlink-server serve --usb --status-port 5600 --web-auth <file> --tensorrt-libs <folder>`

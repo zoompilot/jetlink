@@ -42,6 +42,8 @@ public struct WinusbGadget: GadgetSource {
     return USBTransport(pipes: WinusbPipes(pipes), medium: medium ?? .usb)
   }
 
+  static let advice = "Right-click the Jetlink icon and choose Install USB driver"
+
   /// The node to open, or what the owner has to do first.
   static func pick(_ nodes: [WinusbNode]) throws -> WinusbNode {
     if nodes.isEmpty { throw LinkError.closed("no jetlink gadget is on the bus") }
@@ -53,11 +55,11 @@ public struct WinusbGadget: GadgetSource {
     guard link.service.lowercased() == "winusb" else {
       let driver = link.service.isEmpty ? "none" : link.service
       throw LinkError.closed(
-        "Windows has no WinUSB driver bound to the comma (driver: \(driver), problem code \(link.problem)). Bind it once with Zadig: see README.txt")
+        "Windows has no WinUSB driver bound to the comma (driver: \(driver), problem code \(link.problem)). \(WinusbGadget.advice)")
     }
     throw LinkError.closed(
       "WinUSB is bound to the comma, but Windows gives no way to open it (error \(link.pathError), problem code \(link.problem)). "
-        + (link.pathError == 2 ? "Bind WinUSB again with Zadig: see README.txt" : "Unplug the comma and plug it in again"))
+        + (link.pathError == 2 ? WinusbGadget.advice : "Unplug the comma and plug it in again"))
   }
 }
 

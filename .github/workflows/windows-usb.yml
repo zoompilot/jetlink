@@ -4,10 +4,11 @@ name: Windows USB
 
 on:
   push:
-    branches: [windows-usb, windows-all]
+    branches: [windows-usb, windows-all, windows-winusb]
     paths:
       - JetlinkKit/Sources/CWinusb/**
       - windows/usb-check/**
+      - windows/usb-driver/**
       - .github/workflows/windows-usb.yml
       # what test_answers.py runs against the tool
       - jetlink/protocol.py
@@ -80,4 +81,46 @@ jobs:
           if-no-files-found: error
 
       - name: Mutation check
+        run: python mutants.py
+
+  usb-driver:
+    name: The tool that binds the driver
+    runs-on: windows-2022
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: cmd
+        working-directory: windows/usb-driver
+    steps:
+      - name: Let Git read names Windows cannot write
+        working-directory: .
+        run: git config --global core.protectNTFS false
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            JetlinkKit/Sources/CWinusb
+            windows
+
+      - name: Build, warnings are errors
+        run: build.cmd
+
+      - name: Unit tests against a fake Windows
+        run: build\tests.exe
+
+      - name: Windows' own WinUSB driver on a test device
+        # the runner is an administrator
+        run: build\real.exe
+
+      - name: The tool on a PC with no comma
+        # 0x4A4C0001, "no comma", with and without --install
+        run: |
+          start /wait build\jetlink-usb-driver.exe
+          if not %errorlevel% == 1246494721 exit /b 1
+          start /wait build\jetlink-usb-driver.exe --install
+          if not %errorlevel% == 1246494721 exit /b 1
+
+      - name: Mutation check
+        if: ${{ !cancelled() }}
         run: python mutants.py

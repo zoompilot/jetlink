@@ -29,13 +29,19 @@ software refuses it, stop and ask who manages the PC.
    %LOCALAPPDATA%\Jetlink. NVIDIA's license is there too, beside its files:
    tensorrt\11.3.0.99\LICENSE.txt. An update does not download them again.
 
-2. THE USB DRIVER (once, needs an administrator)
+2. THE USB DRIVER (once)
 
-   Plug the comma in, parked, with Settings > Models > Jetlink on USB. Get
-   Zadig from https://zadig.akeo.ie. Options > List All Devices, choose
-   "jetlink", check that USB ID says 1209 0001, choose WinUSB, Install Driver.
-   To undo it: Device Manager, the jetlink device, Uninstall device, and tick
-   the box that deletes the driver.
+   Plug the comma in, parked, with Settings > Models > Jetlink on USB. The
+   driver, WinUSB, is a part of Windows. A comma with a new version gets it by
+   itself in some seconds, with no administrator. For an older one Jetlink opens
+   a window:
+      - If your company uses a tool to get administrator rights, get them now.
+      - Click Install driver, and approve the prompt of Windows.
+   Later closes the window. It comes back at the next start or update of Jetlink,
+   or with a right-click on the icon, Install USB driver.
+   If the PC refuses it, ask who manages the PC. A driver that Zadig installed
+   works too and stays.
+   To undo it: Device Manager, the jetlink device, Uninstall device.
 
 3. USE
 

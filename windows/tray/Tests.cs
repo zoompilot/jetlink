@@ -22,6 +22,8 @@ static class Tests {
 
   [DllImport("user32.dll", SetLastError = true)] static extern bool PostThreadMessage(int thread, uint message, IntPtr w, IntPtr l);
 
+  [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, int message, IntPtr w, IntPtr l);
+
   static int Main(string[] args) {
     fake = Path.Combine(Path.GetFullPath(args[0]), "jetlink-server.exe");
     folder = Path.Combine(Path.GetTempPath(), "jetlink tray tests " + Guid.NewGuid().ToString("N"));
@@ -29,7 +31,7 @@ static class Tests {
     Log.File = Path.Combine(folder, "tests.log");
     UsedBefore(folder);
     try {
-      foreach (Action test in args.Length == 2 && args[1] == "real" ? new Action[] { RealServer } : new Action[] { Colours, StaleData, BadEvents, Delays, LogLimit, CopyPassword, Names, NeedsModel, Computer, Download, DownloadFails, CopyOld, Window, ServeCrashStop, ModelChanges, Freeze, Unplug, Deaf, WrongPassword, FirstStart, FirstStartFails, CannotStart, App, AskedToQuit }) {
+      foreach (Action test in args.Length == 2 && args[1] == "real" ? new Action[] { RealServer } : new Action[] { Colours, StaleData, BadEvents, Delays, LogLimit, CopyPassword, Names, NeedsModel, Computer, Download, DownloadFails, CopyOld, Window, DriverOffer, DriverFiles, ServeCrashStop, ModelChanges, Freeze, Unplug, Deaf, WrongPassword, FirstStart, FirstStartFails, CannotStart, App, AskedToQuit }) {
         Console.WriteLine(test.Method.Name);
         test();
       }
@@ -460,6 +462,129 @@ static class Tests {
     thread.Start();
     thread.Join();
     Check("no exception " + error, error == null);
+  }
+
+  // The USB driver, with answers of our own instead of Windows'.
+
+  static volatile int usb;                    // what a look finds
+  static volatile int looks, prompts;
+  static volatile Func<int> approve;          // what the elevated program answers
+
+  static UsbDriver NewDriver(int found, bool offers = true) {
+    usb = found;
+    looks = prompts = 0;
+    approve = () => usb = UsbDriver.Ready;
+    return new UsbDriver("no such file.exe", offers) {
+      Patience = 0.4, Again = 0.1,
+      Look = () => { looks++; return usb; },
+      Install = () => { prompts++; return approve(); },
+    };
+  }
+  static bool Sees(UsbDriver driver, Func<bool> done, double seconds = 5) {
+    return Until(() => { driver.Tick(); Application.DoEvents(); return done(); }, seconds);
+  }
+  static bool Says(UsbDriver driver, string said) { return Sees(driver, () => driver.Window != null && driver.Window.Said.Text.Contains(said)); }
+  /// Long enough for every look and wait of NewDriver.
+  static bool Quiet(UsbDriver driver) { return !Sees(driver, () => driver.Window != null, 1.5) && driver.Idle; }
+
+  static void OnUiThread(Action test) {
+    Exception error = null;
+    var thread = new Thread(() => { try { test(); } catch (Exception e) { error = e; } });
+    thread.SetApartmentState(ApartmentState.STA);
+    thread.Start();
+    thread.Join();
+    Check("no exception " + error, error == null);
+  }
+
+  static void DriverOffer() {
+    OnUiThread(() => {
+      UsbDriver driver = NewDriver(UsbDriver.Ready);
+      Check("installed, also by Zadig: no window", Quiet(driver) && looks == 1);
+      driver = NewDriver(UsbDriver.NoComma);
+      Check("no comma: no window", Quiet(driver) && looks == 1);
+      usb = UsbDriver.NoDriver;
+      Check("not before a device came", Quiet(driver) && looks == 1);
+      driver.Changed();
+      Check("a first plug-in offers it", Says(driver, "is not installed") && driver.Window.Main.Text == "Install driver" && driver.Window.How.Text.Contains("tool to get administrator rights, get them now"));
+      Check("not above other windows, and no key starts it", !driver.Window.TopMost && driver.Window.AcceptButton == null && driver.Window.ActiveControl == driver.Window.Later);
+      Check("and waits for the click", !Sees(driver, () => prompts > 0, 1.5));
+
+      driver.Window.Later.PerformClick();
+      Check("Later", driver.Window == null && Quiet(driver) && prompts == 0);
+      driver.Changed();
+      Check("the next plug-in does not ask again", Quiet(driver));
+      driver.Ask();
+      Check("the menu item does", Says(driver, "is not installed"));
+
+      approve = () => 1223;
+      driver.Window.Main.PerformClick();
+      Check("refused", Says(driver, "was not installed") && driver.Window.How.Text.Contains("approval was not given") && driver.Window.Main.Text == "Try again" && driver.Window.Main.Enabled);
+      Check("one prompt, and the reason stays", !Sees(driver, () => prompts != 1 || !driver.Window.Said.Text.Contains("was not installed"), 1.5));
+      approve = () => UsbDriver.NotAdmin;
+      driver.Window.Main.PerformClick();
+      Check("approved by an account without the rights", Sees(driver, () => driver.Window.How.Text.Contains("no administrator rights")) && prompts == 2);
+      approve = () => 1260;
+      driver.Window.Main.PerformClick();
+      Check("blocked by a rule", Sees(driver, () => driver.Window.How.Text.Contains("0x4EC") && driver.Window.How.Text.Contains("Do not turn security software off")));
+      approve = () => { throw new FileNotFoundException("it is gone"); };
+      driver.Window.Main.PerformClick();
+      Check("the program was removed", Sees(driver, () => driver.Window.How.Text.Contains("it is gone")) && prompts == 4);
+      approve = () => usb = UsbDriver.Ready;
+      driver.Window.Main.PerformClick();
+      Check("tried again, and it works", Says(driver, "is installed") && prompts == 5 && !driver.Window.Main.Visible && driver.Window.Later.Text == "Close");
+      driver.Window.Later.PerformClick();
+      driver.Changed();
+      Check("and that is all", Quiet(driver));
+
+      driver = NewDriver(UsbDriver.NoDriver);
+      Until(() => { driver.Tick(); return looks > 1; }, 5);
+      usb = UsbDriver.Ready;
+      Check("Windows binds it by itself: no window", Quiet(driver) && looks > 2);
+
+      driver = NewDriver(UsbDriver.NoDriver);
+      Check("offered", Says(driver, "is not installed"));
+      usb = UsbDriver.NoComma;
+      driver.Changed();
+      Check("unplugged while the window is open", Says(driver, "not connected") && !driver.Window.Main.Enabled);
+      usb = UsbDriver.NoDriver;
+      driver.Changed();
+      Check("and back", Says(driver, "is not installed") && driver.Window.Main.Enabled && driver.Window.Main.Text == "Install driver");
+      approve = () => usb = UsbDriver.NoComma;
+      driver.Window.Main.PerformClick();
+      Check("unplugged during the prompt", Says(driver, "not connected") && !driver.Window.Main.Enabled);
+      usb = UsbDriver.Ready;
+      driver.Changed();
+      Check("installed in another way", Says(driver, "is installed"));
+      driver.Window.Close();
+
+      driver = NewDriver(UsbDriver.NoDriver, false);
+      Check("a silent setup: looks, no window", Quiet(driver) && looks == 1 && prompts == 0);
+      driver.Ask();
+      Check("but the menu item works", Says(driver, "is not installed"));
+      driver.Window.Close();
+      driver = NewDriver(UsbDriver.NoComma);
+      driver.Ask();
+      Check("the menu item with no comma", Says(driver, "not connected") && !driver.Window.Main.Enabled);
+      driver.Window.Close();
+    });
+  }
+
+  /// The two programs as they are started, with other programs in their place.
+  static void DriverFiles() {
+    OnUiThread(() => {
+      var driver = new UsbDriver(Path.Combine(folder, "none.exe"), true);
+      Check("no program: no window, and a line in the log", Quiet(driver) && Count("USB driver: could not run") == 1);
+      string exe = Path.Combine(folder, "locked.exe");
+      File.Copy(Path.Combine(Environment.SystemDirectory, "hostname.exe"), exe);
+      driver = new UsbDriver(exe, true);
+      Check("the exit code is the answer", driver.Look() == 0);
+      int changed = 0;
+      using (var watch = new DeviceWatch(() => changed++)) {
+        SendMessage(watch.Handle, 0x219, (IntPtr)7, IntPtr.Zero);
+        SendMessage(watch.Handle, 0x219, (IntPtr)0x18, IntPtr.Zero);
+        Check("hears of a device", changed == 1);
+      }
+    });
   }
 
   // The real processes, with the fake server.

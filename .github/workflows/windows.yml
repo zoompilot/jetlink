@@ -7,7 +7,7 @@ name: Windows
 
 on:
   push:
-    branches: [windows, windows-all, windows-setup-installer, windows-setup-firstrun]
+    branches: [windows, windows-all, windows-setup-installer, windows-setup-firstrun, windows-winusb]
     paths:
       - "JetlinkKit/**"
       - "windows/**"
@@ -147,11 +147,13 @@ jobs:
           # Without TensorRT it must fail, not drive on the CPU with a slow onnxruntime.
           if "$STAGE/bin/jetlink-server.exe" backends; then echo "it would serve without TensorRT"; exit 1; fi
 
-      - name: Build the tray app into the same folder
+      - name: Build the tray app and the USB driver's tool into the same folder
         shell: cmd
         run: |
           call windows\tray\build.cmd || exit /b 1
           copy /y windows\tray\out\JetlinkTray.exe "%STAGE:/=\%\bin\" || exit /b 1
+          call windows\usb-driver\build.cmd || exit /b 1
+          copy /y windows\usb-driver\build\jetlink-usb-driver.exe "%STAGE:/=\%\bin\" || exit /b 1
 
       - name: The tray app with the real server, no comma plugged in
         run: |

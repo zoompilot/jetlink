@@ -20,6 +20,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -951,6 +952,274 @@ sealed class SetupWindow : Form {
   }
 }
 
+/// Windows' USB driver for the comma. jetlink-usb-driver.exe looks and installs,
+/// and its exit code is the answer. This class decides when to look, and when to
+/// offer the installation: by itself at most once in the life of this process.
+/// All on the UI thread, but for the two programs.
+sealed class UsbDriver {
+  /// The exit codes of windows/usb-driver/main.c. Any other one is Windows' error number.
+  public const int Ready = 0, NoComma = 0x4A4C0001, NoDriver = 0x4A4C0002, CannotOpen = 0x4A4C0003,
+    NotAdmin = 0x4A4C0004, NoWinusbInf = 0x4A4C0005, Restart = 0x4A4C0006;
+  /// No answer: the program did not run, and `error` says why.
+  const int Failed = -1;
+
+  // What the tests replace. `Look` changes nothing; `Install` shows the administrator prompt.
+  public Func<int> Look, Install;
+  /// Windows binds the driver by itself to a comma that has the descriptors for it. How long that may take, and how often to look.
+  public double Patience = 10, Again = 2;
+
+  readonly string exe;
+  readonly bool offers;
+  Task<int> looking, installing;
+  double lookAt, since = double.NaN;
+  bool offered, asked;
+  string said;
+  public DriverWindow Window { get; private set; }
+
+  /// `offers`: false in an unattended setup, which only looks.
+  public UsbDriver(string exe, bool offers) {
+    this.exe = exe;
+    this.offers = offers;
+    Look = RunLook;
+    Install = RunInstall;
+  }
+
+  /// Nothing to wait for, and no window.
+  public bool Idle { get { return Window == null && looking == null && installing == null && double.IsPositiveInfinity(lookAt); } }
+
+  /// A device came or went.
+  public void Changed() { lookAt = Clock.Now + Again / 2; }
+
+  /// The menu item: shows the window whatever the answer is.
+  public void Ask() {
+    asked = true;
+    lookAt = 0;
+    if (Window != null) Window.Activate();
+  }
+
+  public void Tick() {
+    int code;
+    string error;
+    if (Done(ref installing, out code, out error)) {
+      Say("installation: " + Explain(code, error));
+      if (Window != null) Window.Tell(code, code == Ready ? null : Why(code, error));
+      lookAt = Clock.Now + Again;
+    }
+    if (installing != null) return;
+    if (looking == null && Clock.Now >= lookAt) {
+      lookAt = double.PositiveInfinity;
+      looking = Task.Run(Look);
+    }
+    if (!Done(ref looking, out code, out error)) return;
+    Say(Explain(code, error));
+    if (code != NoDriver) since = double.NaN;
+    else if (double.IsNaN(since)) since = Clock.Now;
+    if (Window == null && !asked) {
+      if (code != NoDriver || offered || !offers) return;
+      if (Clock.Now - since < Patience) {
+        lookAt = Clock.Now + Again;
+        return;
+      }
+    }
+    if (Window == null) {
+      offered = true;
+      Window = new DriverWindow(() => {
+        looking = null;   // its answer would be from before
+        installing = Task.Run(Install);
+      });
+      Window.FormClosed += (s, e) => Window = null;
+      Window.Show();
+    }
+    asked = false;
+    Window.Tell(code, code == Ready || code == NoDriver || code == NoComma ? null : Why(code, error));
+  }
+
+  static bool Done(ref Task<int> task, out int code, out string error) {
+    code = Failed;
+    error = null;
+    if (task == null || !task.IsCompleted) return false;
+    if (task.IsFaulted) error = task.Exception.InnerException.Message;
+    else code = task.Result;
+    task = null;
+    return true;
+  }
+
+  /// Each answer once in the log.
+  void Say(string text) {
+    if (text != said) Log.Write("USB driver: " + text);
+    said = text;
+  }
+
+  static string Explain(int code, string error) {
+    switch (code) {
+      case Failed: return "could not run: " + error;
+      case Ready: return "installed";
+      case NoComma: return "no comma is connected";
+      case NoDriver: return "not installed";
+      default: return Why(code, error);
+    }
+  }
+
+  /// What went wrong, and what to do.
+  public static string Why(int code, string error) {
+    const int Cancelled = 1223;
+    const string ask = " If a rule of your company or its security software blocks it, ask the person who manages this computer. Do not turn security software off.";
+    switch (code) {
+      case Cancelled: return "The approval was not given. Nothing was changed.";
+      case NotAdmin: return "The account that gave the approval has no administrator rights on this computer. Nothing was changed.";
+      case NoComma: return "The comma was unplugged. Plug it in again, then try again.";
+      case NoWinusbInf: return "This Windows does not have Microsoft's WinUSB driver. Install the updates of Windows, then try again.";
+      case CannotOpen: return "The driver is installed, but the comma's USB link does not open. Unplug the comma and plug it in again.";
+      case Restart: return "The driver is installed. Restart the computer to use it.";
+      case NoDriver: return "Windows did not take the driver." + ask;
+      case Failed: return "The driver's installer did not run: " + error + ask;
+      default: return "Windows refused it: " + new Win32Exception(code).Message + " (error 0x" + code.ToString("X") + ")." + ask;
+    }
+  }
+
+  int RunLook() {
+    using (Process p = Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })) {
+      Task<string> output = p.StandardOutput.ReadToEndAsync();
+      if (!p.WaitForExit(30000)) {
+        p.Kill();
+        throw new TimeoutException("Windows did not list its USB devices in 30 seconds");
+      }
+      // With no problem it is the same line at every plug-in.
+      if (p.ExitCode != Ready && p.ExitCode != NoComma) Log.Write("USB driver: " + output.Result.Trim());
+      return p.ExitCode;
+    }
+  }
+
+  /// A new process with the administrator prompt: rights that were just given
+  /// are not in this one, and another account may give the approval. While the
+  /// file is open like this no program of this user can change, move or delete it.
+  int RunInstall() {
+    using (new FileStream(exe, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+      try {
+        using (Process p = Process.Start(new ProcessStartInfo(exe, "--install") { UseShellExecute = true, Verb = "runas" })) {
+          p.WaitForExit();
+          return p.ExitCode;
+        }
+      } catch (Win32Exception e) {
+        return e.NativeErrorCode;   // 1223: No, or the prompt was closed
+      }
+    }
+  }
+}
+
+/// Before the administrator prompt: what it is for, and time to get the rights.
+/// Only a click on the button starts it, never a key that was meant for another window.
+sealed class DriverWindow : Form {
+  public const string Title = "Jetlink USB driver";
+  public readonly Label Said, How;
+  public readonly Button Main, Later;
+  readonly Action install;
+
+  public DriverWindow(Action install) {
+    this.install = install;
+    Text = Title;
+    // As in PasswordDialog: sizes come from the font.
+    AutoScaleMode = AutoScaleMode.None;
+    Font = SystemFonts.MessageBoxFont;
+    int em = Font.Height, width = 28 * em;
+    FormBorderStyle = FormBorderStyle.FixedDialog;
+    MaximizeBox = ShowIcon = false;
+    StartPosition = FormStartPosition.CenterScreen;
+    AutoSize = true;
+    AutoSizeMode = AutoSizeMode.GrowAndShrink;
+    // As in PasswordDialog: above the others when it opens, and only then.
+    TopMost = true;
+    Shown += (s, e) => { Activate(); TopMost = false; };
+
+    Said = new Label { AutoSize = true, MinimumSize = new Size(width, 0), MaximumSize = new Size(width, 0), Font = new Font(Font, FontStyle.Bold) };
+    How = new Label { AutoSize = true, MinimumSize = new Size(width, 6 * em), MaximumSize = new Size(width, 0) };
+    Main = new Button { Text = "Install driver", AutoSize = true, Padding = new Padding(em / 2, 0, em / 2, 0) };
+    Later = new Button { Text = "Later", AutoSize = true, Padding = Main.Padding };
+    Main.Click += (s, e) => Begin();
+    Later.Click += (s, e) => Close();
+    CancelButton = Later;
+
+    var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Anchor = AnchorStyles.Right };
+    buttons.Controls.AddRange(new Control[] { Main, Later });
+    var rows = new TableLayoutPanel { AutoSize = true, ColumnCount = 1, Padding = new Padding(em / 2) };
+    rows.Controls.AddRange(new Control[] { Said, How, buttons });
+    Controls.Add(rows);
+    ActiveControl = Later;
+  }
+
+  void Begin() {
+    Main.Enabled = false;
+    Said.Text = "Waiting for your approval";
+    How.Text = "Windows asks if jetlink-usb-driver may make changes. The prompt can be behind other windows or in the taskbar.";
+    install();
+  }
+
+  /// `problem`: what went wrong, or null.
+  public void Tell(int code, string problem) {
+    bool gone = code == UsbDriver.NoComma;
+    // A look after a failure finds what is known: the reason stays until the next try.
+    if (problem == null && code == UsbDriver.NoDriver && Main.Text == "Try again" && Main.Enabled) return;
+    Main.Enabled = !gone;
+    bool open = code != UsbDriver.Ready && code != UsbDriver.Restart;
+    Main.Visible = open;
+    Main.Text = problem == null ? "Install driver" : "Try again";
+    Later.Text = open ? "Later" : "Close";
+    if (code == UsbDriver.Ready) {
+      Said.Text = "The USB driver is installed";
+      How.Text = "Jetlink can use the comma.";
+    } else if (code == UsbDriver.Restart) {
+      Said.Text = "Restart the computer";
+      How.Text = problem;
+    } else if (gone) {
+      Said.Text = "The comma is not connected";
+      How.Text = "Park the car. On the comma, set Settings > Models > Jetlink to USB. Then plug the comma into this computer. This window goes on by itself.";
+    } else if (problem != null) {
+      Said.Text = "The USB driver was not installed";
+      How.Text = problem;
+    } else {
+      Said.Text = "The USB driver for the comma is not installed";
+      How.Text = "Windows has Microsoft's own driver for it. The next step sets it for the comma only, and needs the approval of an administrator."
+        + Environment.NewLine + Environment.NewLine
+        + "If your company uses a tool to get administrator rights, get them now, then click Install driver.";
+    }
+  }
+}
+
+/// Hears from Windows that a device came or went. Windows tells every top-level
+/// window, also one that is never shown.
+sealed class DeviceWatch : NativeWindow, IDisposable {
+  readonly Action changed;
+  public DeviceWatch(Action changed) {
+    this.changed = changed;
+    CreateHandle(new CreateParams { Caption = "Jetlink devices" });
+  }
+  protected override void WndProc(ref Message m) {
+    const int DeviceChange = 0x219, NodesChanged = 7;
+    if (m.Msg == DeviceChange && (int)m.WParam == NodesChanged) changed();
+    base.WndProc(ref m);
+  }
+  public void Dispose() { DestroyHandle(); }
+}
+
+/// JetlinkTray.exe --usb-driver: the setup runs it when it does not start the
+/// app, whose own start does the same. Looks, offers if it must, and ends.
+sealed class DriverOnly : ApplicationContext {
+  readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 250 };
+  readonly DeviceWatch watch;
+  public DriverOnly(UsbDriver driver) {
+    watch = new DeviceWatch(driver.Changed);
+    timer.Tick += (s, e) => {
+      driver.Tick();
+      if (driver.Idle) ExitThread();
+    };
+    timer.Start();
+  }
+  protected override void Dispose(bool disposing) {
+    if (disposing) { timer.Dispose(); watch.Dispose(); }
+    base.Dispose(disposing);
+  }
+}
+
 static class Clock {
   static readonly Stopwatch watch = Stopwatch.StartNew();
   /// Seconds that never jump.
@@ -1043,6 +1312,7 @@ sealed class TrayApp : ApplicationContext {
   const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run", OwnKey = @"Software\JetlinkTray";
   const int Port = 5600;
   const string QuitEvent = @"Local\JetlinkTray.Quit";
+  const string DriverName = "jetlink-usb-driver.exe";
 
   readonly string folder;
   readonly Setup setup;
@@ -1057,10 +1327,13 @@ sealed class TrayApp : ApplicationContext {
   string shown, shownModel, tickProblem;
   PasswordDialog dialog;
   SetupWindow window;
+  readonly UsbDriver driver;
+  readonly DeviceWatch watch;
 
   [STAThread]
   static int Main(string[] args) {
     if (args.Length == 1 && args[0] == "--quit") return AskToQuit();
+    if (args.Length == 1 && args[0] == "--usb-driver") return OnlyDriver();
     bool first;
     using (var one = new Mutex(true, @"Local\JetlinkTray", out first)) {
       if (!first) {
@@ -1080,7 +1353,7 @@ sealed class TrayApp : ApplicationContext {
         };
         Log.Write("Jetlink tray started");
         using (var quit = new EventWaitHandle(false, EventResetMode.AutoReset, QuitEvent))
-        using (var app = new TrayApp(folder, quit)) {
+        using (var app = new TrayApp(folder, quit, !args.Contains("--no-offer"))) {
           try { Application.Run(app); } finally { app.End(); }
         }
         Log.Write("Jetlink tray ended");
@@ -1121,13 +1394,33 @@ sealed class TrayApp : ApplicationContext {
     }
   }
 
-  TrayApp(string folder, EventWaitHandle quit) {
+  static int OnlyDriver() {
+    try {
+      Native.SetProcessDPIAware();
+      Application.EnableVisualStyles();
+      Directory.CreateDirectory(Path.GetDirectoryName(LogFile));
+      Log.File = LogFile;
+      using (var context = new DriverOnly(new UsbDriver(DriverExe, true))) Application.Run(context);
+      return 0;
+    } catch (Exception e) {
+      if (Log.File != null) Log.Write("--usb-driver: " + e);
+      MessageBox.Show(e.Message, "Jetlink", MessageBoxButtons.OK, MessageBoxIcon.Error);
+      return 1;
+    }
+  }
+
+  static string DriverExe { get { return Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), DriverName); } }
+
+  /// `offers`: may it open the window for the USB driver by itself?
+  TrayApp(string folder, EventWaitHandle quit, bool offers) {
     this.folder = folder;
     this.quit = quit;
     string bin = Path.GetDirectoryName(Application.ExecutablePath);
     setup = new Setup(folder, Path.Combine(Path.GetDirectoryName(bin), "lib", "tensorrt"));
     supervisor = new Supervisor(Path.Combine(bin, Supervisor.ServerName), folder, Port, Balloon, setup);
     foreach (Light light in Enum.GetValues(typeof(Light))) icons[light] = Draw(light);
+    driver = new UsbDriver(DriverExe, offers);
+    watch = new DeviceWatch(driver.Changed);
 
     startStop = new ToolStripMenuItem("Stop", null, (s, e) => { if (supervisor.Wanted) supervisor.Stop(); else supervisor.Start(); });
     autostart = new ToolStripMenuItem("Start with Windows", null, (s, e) => SetAutostart(!autostart.Checked)) { Checked = Autostart };
@@ -1141,6 +1434,7 @@ sealed class TrayApp : ApplicationContext {
       new ToolStripMenuItem("Open status page", null, (s, e) => Shell("http://127.0.0.1:" + Port + "/")),
       new ToolStripMenuItem("Show status page password", null, (s, e) => ShowPassword()),
       new ToolStripMenuItem("Open log", null, (s, e) => Shell(Log.File)),
+      new ToolStripMenuItem("Install USB driver...", null, (s, e) => driver.Ask()),
       new ToolStripSeparator(), autostart, keepAwake, new ToolStripSeparator(),
       new ToolStripMenuItem("Quit", null, (s, e) => ExitThread()),
     });
@@ -1169,6 +1463,7 @@ sealed class TrayApp : ApplicationContext {
     SystemEvents.SessionEnded -= SessionEnded;
     icon.Visible = false;
     supervisor.StopAndWait();
+    watch.Dispose();
     icon.Dispose();
   }
 
@@ -1233,6 +1528,7 @@ sealed class TrayApp : ApplicationContext {
     line.Text = (state.Line + (Log.Problem == null ? "" : ". The log cannot be written: " + Log.Problem)).Replace("&", "&&");
     startStop.Text = supervisor.Wanted ? "Stop" : "Start";
     ShowSetup(state);
+    driver.Tick();
   }
 
   void Balloon(string text) { icon.ShowBalloonTip(10000, "Jetlink", text, ToolTipIcon.Warning); }

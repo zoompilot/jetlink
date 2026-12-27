@@ -135,6 +135,7 @@ int jl_winusb_find(jl_winusb_device *out, int capacity, jl_winusb_error *err) {
     jl_winusb_device *d = &out[found++];
     memset(d, 0, sizeof *d);
     d->link = is_link(set, &node);
+    snprintf(d->instance, sizeof d->instance, "%s", instance);
     ULONG flags = 0, problem = 0;
     CONFIGRET result = CM_Get_DevNode_Status(&flags, &problem, node.DevInst, 0);
     if (result != CR_SUCCESS) {
