@@ -124,8 +124,9 @@ class StatusSide(Protocol):
     """This device's (cam_w, cam_h, model_w, model_h): the warp modeld loads."""
 
   def warp_path(self, cam_w: int, cam_h: int, model_w: int, model_h: int) -> Path:
-    """Where modeld's warp for this geometry is: openpilot's driving warp
-    pickle, which warp.Warps.load reads."""
+    """Where modeld's warp for this geometry is: openpilot's driving warp, a
+    .safetensors or a .pkl by the tinygrad that built it, which
+    warp.Warps.load reads."""
 
 
 class WorkerSide(StatusSide, Protocol):
@@ -180,12 +181,12 @@ class ModelSide(WorkerSide, Protocol):
 
   def model_warp(self, small: Any, cam_w: int, cam_h: int, model_w: int, model_h: int) -> FrameWarp | None:
     """Optional (OPTIONAL): the warp the link sends frames through, warmed,
-    or None for openpilot's driving warp pickle at warp_path (warp.Warp). For
-    a fork whose runtime cannot load that pickle, typically with its small
+    or None for openpilot's driving warp at warp_path (warp.Warp). For a
+    fork whose runtime cannot load that file, typically with its small
     model's own warp. Asked once on modeld's main thread before the frame
     loop, after the small model's warmup; raising keeps the drive on the
-    small model, as a pickle that does not load does. The offroad checks
-    still look for the pickle (Warps.built): only modeld has a small model
+    small model, as a file that does not load does. The offroad checks
+    still look for the file (Warps.built): only modeld has a small model
     to ask, so warp_path must name a file either way."""
 
 

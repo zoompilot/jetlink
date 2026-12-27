@@ -239,6 +239,18 @@ hand-back stalls a frame or two, so those drops restart the filter's warmup:
       run_count = 0
 ```
 
+### modeld's warp
+
+Jetlink sends the frame openpilot's own driving warp makes, and reads the file
+modeld's build compiled for the device's camera,
+`selfdrive/modeld/models/driving_warp_{w}x{h}_tinygrad`. It takes either
+format: `.safetensors`, which openpilot has written since December 2026, or
+the older `.pkl`. The checkout's tinygrad must be the one that compiled it.
+`Stock.warp_path()` answers with the `.safetensors` where there is one. If your
+modeld names the file differently, override `WARP_DIR`, `WARP_NAME` or the
+method. A file that is missing, does not load or is not this camera's warp
+leaves the drive on the small model, with the reason in the log.
+
 ### The early warp
 
 Optional. A comma's ISP writes a frame into its VisionIPC buffer row by row

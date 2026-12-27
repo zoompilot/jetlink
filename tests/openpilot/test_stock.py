@@ -277,6 +277,15 @@ class TestDevice(StockTest):
     assert self.op.warp_path(1344, 760, 512, 256) == \
       self.tmp / 'checkout' / 'openpilot/selfdrive/modeld/models/driving_warp_1344x760_tinygrad.pkl'
 
+  def test_warp_path_is_the_newer_format_where_there_is_one(self):
+    # over the pickle an older build left beside it, and for its own camera only
+    models = self.tmp / 'checkout' / Stock.WARP_DIR
+    models.mkdir(parents=True)
+    for name in ('driving_warp_1344x760_tinygrad.pkl', 'driving_warp_1344x760_tinygrad.safetensors'):
+      (models / name).write_bytes(b'')
+    assert self.op.warp_path(1344, 760, 512, 256) == models / 'driving_warp_1344x760_tinygrad.safetensors'
+    assert self.op.warp_path(1928, 1208, 512, 256) == models / 'driving_warp_1928x1208_tinygrad.pkl'
+
   def test_model_root_without_paths_model_root(self):
     assert self.op.model_root() == self.tmp / 'home' / '.comma' / 'media' / '0' / 'models'
     with mock.patch.object(root, 'AGNOS', True):
