@@ -31,8 +31,9 @@ software refuses it, stop and ask who manages the PC.
 
 2. THE USB DRIVER (once)
 
-   Plug the comma in, parked, with Settings > Models > Jetlink on USB. The
-   driver, WinUSB, is a part of Windows. A comma with a new version gets it by
+   Park, check that Jetlink is on in the comma's settings, and plug the comma in.
+   If the cable was in when the comma started, unplug it and plug it in again.
+   The driver, WinUSB, is a part of Windows. A comma with a new version gets it by
    itself in some seconds, with no administrator. For an older one Jetlink opens
    a window:
       - If your company uses a tool to get administrator rights, get them now.

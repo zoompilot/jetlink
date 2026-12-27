@@ -253,7 +253,8 @@ static int look(char *path, int capacity) {
   }
   if (count == 0) {
     printf("No comma found (USB device 1209:0001).\n"
-           "  - The comma must be on, parked, with Settings > Models > Jetlink on USB.\n"
+           "  - The comma must be on, parked, with Jetlink on in its settings.\n"
+           "  - If the cable was in when the comma started, unplug it and plug it in again.\n"
            "  - Use a USB 3 data cable, USB-A on this PC to USB-C on the comma.\n");
     return 0;
   }

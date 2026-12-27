@@ -1172,7 +1172,8 @@ sealed class DriverWindow : Form {
       How.Text = problem;
     } else if (gone) {
       Said.Text = "The comma is not connected";
-      How.Text = "Park the car. On the comma, set Settings > Models > Jetlink to USB. Then plug the comma into this computer. This window goes on by itself.";
+      How.Text = "Park the car. Check that Jetlink is on in the comma's settings, then plug the comma into this computer. "
+        + "If the cable was in when the comma started, unplug it and plug it in again. This window goes on by itself.";
     } else if (problem != null) {
       Said.Text = "The USB driver was not installed";
       How.Text = problem;

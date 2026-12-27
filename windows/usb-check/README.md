@@ -4,7 +4,7 @@ Tests the USB link between a Windows PC and the comma, with no model and no
 GPU. Windows 10 or later, 64-bit. Build it with `build.cmd` (Visual Studio 2022
 with the C++ tools), or take the exe from the "Windows USB" workflow run.
 
-1. Park, ignition off. On the comma, Settings > Models > Jetlink is **USB**.
+1. Park, ignition off. Check that Jetlink is on in the comma's settings.
 2. USB 3 data cable, USB-A on the PC to USB-C on the comma.
 3. `jetlink-usb-check.exe` says what it found. If Windows has no driver for the
    comma, it says how to bind WinUSB. It must end with `Link speed: USB 3`.
