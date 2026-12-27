@@ -11,7 +11,34 @@ It needs nothing else: .NET Framework 4.8 is part of Windows 11.
 | Green | Frames arrived in the last 3 seconds and were on time (50 ms) |
 | Red | An error, slow frames, no answer from the server, or a comma that cannot be opened (no WinUSB driver) |
 
-The app runs `jetlink-server serve --usb --status-port 5600 --web-auth <file>`
+## The first start
+
+The app gets what is missing, shows it in a small window and in the menu, and
+only then starts the server:
+
+1. It checks Windows 11, the NVIDIA driver (580 or newer) and 5 GB of free disk.
+2. It downloads NVIDIA's TensorRT 11.3.0.99: from the wheel on pypi.nvidia.com
+   only the files for this GPU, with HTTP range requests. It asks
+   `nvidia-smi` for the GPU's compute capability: 7.5 is GTX 16 and RTX 20,
+   8.6 is RTX 30, 8.9 is RTX 40, 12.0 is RTX 50. Each file gets its name only
+   after its sha256 was right. A download that stopped goes on where it was.
+3. It asks the server for the default model (`prepare`), if no other model was
+   picked before. The server downloads it, checks it and prepares it on the GPU.
+
+The files' places in the wheel, their sha256 and the default model are at the
+top of the class `Setup` in `JetlinkTray.cs`. NVIDIA signs the DLLs after it
+writes the wheel's own list (RECORD), so the sha256 there are other ones.
+
+All data is in `%LOCALAPPDATA%\Jetlink`; TensorRT in `tensorrt\11.3.0.99`. If
+there is a folder `lib\tensorrt` beside the app's folder `bin`, the app uses
+that one and downloads none.
+
+`JetlinkTray.exe --quit` asks the running app to stop the server and to end. It
+ends with 0 when none runs any more, and with 1 after 15 seconds.
+
+## The server
+
+The app runs `jetlink-server serve --usb --status-port 5600 --web-auth <file> --tensorrt-libs <folder>`
 and reads `/events` on 127.0.0.1 ([protocol](../../docs/control-protocol.md)).
 The server makes the page's password at the first start; **Show status page
 password** shows it, with a button to copy it. If you change it on the page, the app cannot sign in any

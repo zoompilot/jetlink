@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
@@ -26,8 +27,9 @@ static class Tests {
     folder = Path.Combine(Path.GetTempPath(), "jetlink tray tests " + Guid.NewGuid().ToString("N"));
     Directory.CreateDirectory(folder);
     Log.File = Path.Combine(folder, "tests.log");
+    UsedBefore(folder);
     try {
-      foreach (Action test in args.Length == 2 && args[1] == "real" ? new Action[] { RealServer } : new Action[] { Colours, StaleData, BadEvents, Delays, LogLimit, CopyPassword, Names, ServeCrashStop, ModelChanges, Freeze, Unplug, Deaf, WrongPassword, CannotStart, App }) {
+      foreach (Action test in args.Length == 2 && args[1] == "real" ? new Action[] { RealServer } : new Action[] { Colours, StaleData, BadEvents, Delays, LogLimit, CopyPassword, Names, NeedsModel, Computer, Download, DownloadFails, CopyOld, Window, FirstStart, FirstStartFails, ServeCrashStop, ModelChanges, Freeze, Unplug, Deaf, WrongPassword, CannotStart, App, AskedToQuit }) {
         Console.WriteLine(test.Method.Name);
         test();
       }
@@ -187,7 +189,327 @@ static class Tests {
     Check("no exception " + error, error == null);
   }
 
+  // The setup, with a wheel of small files on localhost.
+
+  /// A folder of data that has had a model, not the default one.
+  static void UsedBefore(string data) {
+    Directory.CreateDirectory(data);
+    File.WriteAllText(Path.Combine(data, "last-loaded.json"), "{\"sha256\":\"" + new string('1', 64) + "\",\"frame_skip\":4}");
+  }
+
+  static string NewFolder(string name) { return Directory.CreateDirectory(Path.Combine(folder, name)).FullName; }
+
+  /// Serves `Data` in ranges, as pypi.nvidia.com does.
+  sealed class WheelServer {
+    public byte[] Data;
+    /// Closes each connection after so many bytes; how many bytes went out; the first byte of each request.
+    public volatile int BreakAfter = int.MaxValue;
+    public volatile bool NoRanges, Silent;
+    public long Sent;
+    public readonly List<long> Asked = new List<long>();
+    public readonly string Url;
+
+    public WheelServer() {
+      var listener = new TcpListener(IPAddress.Loopback, 0);
+      listener.Start();
+      Url = "http://127.0.0.1:" + ((IPEndPoint)listener.LocalEndpoint).Port + "/x.whl";
+      new Thread(() => {
+        while (true) {
+          TcpClient client = listener.AcceptTcpClient();
+          new Thread(() => {
+            try { Answer(client); } catch (IOException) { Console.WriteLine("  (the client closed the download)"); } finally { client.Close(); }
+          }) { IsBackground = true }.Start();
+        }
+      }) { IsBackground = true }.Start();
+    }
+
+    void Answer(TcpClient client) {
+      Stream stream = client.GetStream();
+      var reader = new StreamReader(stream);
+      string line;
+      long from = 0, to = Data.Length - 1;
+      while (!string.IsNullOrEmpty(line = reader.ReadLine()))
+        if (line.StartsWith("Range: bytes=")) {
+          string[] ends = line.Substring(13).Split('-');
+          from = long.Parse(ends[0]);
+          to = long.Parse(ends[1]);
+        }
+      lock (Asked) Asked.Add(from);
+      if (NoRanges) from = 0;
+      byte[] head = Encoding.ASCII.GetBytes((NoRanges ? "HTTP/1.1 200 OK\r\n" : "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes " + from + "-" + to + "/" + Data.Length + "\r\n")
+        + "Content-Length: " + (to - from + 1) + "\r\nConnection: close\r\n\r\n");
+      stream.Write(head, 0, head.Length);
+      int n = (int)Math.Min(BreakAfter, to - from + 1);
+      if (Silent) n = 1000;
+      stream.Write(Data, (int)from, n);
+      Interlocked.Add(ref Sent, n);
+      if (Silent) Thread.Sleep(20000);
+    }
+  }
+
+  static readonly byte[][] contents = new[] { 2000000, 100, 700000, 600000 }.Select((size, seed) => {
+    var bytes = new byte[size];
+    new Random(seed).NextBytes(bytes);
+    return bytes;
+  }).ToArray();
+
+  static string Sha(byte[] bytes) { using (SHA256 hash = SHA256.Create()) return string.Concat(hash.ComputeHash(bytes).Select(b => b.ToString("x2"))); }
+
+  /// Two files for every GPU, and one each for two generations.
+  static Setup WheelSetup(string data, WheelServer server) {
+    var wheel = new MemoryStream();
+    var files = new List<WheelFile>();
+    foreach (byte[] content in contents) {
+      wheel.Write(new byte[77], 0, 77);
+      long offset = wheel.Position;
+      using (var deflate = new DeflateStream(wheel, CompressionMode.Compress, true)) deflate.Write(content, 0, content.Length);
+      files.Add(new WheelFile("file" + files.Count + ".dll", offset, wheel.Position - offset, content.Length, Sha(content)));
+    }
+    if (server.Data == null) server.Data = wheel.ToArray();
+    return new Setup(data, Path.Combine(data, "none")) {
+      Wheel = server.Url, Common = files.Take(2).ToArray(), Generations = new Dictionary<string, WheelFile> { { "8.6", files[2] }, { "12.0", files[3] } },
+      NvidiaSmi = Smi("591.74, 8.6, NVIDIA GeForce RTX 3080"), FreeBytes = () => 100000000000, WindowsBuild = () => 26100, RetrySeconds = 0.05,
+    };
+  }
+
+  /// A stand-in for nvidia-smi.exe.
+  static string Smi(string says, int code = 0) {
+    string path = Path.Combine(folder, "smi " + Guid.NewGuid().ToString("N") + ".cmd");
+    File.WriteAllText(path, "@echo " + says + "\r\n@exit /b " + code + "\r\n");
+    return path;
+  }
+
+  static bool Finished(Setup setup) {
+    setup.Problem = null;
+    // As the supervisor does: it waits for a run that still ends.
+    return Until(() => { if (!setup.Ready && setup.Problem == null) setup.Begin(); return setup.Ready || setup.Problem != null; }, 30);
+  }
+
+  static void Fails(string what, string text, Setup setup) {
+    Check(what + ": " + (Finished(setup) ? setup.Problem : "still runs"), !setup.Ready && setup.Problem != null && setup.Problem.Contains(text));
+  }
+
+  static bool Arrived(Setup setup, params int[] which) {
+    return Directory.GetFiles(setup.Libraries).Select(Path.GetFileName).OrderBy(n => n).SequenceEqual(which.Select(i => "file" + i + ".dll"))
+      && which.All(i => File.ReadAllBytes(Path.Combine(setup.Libraries, "file" + i + ".dll")).SequenceEqual(contents[i]));
+  }
+
+  static void NeedsModel() {
+    string data = NewFolder("needs"), last = Path.Combine(data, "last-loaded.json"), pick = Path.Combine(data, "pick.json");
+    var setup = new Setup(data, data);
+    string ours = "{\"sha256\":\"" + Setup.ModelSha256 + "\"}", other = "{\"sha256\":\"" + new string('2', 64) + "\"}";
+    Check("a new folder", setup.NeedsModel());
+    File.WriteAllText(pick, ours);
+    Check("asked for, never loaded", setup.NeedsModel());
+    File.WriteAllText(pick, "{\"ref\":\"" + Setup.ModelRef + "\"}");
+    Check("the same by its ref", setup.NeedsModel());
+    File.WriteAllText(pick, "{\"ref\":\"" + new string('3', 40) + "\"}");
+    Check("not when the comma picked another", !setup.NeedsModel());
+    File.WriteAllText(pick, other);
+    Check("not when another was picked", !setup.NeedsModel());
+    File.WriteAllText(pick, "{broken");
+    Check("a broken file is no pick", setup.NeedsModel());
+    File.Delete(pick);
+    File.WriteAllText(last, other);
+    Check("not when another was loaded", !setup.NeedsModel());
+    File.WriteAllText(last, ours);
+    Check("loaded once, but its files are gone", setup.NeedsModel());
+    Directory.CreateDirectory(Path.Combine(data, "engines"));
+    File.WriteAllText(Path.Combine(data, "engines", Setup.ModelSha256.Substring(0, 16) + ".trt.plan"), "");
+    Check("not when it is here", !setup.NeedsModel());
+  }
+
+  static void Computer() {
+    var server = new WheelServer();
+    string data = NewFolder("computer");
+    Setup setup = WheelSetup(data, server);
+    setup.WindowsBuild = () => 19045;
+    Fails("Windows 10", "Windows 11", setup);
+    setup.WindowsBuild = () => 26100;
+    setup.NvidiaSmi = Path.Combine(folder, "none.exe");
+    Fails("no driver", "No NVIDIA driver", setup);
+    setup.NvidiaSmi = Smi("572.83, 8.6, NVIDIA GeForce RTX 3080");
+    Fails("old driver", "572.83. Jetlink needs version 580", setup);
+    setup.NvidiaSmi = Smi("No devices were found", 6);
+    Fails("no GPU", "No devices were found", setup);
+    setup.NvidiaSmi = Smi("591.74, 13.0, NVIDIA GeForce RTX 6090");
+    Fails("unknown GPU", "does not know this graphics card: NVIDIA GeForce RTX 6090, compute capability 13.0", setup);
+    setup.NvidiaSmi = Smi("Hello");
+    Fails("unknown answer", "Hello", setup);
+    setup.NvidiaSmi = Smi("580.00, 8.6, NVIDIA GeForce RTX 3080");
+    setup.FreeBytes = () => 4900000000;
+    Fails("disk almost full", "needs 5 GB on ", setup);
+    Check("nothing was downloaded", server.Asked.Count == 0 && !Directory.Exists(setup.Libraries));
+    Check("the real Windows and disk can be asked", new Setup(data, data).WindowsBuild() > 10000 && new Setup(data, data).FreeBytes() > 0);
+    foreach (WheelFile file in new Setup(data, data).Common.Concat(new Setup(data, data).Generations.Values)) Check(file.Name + " has a sha256 and a place", file.Sha256.Length == 64 && file.Offset + file.Packed < 1954879825);
+  }
+
+  static void Download() {
+    var server = new WheelServer();
+    string data = NewFolder("download");
+    Setup setup = WheelSetup(data, server);
+    Check("three files, only this GPU's: " + setup.Problem, Finished(setup) && setup.Ready && Arrived(setup, 0, 1, 2));
+    Check("one request each", server.Asked.Count == 3);
+    setup = WheelSetup(data, server);
+    setup.Wheel = "http://127.0.0.1:" + FreePort() + "/";
+    Check("a second start uses no network", Finished(setup) && setup.Ready && !setup.Working && server.Asked.Count == 3);
+    setup.Ready = false;
+    setup.NvidiaSmi = Path.Combine(folder, "none.exe");
+    Check("and goes on when the GPU does not answer", Finished(setup) && setup.Ready && Count("going on with the TensorRT files") == 1);
+    setup = WheelSetup(data, server);
+    setup.NvidiaSmi = Smi("591.74, 12.0, NVIDIA GeForce RTX 5080");
+    Check("another GPU gets its file", Finished(setup) && setup.Ready && Arrived(setup, 0, 1, 2, 3) && server.Asked.Count == 4);
+
+    server = new WheelServer { BreakAfter = 300000 };
+    setup = WheelSetup(NewFolder("breaks"), server);
+    Check("goes on after each break: " + setup.Problem, Finished(setup) && setup.Ready && Arrived(setup, 0, 1, 2));
+    Check("no byte twice, " + server.Asked.Count + " requests", server.Asked.Count > 8 && server.Sent == setup.Common.Sum(f => f.Packed) + setup.Generations["8.6"].Packed);
+  }
+
+  static void DownloadFails() {
+    var server = new WheelServer { BreakAfter = 0 };
+    Setup setup = WheelSetup(NewFolder("no network"), server);
+    string url = setup.Wheel;
+    setup.Wheel = "http://127.0.0.1:" + FreePort() + "/";
+    Fails("no network", "Check the internet connection", setup);
+    setup.Wheel = url;
+    Fails("a dead line", "The connection was closed", setup);
+    server.BreakAfter = int.MaxValue;
+    server.Silent = true;
+    setup.Problem = null;
+    setup.Begin();
+    string packed = Path.Combine(setup.Libraries, "file0.dll.packed.part");
+    Check("shows how far", Until(() => setup.Progress > 0, 10) && setup.Step.Contains("NVIDIA") && setup.Detail.EndsWith(" MB"));
+    setup.Cancel();
+    Check("cancel ends it at once", Until(() => !setup.Working, 3) && setup.Problem == null && !setup.Ready);
+    Check("and keeps what came", new FileInfo(packed).Length == 1000);
+    server.Silent = false;
+    lock (server.Asked) server.Asked.Clear();
+    Check("the next try goes on there", Finished(setup) && setup.Ready && Arrived(setup, 0, 1, 2) && server.Asked[0] == setup.Common[0].Offset + 1000);
+
+    server = new WheelServer();
+    setup = WheelSetup(NewFolder("wrong"), server);
+    byte[] right = server.Data;
+    server.Data = right.ToArray();
+    server.Data[setup.Common[0].Offset + 1000] ^= 1;
+    Fails("a changed byte", "is not the file that Jetlink expects", setup);
+    Check("deleted", Directory.GetFiles(setup.Libraries).Length == 0);
+    server.Data = Enumerable.Repeat((byte)255, right.Length).ToArray();
+    Fails("no zip data", "is not the file that Jetlink expects", setup);
+    server.NoRanges = true;
+    Fails("no ranges", "did not send the part", setup);
+    Check("nothing kept of them", Directory.GetFiles(setup.Libraries).Length == 0);
+    server.NoRanges = false;
+    server.Data = right;
+    // A folder with the file's name: Windows refuses to write it.
+    Directory.CreateDirectory(Path.Combine(setup.Libraries, "file1.dll.packed.part"));
+    Fails("no permission to write", "denied", setup);
+    Directory.Delete(Path.Combine(setup.Libraries, "file1.dll.packed.part"));
+    Check("and then it works", Finished(setup) && setup.Ready && Arrived(setup, 0, 1, 2));
+  }
+
+  static void CopyOld() {
+    string old = NewFolder("old"), from = Path.Combine(old, "data", "jetlink"), data = NewFolder("new data");
+    Directory.CreateDirectory(Path.Combine(from, "models"));
+    Directory.CreateDirectory(Path.Combine(from, "engines", "tmp1"));
+    foreach (string name in new[] { "models\\a.onnx", "engines\\a.plan", "engines\\a.json", "engines\\b.plan.part", "web-auth.json", "web-password.bin", "tray.log" }) File.WriteAllText(Path.Combine(from, name), name);
+    UsedBefore(from);
+    File.WriteAllText(Path.Combine(from, "pick.json"), "{}");
+    File.WriteAllText(Path.Combine(data, "pick.json"), "{\"sha256\":\"" + Setup.ModelSha256 + "\"}");
+    Func<string, string[]> list = d => Directory.GetFiles(d, "*", SearchOption.AllDirectories).Select(f => f.Substring(d.Length + 1)).OrderBy(f => f, StringComparer.Ordinal).ToArray();
+    string[] before = list(from);
+    Check("finds the data", Setup.OldData(old, data) == from && Setup.OldData(from, data) == from);
+    Check("not in its own folder", Setup.OldData(from, from) == null);
+    Check("nor in any other", Setup.OldData(NewFolder("empty"), data) == null);
+    var setup = new Setup(data, data);
+    setup.CopyFrom(from);
+    setup.FreeBytes = () => 3;
+    Fails("no room", "not enough free disk space", setup);
+    Check("nothing half done", list(data).SequenceEqual(new[] { "pick.json" }) && setup.NeedsModel());
+    setup.FreeBytes = () => 1000000;
+    Check("copied: " + setup.Problem, Finished(setup) && setup.Ready && !setup.NeedsModel());
+    Check("only the models: " + string.Join(" ", list(data)), list(data).SequenceEqual(new[] { "engines\\a.json", "engines\\a.plan", "last-loaded.json", "models\\a.onnx", "pick.json" }));
+    Check("whole", File.ReadAllText(Path.Combine(data, "models", "a.onnx")) == "models\\a.onnx" && File.ReadAllText(Path.Combine(data, "pick.json")) == "{}");
+    Check("the old folder is as it was", list(from).SequenceEqual(before));
+  }
+
+  static void Window() {
+    Exception error = null;
+    var thread = new Thread(() => {
+      try {
+        string did = "";
+        using (var window = new SetupWindow(() => did += "cancel ", () => did += "again ", () => did += "copy")) {
+          window.Show();
+          window.Tell(new State(Light.Yellow, "Downloading", "1 of 2 MB"), 0.5);
+          Check("shows the step", window.Said.Text == "Downloading" && window.How.Text == "1 of 2 MB");
+          window.Main.PerformClick();
+          window.Tell(new State(Light.Yellow, "Asking"), double.NaN);
+          window.Tell(new State(Light.Red, "Setup stopped", "why"), double.NaN);
+          Check("and a failure", window.How.Text == "why" && window.Main.Text == "Try again");
+          window.Main.PerformClick();
+          window.Old.PerformClick();
+          Check("the buttons work: " + did, did == "cancel again copy");
+        }
+        using (var window = new SetupWindow(null, null, null)) {
+          window.Show();
+          Check("no copy when there is a model", !window.Old.Visible);
+        }
+      } catch (Exception e) { error = e; }
+    });
+    thread.SetApartmentState(ApartmentState.STA);
+    thread.Start();
+    thread.Join();
+    Check("no exception " + error, error == null);
+  }
+
   // The real processes, with the fake server.
+
+  static void FirstStart() {
+    int asked = Count("fake: asked for a model");
+    string data = NewFolder("first");
+    var server = new WheelServer { Silent = true };
+    Setup setup = WheelSetup(data, server);
+    Supervisor s = Run("first", null, 0, setup);
+    Check("first TensorRT", Becomes(s, Light.Yellow, "Downloading TensorRT from NVIDIA. 0 of 3 MB", 10) && s.SettingUp && Fakes().Length == 0);
+    s.Stop();
+    s.Tick();
+    Check("cancel", s.State().Light == Light.Grey && !s.SettingUp);
+    server.Silent = false;
+    s.Start();
+    Check("then the model", Becomes(s, Light.Yellow, "Downloading the model. Impala Model v1.3 (December 17, 2026), 300 of 764 MB", 30) && s.SettingUp && s.Progress > 0.3 && s.Progress < 0.5);
+    Check("then its preparation", Becomes(s, Light.Yellow, "Preparing model", 10) && s.SettingUp && s.Progress == 0.5);
+    Check("then it waits for the comma", Becomes(s, Light.Yellow, "Waiting for the comma", 10) && !s.SettingUp);
+    Check("asked once", Count("fake: asked for a model") == asked + 1);
+    s.StopAndWait();
+    // The real server writes this file.
+    UsedBefore(data);
+    setup = WheelSetup(data, server);
+    setup.Wheel = "http://127.0.0.1:" + FreePort() + "/";
+    s = Run("serve", null, 0, setup);
+    bool window = false;
+    Check("the second start goes straight to work, with no network", Until(() => { window |= s.SettingUp; return s.State().Light == Light.Green; }, 20, s) && !window);
+    Check("and asks for no model", Count("fake: asked for a model") == asked + 1);
+    s.StopAndWait();
+  }
+
+  static void FirstStartFails() {
+    Setup setup = WheelSetup(NewFolder("first fails"), new WheelServer());
+    string smi = setup.NvidiaSmi;
+    setup.NvidiaSmi = Path.Combine(folder, "none.exe");
+    Supervisor s = Run("nomodel", null, 0, setup);
+    Check("no driver", Becomes(s, Light.Red, "Setup stopped. No NVIDIA driver", 10) && s.SettingUp && !s.Wanted && Fakes().Length == 0);
+    Check("waits for the user", !Until(() => setup.Working, 1, s));
+    setup.NvidiaSmi = smi;
+    s.TryAgain();
+    Check("the server has no such model, and says why", Becomes(s, Light.Red, "not in the model index", 30) && s.State().Detail.Contains("no network") && s.SettingUp);
+    Environment.SetEnvironmentVariable("JETLINK_FAKE", "broken");
+    s.TryAgain();
+    Check("the download fails", Becomes(s, Light.Red, "the line is dead", 30) && s.SettingUp);
+    Environment.SetEnvironmentVariable("JETLINK_FAKE", "first");
+    s.TryAgain();
+    Check("and works the next time", Becomes(s, Light.Yellow, "Waiting for the comma", 30) && !s.SettingUp);
+    s.StopAndWait();
+  }
 
   static int FreePort() {
     var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -197,10 +519,10 @@ static class Tests {
     return port;
   }
 
-  static Supervisor Run(string mode, string exe = null, int port = 0) {
+  static Supervisor Run(string mode, string exe = null, int port = 0, Setup setup = null) {
     Environment.SetEnvironmentVariable("JETLINK_FAKE", mode);
     balloons.Clear();
-    var supervisor = new Supervisor(exe ?? fake, folder, port == 0 ? FreePort() : port, balloons.Add);
+    var supervisor = new Supervisor(exe ?? fake, folder, port == 0 ? FreePort() : port, balloons.Add, setup ?? new Setup(folder, folder));
     supervisor.Start();
     return supervisor;
   }
@@ -331,6 +653,37 @@ static class Tests {
     s.StopAndWait();
   }
 
+  /// The app takes a folder lib\tensorrt beside its own as TensorRT and downloads none.
+  static void HaveTensorRT() { Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(fake)), "lib", "tensorrt")); }
+
+  static Process StartApp(string exe, string arguments = "") { return Process.Start(new ProcessStartInfo(exe, arguments) { UseShellExecute = false }); }
+
+  /// The first start of the app itself, then --quit.
+  static void AskedToQuit() {
+    string data = NewFolder("app"), exe = Path.Combine(Path.GetDirectoryName(fake), "JetlinkTray.exe"), log = Path.Combine(data, "Jetlink", "tray.log");
+    Environment.SetEnvironmentVariable("JETLINK_FAKE", "first");
+    Environment.SetEnvironmentVariable("LOCALAPPDATA", data);
+    HaveTensorRT();
+    using (Process app = StartApp(exe)) {
+      Check("a first start shows the window", Until(() => { app.Refresh(); return app.MainWindowTitle == "Jetlink setup"; }, 20));
+      Check("until the model is ready", Until(() => Count("state: Yellow, Waiting for the comma", log) == 1, 30) && Until(() => { app.Refresh(); return app.MainWindowTitle != "Jetlink setup"; }, 5));
+      using (Process second = StartApp(exe)) {
+        Until(() => { second.Refresh(); return second.MainWindowTitle == "Jetlink"; }, 15);
+        using (Process quit = StartApp(exe, "--quit")) Check("--quit ends with 0", quit.WaitForExit(16000) && quit.ExitCode == 0);
+        Check("the app ended itself, and its server", app.HasExited && app.ExitCode == 0 && second.HasExited && Fakes().Length == 0);
+      }
+      Check("cleanly", Count("asked to quit", log) == 1 && Count("fake: clean stop", log) == 1 && Count("tray ended", log) == 1);
+    }
+    using (Process quit = StartApp(exe, "--quit")) Check("--quit with none is 0 at once", quit.WaitForExit(5000) && quit.ExitCode == 0);
+    string deaf = Path.Combine(data, "JetlinkTray.exe");
+    File.Copy(Path.Combine(Environment.SystemDirectory, "ping.exe"), deaf);
+    using (Process other = Process.Start(new ProcessStartInfo(deaf, "-n 60 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true }))
+    using (Process quit = StartApp(exe, "--quit")) {
+      Check("--quit with one that stays is 1 after 15 s", !quit.WaitForExit(12000) && quit.WaitForExit(8000) && quit.ExitCode == 1 && Count("Jetlink still runs", log) == 1);
+      other.Kill();
+    }
+  }
+
   static void Quit(Process app) {
     const uint WmQuit = 0x12;
     ProcessThread main = app.Threads.Cast<ProcessThread>().OrderBy(t => t.StartTime).First();
@@ -341,6 +694,8 @@ static class Tests {
   static void RealServer() {
     Environment.SetEnvironmentVariable("LOCALAPPDATA", folder);
     string exe = Path.Combine(Path.GetDirectoryName(fake), "JetlinkTray.exe"), log = Path.Combine(folder, "Jetlink", "tray.log");
+    UsedBefore(Path.GetDirectoryName(log));
+    HaveTensorRT();
     using (Process app = Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false })) {
       Check("yellow, waiting for the comma", Until(() => File.Exists(log) && Count("state: Yellow, Waiting for the comma", log) == 1, 60));
       Thread.Sleep(5000);
@@ -360,6 +715,8 @@ static class Tests {
     Environment.SetEnvironmentVariable("JETLINK_FAKE", "serve");
     Environment.SetEnvironmentVariable("LOCALAPPDATA", folder);
     string exe = Path.Combine(Path.GetDirectoryName(fake), "JetlinkTray.exe"), log = Path.Combine(folder, "Jetlink", "tray.log");
+    UsedBefore(Path.GetDirectoryName(log));
+    HaveTensorRT();
     Func<int, bool> green = n => Until(() => File.Exists(log) && Count("state: Green", log) >= n, 30);
 
     using (Process app = Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false })) {

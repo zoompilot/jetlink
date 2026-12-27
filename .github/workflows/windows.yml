@@ -6,7 +6,7 @@ name: Windows
 
 on:
   push:
-    branches: [windows, windows-all]
+    branches: [windows, windows-all, windows-setup-firstrun]
     paths:
       - "JetlinkKit/**"
       - "windows/**"

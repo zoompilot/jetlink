@@ -5,7 +5,9 @@
 //   deaf     serve, but ignores Ctrl+C
 //   unplug   serve, and the comma goes after 3 s
 //   models   serve, and the model changes after 8 s and 16 s; the list does not have the last
-// It has the list of models in the tour and in "models", else no network for it.
+//   first    no model until it is asked to prepare one: downloads it, prepares it, then serve
+//   nomodel  first, but it knows no model; broken: first, but the download fails
+// It has the list of models in the tour, "models", "first" and "broken", else no network for it.
 using System;
 using System.Globalization;
 using System.IO;
@@ -20,6 +22,8 @@ static class FakeServer {
   static readonly string cookie = "jetlink_session=" + Guid.NewGuid().ToString("N");
   static string password;
   static volatile int catalogs;
+  static volatile string prepared;
+  static DateTime preparedAt;
 
   static int Main(string[] args) {
     string file = Option(args, "--file"), auth = Option(args, "--web-auth");
@@ -31,6 +35,10 @@ static class FakeServer {
     }
     if (args[0] != "serve" || Array.IndexOf(args, "--usb") < 0) {
       Console.Error.WriteLine("unexpected arguments: " + string.Join(" ", args));
+      return 1;
+    }
+    if (!Directory.Exists(Option(args, "--tensorrt-libs"))) {
+      Console.Error.WriteLine("no folder for TensorRT");
       return 1;
     }
     password = File.ReadAllText(auth);
@@ -72,10 +80,23 @@ static class FakeServer {
       bool right = Posted(reader, headers) == "{\"password\":\"" + password + "\"}";
       Send(stream, right ? "200 OK" : "401 Unauthorized", right ? "Set-Cookie: " + cookie + "; Path=/; HttpOnly\r\n" : "", "{}");
     } else if (first.StartsWith("POST /api/command ")) {
-      bool right = Posted(reader, headers) == "{\"cmd\":\"catalog\"}" && headers.Contains("Cookie: " + cookie + "\n");
-      Console.Error.WriteLine(right ? "fake: asked for the list" : "fake: refused a command");
-      if (right) catalogs++;
-      Send(stream, right ? "200 OK" : "403 Forbidden", "", "{}");
+      string command = Posted(reader, headers) ?? "";
+      const string prepare = "{\"cmd\":\"prepare\",\"sha256\":\"";
+      bool signedIn = headers.Contains("Cookie: " + cookie + "\n"), list = command == "{\"cmd\":\"catalog\"}";
+      if (signedIn && command.StartsWith(prepare) && mode == "nomodel") {
+        Send(stream, "409 Conflict", "", "{\"ok\":false,\"error\":\"it is not in the model index\"}");
+      } else if (signedIn && (list || command.StartsWith(prepare))) {
+        Console.Error.WriteLine(list ? "fake: asked for the list" : "fake: asked for a model");
+        if (list) catalogs++;
+        else {
+          preparedAt = DateTime.UtcNow;
+          prepared = command.Substring(prepare.Length, 64);
+        }
+        Send(stream, "200 OK", "", "{}");
+      } else {
+        Console.Error.WriteLine("fake: refused a command");
+        Send(stream, "403 Forbidden", "", "{}");
+      }
     } else if (first.StartsWith("GET /events ")) {
       if (headers.Contains("Cookie: " + cookie + "\n")) Events(stream); else Send(stream, "401 Unauthorized", "", "{}");
     } else {
@@ -117,6 +138,23 @@ static class FakeServer {
     Stats(stream, "17.4", 0, 60);
     string before = "";
     int listed = 0;
+    while (mode == "first" || mode == "nomodel" || mode == "broken") {
+      if (listed != catalogs) {
+        listed = catalogs;
+        Event(stream, "catalog", mode == "nomodel" ? "\"error\":\"no network\",\"models\":[]" : "\"error\":null,\"models\":[]");
+      }
+      double p = prepared == null ? -1 : (DateTime.UtcNow - preparedAt).TotalSeconds;
+      string model = "\"sha256\":\"" + prepared + "\"";
+      if (p >= 0 && p < 3) Event(stream, "download", model + ",\"state\":\"progress\",\"bytes\":300000000,\"total\":764143646");
+      if (p >= 3 && mode == "broken") Event(stream, "download", model + ",\"state\":\"failed\",\"detail\":\"the line is dead\"");
+      else if (p >= 3 && p < 6) Event(stream, "engine", model + ",\"state\":\"building\",\"frac\":0.5");
+      else if (p >= 6) {
+        Event(stream, "engine", model + ",\"state\":\"ready\"");
+        Event(stream, "link", "\"state\":\"waiting\"");
+      }
+      Thread.Sleep(1000);
+      if (p < 0) Write(stream, ": keepalive\n\n");
+    }
     while (true) {
       double s = (DateTime.UtcNow - started).TotalSeconds;
       bool tour = mode == "tour";

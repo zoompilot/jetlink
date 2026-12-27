@@ -6,27 +6,26 @@ Needs Windows 11, 64-bit, an NVIDIA GPU (RTX 20 series or newer) with driver
 signed. If Windows or the PC's security software refuses one, stop and ask who
 manages the PC.
 
-1. FILES TO ADD (not in this zip)
+1. START
 
-   a. NVIDIA's TensorRT 11.3.0.99. Make the folder lib\tensorrt here, beside
-      bin, and copy these files into it:
-          nvinfer_11.dll
-          nvinfer_plugin_11.dll
-          nvonnxparser_11.dll
-          nvinfer_builder_resource_sm86_11.dll   (RTX 30 series; other GPUs have another number)
-      From: the folder server\lib\tensorrt of the earlier server test, or
-      NVIDIA's Python package tensorrt_cu13_libs 11.3.0.99 for win_amd64 (a
-      .whl file is a zip).
+   Start bin\JetlinkTray.exe. Leave it in bin: it needs the files beside it.
+   The first start needs the internet and 5 GB of free disk. It opens a small
+   window and then does this by itself:
+      - it checks Windows, the NVIDIA driver and the disk
+      - it downloads TensorRT for your graphics card from NVIDIA (0.3 to 0.5 GB)
+      - it downloads the driving model (0.8 GB)
+      - it prepares the model on the graphics card (some minutes)
+   If a TensorRT download stops, Try again goes on where it stopped. A model
+   download begins again. Later starts need no internet and open no window.
 
-   b. The model and its plan, so the first start does not build for minutes.
-      Copy from the folder "cache" of the earlier server test to
-      %LOCALAPPDATA%\jetlink (paste that into Explorer's address bar; make the
-      folder if it is not there):
-          engines            (the .plan and its .json)
-          models             (the .onnx)
-          last-loaded.json   (so the model loads at the start)
-      A plan works only with the same GPU and the same TensorRT. Without one
-      the server builds it when the comma asks for the model.
+   If you have an older Jetlink folder, use the button "Copy from an older
+   Jetlink folder" in that window. It copies the models. The older folder stays
+   as it is.
+
+   Everything it downloads, the settings and the log are in
+   %LOCALAPPDATA%\Jetlink. NVIDIA's license is there too, beside its files:
+   tensorrt\11.3.0.99\LICENSE.txt. An update of the programs does not download
+   them again.
 
 2. THE USB DRIVER (once, needs an administrator)
 
@@ -36,16 +35,14 @@ manages the PC.
    To undo it: Device Manager, the jetlink device, Uninstall device, and tick
    the box that deletes the driver.
 
-3. START
+3. THE ICON
 
-   Start bin\JetlinkTray.exe. Leave it in bin: it needs the files beside it.
    Its icon is in the taskbar's corner:
       yellow   starting, loading the model, or waiting for the comma
       green    frames arrive and are on time
       red      a problem; the menu says which (right-click)
    No driver, or another program using the comma: red, "The comma cannot be
-   opened". "The server stopped by itself": Open log says why; most often
-   lib\tensorrt or the NVIDIA driver is missing.
+   opened". "The server stopped by itself": Open log says why.
 
    Windows' firewall may ask about jetlink-server the first time. Cancel is
    right: the status page then opens on this PC only, and USB does not need it.
