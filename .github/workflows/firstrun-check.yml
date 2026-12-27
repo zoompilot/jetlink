@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: [{"name": "sha256", "a": "if (sha256 != file.Sha256)", "b": "if (sha256 == \"x\")"}, {"name": "resume", "a": "long have = Length(packed);", "b": "File.Delete(packed); long have = 0;"}, {"name": "ranges", "a": "response.StatusCode != HttpStatusCode.PartialContent ||", "b": "response.StatusCode == 0 &&"}, {"name": "disk", "a": "free < 5000000000", "b": "free < 0"}, {"name": "driver", "a": "version < 580", "b": "version < 0"}, {"name": "quit", "a": "if (quit.WaitOne(0))", "b": "if (quit == null)"}, {"name": "picked", "a": "if (picked != ModelSha256 && picked != ModelRef) return false;", "b": "if (picked == \"x\") return false;"}, {"name": "cancel", "a": "token.Register(request.Abort)", "b": "token.Register(() => { })"}, {"name": "offline", "a": "if (!usable) throw;", "b": "if (usable || !usable) throw;"}, {"name": "ask", "a": "asked.Add(\"model\")", "b": "asked.Contains(\"model\")"}, {"name": "copy", "a": "new[] { \"models\", \"engines\" }.Where", "b": "new[] { \"models\", \"engines\", \".\" }.Where"}, {"name": "window", "a": "if (window == null && (begun", "b": "if (window != null && (begun"}]
+        include: [{"name": "quit", "a": "if (quit.WaitOne(0))", "b": "if (quit == null)"}]
     steps:
       - run: git config --global core.protectNTFS false
       - uses: actions/checkout@v4

@@ -674,9 +674,23 @@ static class Tests {
         using (Process quit = StartApp(exe, "--quit")) Check("--quit ends with 0", quit.WaitForExit(16000) && quit.ExitCode == 0);
         Check("the app ended itself, and its server", app.HasExited && app.ExitCode == 0 && second.HasExited && Fakes().Length == 0);
       }
+      if (!app.HasExited) app.Kill();
       Check("cleanly", Count("asked to quit", log) == 1 && Count("fake: clean stop", log) == 1 && Count("tray ended", log) == 1);
     }
     using (Process quit = StartApp(exe, "--quit")) Check("--quit with none is 0 at once", quit.WaitForExit(5000) && quit.ExitCode == 0);
+    // In the middle of a download or a preparation, and with a server that does not listen.
+    foreach (string mode in new[] { "first", "deaf" }) {
+      Environment.SetEnvironmentVariable("JETLINK_FAKE", mode);
+      using (Process app = StartApp(exe)) {
+        int before = Count("asked to quit", log);
+        string busy = mode == "first" ? "state: Yellow, Downloading the model" : "state: Green";
+        int seen = Count(busy, log);
+        Until(() => Count(busy, log) > seen, 20);
+        using (Process quit = StartApp(exe, "--quit"))
+          Check("--quit while busy, " + mode, Count(busy, log) > seen && quit.WaitForExit(16000) && quit.ExitCode == 0 && app.HasExited && Fakes().Length == 0 && Count("asked to quit", log) == before + 1);
+        if (!app.HasExited) app.Kill();
+      }
+    }
     string deaf = Path.Combine(data, "JetlinkTray.exe");
     File.Copy(Path.Combine(Environment.SystemDirectory, "ping.exe"), deaf);
     using (Process other = Process.Start(new ProcessStartInfo(deaf, "-n 60 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true }))
