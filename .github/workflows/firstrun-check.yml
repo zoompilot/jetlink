@@ -1,0 +1,55 @@
+name: First start check
+on:
+  push:
+    branches: [windows-setup-firstrun]
+permissions: {contents: read, actions: read}
+jobs:
+  real:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - run: git config --global core.protectNTFS false
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false, sparse-checkout: windows}
+      - run: windows\tray\build.cmd
+        shell: cmd
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: {name: Jetlink-Windows-x86_64, path: dist, run-id: 51924250492, github-token: "${{ github.token }}"}
+      - name: The real first start, with a stand-in for the GPU
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = 'dist\Jetlink\bin'
+          Copy-Item windows\tray\out\JetlinkTray.exe $bin -Force
+          curl.exe -fsSL -o ort.zip https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.29.0/microsoft.ml.onnxruntime.1.29.0.nupkg
+          Expand-Archive ort.zip ort
+          Copy-Item ort\runtimes\win-x64\native\onnxruntime.dll $bin
+          Set-Content smi.cs 'class P { static void Main() { System.Console.WriteLine("591.74, 7.5, A\n591.74, 8.6, B\n591.74, 8.9, C\n591.74, 12.0, D"); } }'
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo "/out:$env:WINDIR\System32\nvidia-smi.exe" smi.cs
+          $log = "$env:LOCALAPPDATA\Jetlink\tray.log"
+          foreach ($try in 1, 2) {
+            $app = Start-Process "$bin\JetlinkTray.exe" -PassThru
+            $end = (Get-Date).AddMinutes(18)
+            do {
+              Start-Sleep 1
+              $text = if (Test-Path $log) { Get-Content $log -Raw } else { '' }
+              $n = ([regex]::Matches($text, 'state: Yellow, Waiting for the comma')).Count
+              if ($try -eq 1 -and -not $script:shot -and $text -match 'state: Yellow, Downloading TensorRT') {
+                Start-Sleep 4; $script:shot = $true
+                Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+                $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+                $p = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+                [System.Drawing.Graphics]::FromImage($p).CopyFromScreen(0, 0, 0, 0, $p.Size)
+                $p.Save("$pwd\window.png")
+              }
+            } until ($n -ge $try -or $text -match 'state: Red' -or (Get-Date) -gt $end)
+            $quit = Start-Process "$bin\JetlinkTray.exe" '--quit' -PassThru -Wait
+            "try ${try}: waiting $n, quit $($quit.ExitCode), app gone $($app.HasExited)"
+            Get-Content $log -Tail 80
+          }
+          Get-ChildItem "$env:LOCALAPPDATA\Jetlink" -Recurse -File | Select-Object Length, FullName | Format-Table -AutoSize -Wrap
+          Get-ChildItem "$env:LOCALAPPDATA\Jetlink\tensorrt" -Recurse -Filter *.dll | Get-AuthenticodeSignature | Format-Table Status, Path
+          if ($n -lt 2) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: window, path: window.png}

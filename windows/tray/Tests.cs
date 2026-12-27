@@ -29,7 +29,7 @@ static class Tests {
     Log.File = Path.Combine(folder, "tests.log");
     UsedBefore(folder);
     try {
-      foreach (Action test in args.Length == 2 && args[1] == "real" ? new Action[] { RealServer } : new Action[] { Colours, StaleData, BadEvents, Delays, LogLimit, CopyPassword, Names, NeedsModel, Computer, Download, DownloadFails, CopyOld, Window, FirstStart, FirstStartFails, ServeCrashStop, ModelChanges, Freeze, Unplug, Deaf, WrongPassword, CannotStart, App, AskedToQuit }) {
+      foreach (Action test in args.Length == 2 && args[1] == "real" ? new Action[] { RealServer } : new Action[] { Colours, StaleData, BadEvents, Delays, LogLimit, CopyPassword, Names, NeedsModel, Computer, Download, DownloadFails, CopyOld, Window, ServeCrashStop, ModelChanges, Freeze, Unplug, Deaf, WrongPassword, FirstStart, FirstStartFails, CannotStart, App, AskedToQuit }) {
         Console.WriteLine(test.Method.Name);
         test();
       }
@@ -545,7 +545,9 @@ static class Tests {
 
   static Process[] Fakes() { return Process.GetProcessesByName("jetlink-server"); }
   static int Count(string text, string file = null) {
-    return File.ReadAllText(file ?? Log.File).Split(new[] { text }, StringSplitOptions.None).Length - 1;
+    // Shared, or the app could not write its log in this moment.
+    using (var reader = new StreamReader(new FileStream(file ?? Log.File, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)))
+      return reader.ReadToEnd().Split(new[] { text }, StringSplitOptions.None).Length - 1;
   }
 
   static void ServeCrashStop() {

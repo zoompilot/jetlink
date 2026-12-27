@@ -37,7 +37,7 @@ manages the PC.
 
 3. THE ICON
 
-   Its icon is in the taskbar's corner:
+   Jetlink's icon is in the taskbar's corner:
       yellow   starting, loading the model, or waiting for the comma
       green    frames arrive and are on time
       red      a problem; the menu says which (right-click)
