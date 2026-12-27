@@ -8,6 +8,8 @@ final class Loaded {
   let spec: ModelSpec
   let engine: any Engine
   let staging: any FrameStaging
+  /// Nil without Quiet Mode.
+  var quiet: QuietRun?
 
   init(sha256: String, spec: ModelSpec, engine: any Engine, staging: any FrameStaging) {
     self.sha256 = sha256
@@ -131,6 +133,8 @@ public final class EngineHost: @unchecked Sendable {
   let hooks: ServerHooks
   /// `hooks.telemetry`, sampled off the frame path.
   let telemetry: TelemetrySampler
+  /// How long a tune's parts take: a test's are shorter.
+  var quietPace = QuietTuner.Pace()
   /// The model picked last, here or on the comma.
   public let picks: PickStore
   /// Downloads a model the comma lacks too; set once, by the control layer,
@@ -192,7 +196,7 @@ public final class EngineHost: @unchecked Sendable {
       let accelerator = loaded.engine.accelerator
       return EngineEvent(
         state: .ready, sha256: loaded.sha256, detail: "", stage: nil, frac: 1, msg: msg, loadOnly: job?.loadOnly ?? false,
-        accelerator: accelerator.isEmpty ? nil : accelerator)
+        accelerator: accelerator.isEmpty ? nil : accelerator, quiet: loaded.quiet?.tune)
     }
     if let job, job.state == .building {
       return EngineEvent(
@@ -416,6 +420,7 @@ public final class EngineHost: @unchecked Sendable {
       let loaded = try Ticker.during(interval: 1, Ticker.paced("warm", "warming up", took: 0, report: progressFn)) {
         try warm(warming, spec: ready)
       }
+      loaded.quiet = try makeQuiet(loaded, entry: entry)
       recordNeuralEngineCopies(entry, before: neuralEngineBefore)
       cache.pruneStale(protect: entry.path)
       engine = nil
@@ -575,6 +580,7 @@ public final class EngineHost: @unchecked Sendable {
     lock.unlock()
     if let old {
       old.engine.close()
+      old.quiet?.end()
       log.info("engine \(old.sha256.prefix(16)) unloaded")
       emit(.engine(snapshot()))
     }
@@ -587,7 +593,7 @@ public final class EngineHost: @unchecked Sendable {
 
   // MARK: talking back
 
-  private var progressFn: ProgressFn {
+  var progressFn: ProgressFn {
     { [weak self] stage, frac, msg in self?.progress(stage, frac, msg) }
   }
 

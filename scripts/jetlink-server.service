@@ -37,7 +37,7 @@ EnvironmentFile=/etc/jetlink/server.env
 # shows in the journal and in `jetlink status` instead of the car being served
 # from the CPU. Four settings are flags or nothing: JETLINK_POWEROFF is --poweroff
 # on a Jetson whose user lets the comma power it off, JETLINK_CLOCK_FLAGS is
-# --clocks on|off --power-mode NAME [--gpu-max MHZ] on a Jetson, and JETLINK_TENSORRT is
+# --clocks on|off --power-mode NAME [--gpu-max MHZ] [--quiet] on a Jetson, and JETLINK_TENSORRT is
 # --tensorrt-libs DIR on a PC, whose TensorRT is its own copy (a Jetson's is
 # JetPack's, on the loader path), and JETLINK_LITERT is --litert-libs DIR
 # where LiteRT runs the model. The web page on the status port asks for

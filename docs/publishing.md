@@ -46,8 +46,9 @@ git push origin v0.7.0
    `scripts/build-linux.sh`.
 4. Check the release page: `Jetlink-0.7.0-macOS.dmg`, `appcast.xml` (the
    Mac app's [update feed](#mac-updates)), `Jetlink-0.7.0-Android.apk`,
-   `SHA256SUMS` (both apps), `jetlink-server-0.7.0-linux-aarch64.tar.gz` and
-   `-linux-x86_64.tar.gz` with their `.sha256`, and notes made of the
+   `SHA256SUMS` (both apps), `jetlink-server-0.7.0-linux-aarch64.tar.gz`,
+   `-linux-aarch64-trt11.tar.gz` (JetPack 7.2.2) and `-linux-x86_64.tar.gz`
+   with their `.sha256`, and notes made of the
    changelog section and the install commands.
 5. The **TestFlight** job starts once the release is out and waits while
    Apple processes the upload, usually 5 to 30 minutes. Then the build is in

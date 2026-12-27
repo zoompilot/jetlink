@@ -24,6 +24,23 @@
       #expect(sample.count == 9)
     }
 
+    @Test("A tune's power: the board's, the GPU's own rail by its label, and every over-current cut")
+    func power() throws {
+      // the bench Jetson's soctherm_oc had no counters to read when captured
+      let now = try #require(TegraTelemetry(root: jetson).power())
+      #expect(abs(now.board - 4.952 * 1.744) < 1e-6 && now.cuts == 0)
+      #expect(abs(try #require(now.gpu) - 4.944 * 0.4) < 1e-6)
+
+      let tree = Tree.jetsonCopy()
+      for (n, count) in [(1, 2), (2, 0), (3, 5)] { tree.write("/sys/class/hwmon/hwmon3/oc\(n)_event_cnt", "\(count)\n") }
+      #expect(TegraTelemetry(root: tree.root).power()?.cuts == 7)
+      // no label names the GPU: the board's alone
+      tree.write("/sys/class/hwmon/hwmon4/in2_label", "VDD_SOC2\n")
+      let unlabelled = try #require(TegraTelemetry(root: tree.root).power())
+      #expect(unlabelled.gpu == nil && unlabelled.board == now.board)
+      #expect(TegraTelemetry(root: Tree().root).power() == nil)
+    }
+
     @Test("The cv zones that cannot be read are listed without a temperature")
     func unreadableZones() {
       let zones = ThermalZone.all(jetson)

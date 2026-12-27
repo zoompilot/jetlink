@@ -19,6 +19,8 @@ public struct ServerHooks: Sendable {
   public var telemetry: @Sendable () -> [String: Any]
   /// "nominal", "fair", "serious" or "critical", for the benchmark's reports.
   public var thermal: @Sendable () -> String
+  /// Quiet Mode, where it is on.
+  public var quiet: QuietHooks?
   /// HELLO_RESP's `sleep_after`, the seconds without a gadget before this host
   /// suspends; 0, it never does, and the comma holds the gadget all park.
   public var sleepAfter: Double
@@ -37,6 +39,7 @@ public struct ServerHooks: Sendable {
   public init(
     telemetry: @escaping @Sendable () -> [String: Any] = { [:] },
     thermal: @escaping @Sendable () -> String = { platformThermal() },
+    quiet: QuietHooks? = nil,
     sleepAfter: Double = 0,
     gadgetIdle: (@Sendable (GadgetIdleEvent) -> Bool)? = nil,
     shutdown: (@Sendable (_ reason: String) -> (@Sendable () -> Void)?)? = nil,
@@ -44,6 +47,7 @@ public struct ServerHooks: Sendable {
   ) {
     self.telemetry = telemetry
     self.thermal = thermal
+    self.quiet = quiet
     self.sleepAfter = sleepAfter
     self.gadgetIdle = gadgetIdle
     self.shutdown = shutdown

@@ -1,4 +1,23 @@
 <!-- Each release: a "Jetlink vX.Y.Z" heading underlined with =, newest first. A release that changes the fork contract ends with a **Forks** group (docs/publishing.md). -->
+Jetlink v0.11.2
+===============
+**Jetson**
+* **JetPack 7.2.2 is supported.** It ships TensorRT 11, and the installer takes the server built for it. Thanks @trung791997!
+* To move from JetPack 7.2.1, update JetPack and then run `jetlink update`. Models are prepared again, once.
+* **GPU speed cap.** A new Performance setting on the web page lowers the GPU's clock for less coil whine. Models run slower with it. Thanks Alex (@alexwhittemore)!
+
+**Android**
+* **The NPU runs on Snapdragon.** Automatic uses it on a Snapdragon 8 Gen 2 or newer. Thanks @trung791997!
+* The USB permission prompt no longer comes back in a loop.
+* LiteRT is updated to 2.4.2. Thanks @tasomaniac!
+
+**iPhone & iPad**
+* **Driving Mode.** A black screen at the lowest brightness, for less heat. Turn it on from Status while a comma is connected. Thanks @moltenglue!
+* The app listens for the comma again every time it comes back from the background. Thanks Tam (@tamcv)!
+
+**Mac, iPhone & iPad**
+* Models take much less memory to load on Neural Engine Only: 114 MB instead of 937 MB on an M1 Pro. Thanks @moltenglue!
+
 Jetlink v0.11.1
 ===============
 **Linux PC**

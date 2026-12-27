@@ -218,19 +218,11 @@ extension Recorded<Event> {
 
     // MARK: through the host
 
-    func request(_ cache: ServerCache) throws -> Request {
-      let model = try Data(contentsOf: TinyModel.stateful)
-      let spec = try tinySpec()
-      let request = try Request(sha256: spec.sha256, nbytes: Int64(model.count), frameSkip: 4)
-      try model.write(to: cache.modelPath(request))
-      return request
-    }
-
     @Test("A stateful model builds, loads, warms into a graph and serves frames; the new plan outlives the prune")
     func serves() throws {
       let backend = try backend()
       let cache = try ServerCache(root: tmp.url, backend: backend)
-      let request = try request(cache)
+      let request = try tinyRequest(cache)
       // plans that look newer than anything built now, as on a Jetson that
       // booted without NTP
       for i in 0..<8 {
@@ -261,7 +253,7 @@ extension Recorded<Event> {
       trt.setBuild(tinyPlanLines)
       let backend = TrtBackend(trt: trt, gpuTiming: true, available: { 1 << 30 })
       let cache = try ServerCache(root: tmp.url, backend: backend)
-      let request = try request(cache)
+      let request = try tinyRequest(cache)
       let host = EngineHost(cache: cache)
       defer { host.close() }
       _ = host.request(request, session: nil)
@@ -277,7 +269,7 @@ extension Recorded<Event> {
     func refusedPlans() throws {
       let backend = try backend()
       let cache = try ServerCache(root: tmp.url, backend: backend)
-      let request = try request(cache)
+      let request = try tinyRequest(cache)
       let plan = cache.entry(request).path
       let built = EngineHost(cache: cache)
       _ = built.request(request, session: nil)
