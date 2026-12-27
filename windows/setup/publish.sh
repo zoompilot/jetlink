@@ -3,6 +3,9 @@
 #   windows/setup/publish.sh <run id>             shows what it would do (dry run)
 #   windows/setup/publish.sh <run id> --publish   does it
 #
+# The version is the Mac's; a fourth number counts our later releases of the same
+# version (WINDOWS_REVISION in .github/workflows/windows.yml).
+#
 # The tag points at the commit that was built. It starts no workflow: release.yml
 # is the only one that listens to tags, and only to "v*". The script looks again
 # after the release.
@@ -28,7 +31,7 @@ gh run download "$run" -R "$REPO" -n Jetlink-Setup -D "$dir"
 grep -q "^[0-9a-f]\{64\}  $FILE\$" "$dir/$FILE.sha256" || die "$FILE.sha256 does not name $FILE"
 sum=$(cut -d' ' -f1 "$dir/$FILE.sha256")
 version=$(tr -d '\r\n' < "$dir/VERSION")
-[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || die "a strange version: $version"
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[1-9][0-9]*)?$ ]] || die "a strange version: $version"
 tag=jetlink-windows-v$version
 
 # matching-refs answers [] for no tag, and fails when it could not look

@@ -60,8 +60,10 @@ Check 'it does not start Jetlink unless told' (-not (Tray))
 
 '--- an update that starts Jetlink'
 Set-Content "$app\bin\old.dll" old
+Set-ItemProperty $entry DisplayVersion "$version-dev.6f0ebc9" # as the test versions were named
 Check 'it ends well' ((Install '/START=1') -eq 0)
 Check 'a file of the old version is gone' (SameFiles)
+Check 'Windows lists it with the new version' ((Get-ItemProperty $entry).DisplayVersion -eq $version)
 Check 'the tray app runs' (Wait { Tray })
 Start-Sleep 5
 $before = (Tray).Id

@@ -21,6 +21,10 @@ permissions:
   contents: read
 
 env:
+  # The version is jetlink/__init__.py's, as on the Mac. For a later Windows
+  # release of the same version, count this up: 1 makes 0.11.2.1. Back to 0
+  # when __version__ changes.
+  WINDOWS_REVISION: "0"
   # The Mac's and Linux's Swift (ci.yml), from swift.org
   SWIFT_VERSION: "6.3.3"
   SWIFT_SHA256: 235626548f249cd516d3d4d90eee980dccad46f3822dac1f8e3119b0fede94b7
@@ -120,7 +124,9 @@ jobs:
 
       - name: Build the server for a PC, with the real TensorRT shim
         run: |
-          version=$(sed -n "s/^__version__ = '\(.*\)'$/\1/p" jetlink/__init__.py)-dev.$(git rev-parse --short HEAD)
+          version=$(sed -n "s/^__version__ = '\(.*\)'$/\1/p" jetlink/__init__.py)
+          test -n "$version"
+          if [[ $WINDOWS_REVISION != 0 ]]; then version+=.$WINDOWS_REVISION; fi
           out=dist/Jetlink
           export JETLINK_TENSORRT=$TRT_HEADERS
           build=(swift build --package-path JetlinkKit --scratch-path build/windows -c release --product jetlink-server -Xcc -I"$ORT/include")
