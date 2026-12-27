@@ -926,7 +926,7 @@ sealed class SetupWindow : Form {
     Said = new Label { AutoSize = true, MinimumSize = new Size(width, 0), MaximumSize = new Size(width, 0), Font = new Font(Font, FontStyle.Bold) };
     bar = new ProgressBar { Width = width, Maximum = 1000 };
     How = new Label { AutoSize = true, MinimumSize = new Size(width, 5 * em), MaximumSize = new Size(width, 0) };
-    var hint = new Label { AutoSize = true, MaximumSize = new Size(width, 0), Text = "The first start downloads about 1.1 GB: TensorRT from NVIDIA, under NVIDIA's license, and the driving model. "
+    var hint = new Label { AutoSize = true, MaximumSize = new Size(width, 0), Text = "The first start downloads more than 1 GB: TensorRT from NVIDIA, under NVIDIA's license, and the driving model. "
       + "Then it prepares the model on your graphics card. That takes some minutes, only once. You can close this window, the setup goes on." };
     Main = new Button { AutoSize = true, Padding = new Padding(em / 2, 0, em / 2, 0) };
     Old = new Button { Text = "Copy from an older Jetlink folder...", AutoSize = true, Padding = Main.Padding, Visible = copyOld != null };
