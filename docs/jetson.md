@@ -9,8 +9,6 @@ Allow about an hour. Set up offroad with the Jetson and comma powered and online
 - A **comma 3X or comma 4** and a **USB 3 A-to-C data cable**.
 - Separate power for the Jetson and comma (the comma cannot power the Jetson).
 
-If your case has a 128×64 SSD1306, you can [set up the optional OLED status display](../contrib/oled/) after installing Jetlink.
-
 ## 1. Choose your power setup
 
 **Recommended: always-on 12 V power with deep sleep.** Use a straight
@@ -110,6 +108,7 @@ Read [daily use](using-jetlink.md) before driving.
 | Icon never turns green (zoompilot) | Run `jetlink status`. Use the Jetson's USB-A port; try another USB 3 data cable. |
 | Jetson will not wake | After a full shutdown, press its power button or reconnect power. Otherwise check **Always on** with `jetlink setup`. |
 | Jetson sleeps while you work on it over SSH | Run `jetlink caffeinate` and keep it running. |
+| A case display stays lit while the Jetson sleeps | Put a script that clears it at `/usr/lib/systemd/system-sleep/jetlink`. Jetlink runs it with `pre suspend` and `post suspend`, for up to 5 seconds each. |
 | Model fails to prepare or keeps disconnecting | Run `jetlink logs`. Check storage space, power, cable, and cooling. |
 
 [More troubleshooting and logs](troubleshooting.md).
