@@ -2601,7 +2601,14 @@ write_env() {
     [ "$GPU_MAX" = full ] || clocks+=" --gpu-max $GPU_MAX"
   fi
   # which then sets them itself, for each model
-  [ "$QUIET" = off ] || clocks+="${clocks:+ }--quiet"
+  if [ "$QUIET" != off ]; then
+    # a server from before Quiet Mode would not start with it
+    if grep -qs -- '--quiet' "$NEW_DIR/$SHARE/systemd/$UNIT.service"; then
+      clocks+="${clocks:+ }--quiet"
+    else
+      note "This server has no Quiet Mode. It stays off until you update."
+    fi
+  fi
   {
     echo "# Written by the Jetlink installer; run it again (jetlink setup) to change these."
     printf 'JETLINK_CACHE_DIR=%q\n' "$CACHE_DIR"

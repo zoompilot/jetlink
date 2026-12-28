@@ -314,7 +314,7 @@ show_on_failure() {
   fi
 }
 
-make_release() {  # make_release TAG VERSION [ASSET]: a tarball per arch with its .sha256, as CI publishes
+make_release() {  # make_release TAG VERSION [ASSET] [SED]: a tarball per arch with its .sha256, as CI publishes, its unit through SED
   local tag=$1 ver=$2 asset=${3:-$2} arch d name
   mkdir -p "/tmp/releases/$tag"
   for arch in aarch64 aarch64-trt11 x86_64; do
@@ -323,7 +323,7 @@ make_release() {  # make_release TAG VERSION [ASSET]: a tarball per arch with it
     ln -s "$SRC/tests/installer/fake.sh" "$d/bin/jetlink-server"
     echo "$ver" >"$d/VERSION"
     cp "$SRC/LICENSE" "$d/"
-    cp "$SRC/scripts/jetlink-server.service" "$d/share/jetlink/systemd/"
+    sed "${4:-}" "$SRC/scripts/jetlink-server.service" >"$d/share/jetlink/systemd/jetlink-server.service"
     cp "$SRC"/scripts/*.rules "$d/share/jetlink/udev/"
     name="jetlink-server-$asset-linux-$arch.tar.gz"
     tar -czf "/tmp/releases/$tag/$name" -C "$d" .
@@ -951,6 +951,17 @@ expect_out "Quiet Mode  on"
 run_installer curl '' --update
 expect_rc 0
 expect_in /etc/jetlink/install.conf "JETLINK_QUIET=on"
+expect_in /etc/jetlink/server.env 'JETLINK_CLOCK_FLAGS="--clocks off --power-mode MAXN_SUPER --gpu-max 612 --quiet"'
+# back to a server from before it, which would not start with the flag
+git -C /tmp/repo tag v0.8.0
+make_release v0.8.0 0.8.0 '' 's/ \[--quiet\]//'
+run_installer curl '' --update --ref v0.8.0
+expect_rc 0
+expect_link /opt/jetlink/current /opt/jetlink/0.8.0
+expect_out "This server has no Quiet Mode. It stays off until you update."
+expect_in /etc/jetlink/server.env 'JETLINK_CLOCK_FLAGS="--clocks off --power-mode MAXN_SUPER --gpu-max 612"'
+run_installer curl '' --update --ref latest
+expect_rc 0
 expect_in /etc/jetlink/server.env 'JETLINK_CLOCK_FLAGS="--clocks off --power-mode MAXN_SUPER --gpu-max 612 --quiet"'
 cli power quiet off </dev/null
 expect_rc 0
