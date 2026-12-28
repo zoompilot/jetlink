@@ -44,6 +44,9 @@ public protocol Engine: AnyObject {
   /// Its first run after a long idle is slow, so the host runs it on zeros
   /// between sessions (`EngineHost.warmIfIdle`): Apple's Neural Engine.
   var coolsWhenIdle: Bool { get }
+  /// What works on the GPU between its frames, for Quiet Mode; nil for an
+  /// engine that cannot, or was not loaded to.
+  var filler: (any FrameFiller)? { get }
   /// Where the host writes an input. For every input but a looped pair's
   /// state_ one the pointer stays the same from load to close, as does
   /// `output`'s for every output the engine does not loop: staging looks
@@ -107,6 +110,7 @@ extension Engine {
   public var notes: String { "" }
   public var accelerator: String { "" }
   public var coolsWhenIdle: Bool { false }
+  public var filler: (any FrameFiller)? { nil }
   public func runIdle() throws { try run() }
   @discardableResult
   public func runAhead() throws -> Bool { false }

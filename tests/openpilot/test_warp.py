@@ -7,12 +7,14 @@ See the LICENSE file in the root directory for more details.
 When modeld's warp is trusted, and when it is not; what a frame does with it;
 and the small model's reset for a fallback.
 
-The warp is openpilot's own pickle and runs on the fork's tinygrad, and the
-fork's tests run it for real (the frame path on tinygrad's CPU device,
-prepare_reset on a real TinyJit). What is left here is the file on disk being
-wrong, each a raise into the small-model fallback, and the plumbing, over a
-tinygrad made of numpy.
+The warp is openpilot's own file, a pickle or a .safetensors by its tinygrad,
+and runs on the fork's tinygrad, whose tests run it for real (the frame path on
+tinygrad's CPU device, prepare_reset on a real TinyJit). What is left here is
+the file on disk being wrong, each a raise into the small-model fallback, and
+the plumbing, over a tinygrad made of numpy. TestOnTinygrad runs a small warp
+through the format of whatever tinygrad is on the path, and skips with none.
 """
+import json
 import pickle
 import sys
 import unittest
@@ -107,7 +109,16 @@ class TestLoad(WarpTest):
   def test_a_pickle_that_will_not_load_raises(self):
     """The incompatible-tinygrad case: unpickling fails and modeld's big-model load falls back."""
     self.write(body=b'not a pickle at all')
-    with self.assertRaises(pickle.UnpicklingError):
+    with self.assertRaisesRegex(RuntimeError, 'does not load with this tinygrad: UnpicklingError'):
+      self.warps.load(*GEOM)
+
+  def test_a_saved_warp_on_a_tinygrad_that_only_pickles_raises(self):
+    # a checkout moved back to an older openpilot, its newer build left behind
+    self.op.warp_path = lambda *geom: self.op.root / 'warp.safetensors'
+    self.op.warp_path().write_bytes(b'')
+    modules = fakes.fake_tinygrad()
+    modules['tinygrad.nn'] = modules['tinygrad.nn.state'] = None
+    with mock.patch.dict(sys.modules, modules), self.assertRaisesRegex(RuntimeError, 'does not load with this tinygrad: ImportError'):
       self.warps.load(*GEOM)
 
 
@@ -144,6 +155,89 @@ class TestLoadValidation(WarpTest):
 
   def test_a_warp_for_another_model_input_is_refused(self):
     self.refused(pickled(FakeJit(made=(2, 6, 64, 128))), "not a 512x256 model's input")
+
+
+class FakeUOp:
+  """As much of a UOp as Warp reads: an output is a view (base) of a buffer."""
+
+  def __init__(self, op='BUFFER', src=(), arg=None, shape=None, base=None, buffer=None):
+    self.op, self.src, self.arg = SimpleNamespace(name=op), tuple(src), arg
+    self.base, self.buffer, self.dtype = base or self, buffer, 'uchar'
+    self._shape = shape
+
+  @property
+  def shape(self):
+    if self._shape is None:
+      raise RuntimeError(f"shape requested, but {self.op.name} doesn't have a shape")
+    return self._shape
+
+  def substitute(self, new, walk=False):
+    assert walk, 'jit_load walks: the graph is deep'
+    if self in new:
+      return new[self]
+    base = new.get(self.base) if self.base is not self else None
+    return FakeUOp(self.op.name, [s.substitute(new, walk) for s in self.src], self.arg, self._shape, base or self.base, self.buffer)
+
+
+def graph(names=tuple(warp.WARP_INPUT_NAMES), made=(2, 6, 128, 256), held=True, out=None):
+  """What jit_load gives a TinyJit for `captured`."""
+  scratch, base = FakeUOp(), FakeUOp(buffer=out)
+  ret = FakeUOp('RESHAPE', shape=made, base=base) if made is not None else FakeUOp('SINK')
+  return FakeUOp('SINK', [FakeUOp('LINEAR'), FakeUOp('SINK', arg=names),
+                          FakeUOp('SINK', [scratch, base] if held else [scratch]), ret], arg=())
+
+
+class TestLoadSaved(WarpTest):
+  """The same checks on tinygrad's own format, jit_save's."""
+
+  def setUp(self):
+    super().setUp()
+    self.op.warp_path = lambda *geom: self.op.root / 'warp.safetensors'
+    self.op.warp_path().write_bytes(b'jit_load is a fake')
+    self.metadata = {'jit': 'uir', 'metadata': '{}', 'input_specs': json.dumps(SPECS)}
+    self.jit = SimpleNamespace(captured=graph())
+    modules = fakes.fake_tinygrad()
+    modules['tinygrad.engine.jit'].jit_load = lambda path: self.jit
+    state = SimpleNamespace(safe_load_metadata=lambda path: (None, 0, {'__metadata__': self.metadata}))
+    modules['tinygrad.nn'] = SimpleNamespace(state=state)
+    modules['tinygrad.nn.state'] = state
+    p = mock.patch.dict(sys.modules, modules)
+    p.start()
+    self.addCleanup(p.stop)
+
+  def refused(self, why):
+    with self.assertRaisesRegex(RuntimeError, why):
+      self.warps.load(*GEOM)
+
+  def test_a_good_warp_loads_as_the_pickle_does(self):
+    loaded = self.warps.load(*GEOM)
+    self.assertIs(loaded['run'], self.jit)
+    self.assertEqual(loaded['input_specs'], SPECS)   # tuples again, which JSON has none of
+
+  def test_a_file_with_no_warp_in_it_is_refused(self):
+    del self.metadata['input_specs']   # some other safetensors
+    self.refused('does not load with this tinygrad: ValueError: no warp')
+
+  def test_an_uncaptured_jit_is_refused(self):
+    self.jit = {'one': 'of several'}
+    self.refused('computes nothing')
+
+  def test_a_capture_under_other_names_is_refused(self):
+    # the driving model's own file is the same format in the same directory
+    self.jit.captured = graph(names=('desire', 'new_img'))
+    self.refused('the frame loop passes')
+
+  def test_a_warp_of_one_frame_is_refused(self):
+    self.metadata['input_specs'] = json.dumps({'input_frame': ((FRAME,), '|u1', 'QCOM'), 'M_inv': ((3, 3), '<f4', 'NPY')})
+    self.refused('not two of each')
+
+  def test_a_warp_for_another_model_input_is_refused(self):
+    self.jit.captured = graph(made=(2, 6, 64, 128))
+    self.refused("not a 512x256 model's input")
+
+  def test_a_jit_that_returns_no_one_tensor_is_refused(self):
+    self.jit.captured = graph(made=None)
+    self.refused(r"makes \(\), not a 512x256 model's input")
 
 
 class TestInitDevice(unittest.TestCase):
@@ -351,6 +445,245 @@ class TestWarp(unittest.TestCase):
   def test_a_warp_that_would_read_past_the_camera_buffer_is_refused(self):
     with self.assertRaisesRegex(RuntimeError, 'past a 1000 byte camera buffer'):
       self.make(buffer=1000)
+
+
+class FakeNewBuffer(FakeBuffer):
+  """A tinygrad Buffer made over memory it is handed."""
+
+  def __init__(self, device, nbytes, opaque=None):
+    super().__init__(np.zeros(nbytes, np.uint8))
+    self.device, self.nbytes, self.opaque = device, nbytes, opaque
+
+
+class TestSavedWarp(unittest.TestCase):
+  """Warp over a loaded .safetensors: the output, a piece of the one buffer
+  jit_load reads the file into, gets memory of its own before the JIT is
+  linked, and a frame runs the linked kernels alone."""
+
+  def setUp(self):
+    self.devices = {'QCOM': FakeQcomDevice(), 'CPU': FakeQcomDevice()}
+    self.ran = []
+    modules = fakes.fake_tinygrad()
+    modules['tinygrad.device'].Device = self.devices
+    modules['tinygrad.device'].Buffer = FakeNewBuffer
+    modules['tinygrad.tensor'].Tensor = BufferTensor
+    modules['tinygrad.uop'] = SimpleNamespace()
+    modules['tinygrad.uop.ops'] = SimpleNamespace(UOp=SimpleNamespace(from_buffer=lambda b, dtype: FakeUOp(buffer=b)))
+    modules['tinygrad.engine.realize'] = SimpleNamespace(run_linear=self.run_linear)
+    p = mock.patch.dict(sys.modules, modules)
+    p.start()
+    self.addCleanup(p.stop)
+
+  def run_linear(self, linear, var_vals, inputs, jit=False):
+    self.ran.append((linear, var_vals, inputs, jit))
+
+  def make(self, device='QCOM', links=True, **kwargs):
+    self.piece = FakeNewBuffer(device, 64)
+    self.calls = []
+
+    class Jit:
+      captured, _linked = graph(out=self.piece, **kwargs), None
+
+      def __call__(jit, **inputs):
+        self.calls.append((inputs, jit.captured.src[3].base.buffer))
+        jit._linked = 'linked' if links else None
+    self.jit = Jit()
+    specs = {name: (shape, dtype, device) for name, (shape, dtype, _) in SPECS.items()}
+    return warp.Warp({'run': self.jit, 'input_specs': specs}, FRAME)
+
+  def test_the_output_is_coherent_before_the_first_call(self):
+    w = self.make()
+    mem, = self.devices['QCOM'].allocs
+    self.assertEqual(mem.meta[0].flags & warp.COHERENT_WRITEBACK, warp.COHERENT_WRITEBACK)
+    self.assertEqual(mem.size, 64)
+    self.assertEqual([out.opaque for _, out in self.calls], [mem, mem])
+    # and held under the slot the old one had, which is what the kernels write
+    self.assertIs(self.jit.captured.src[2].src[1], self.jit.captured.src[3].base)
+    self.assertIs(w.output.obj.base, self.calls[0][1].array)
+
+  def test_memory_the_kernel_would_not_make_coherent_is_refused(self):
+    self.devices['QCOM'].keep = ~(1 << 31)
+    with self.assertRaisesRegex(RuntimeError, 'IO-coherent'):
+      self.make()
+    self.assertEqual(self.calls, [])
+
+  def test_a_cpu_warp_keeps_its_output(self):
+    self.make('CPU')
+    self.assertEqual(self.devices['CPU'].allocs, [])
+    self.assertIs(self.calls[0][1], self.piece)
+
+  def test_an_output_the_jit_does_not_hold_is_refused(self):
+    # nothing would tie `output` to what the kernels write
+    for device in ('QCOM', 'CPU'):
+      with self.assertRaisesRegex(RuntimeError, 'not a buffer it holds'):
+        self.make(device, held=False)
+
+  def test_a_frame_runs_the_linked_kernels_and_nothing_else(self):
+    w = self.make()
+    self.assertEqual((len(self.calls), self.ran), (2, []))
+    frame = np.arange(FRAME, dtype=np.uint32).astype(np.uint8)
+    for _ in range(3):
+      w.start(frame.ctypes.data, frame.ctypes.data, np.eye(3) * 2, np.eye(3) * 3)
+    self.assertEqual(len(self.calls), 2, 'no call through TinyJit after the warm-up')
+    linear, var_vals, inputs, jit = self.ran[0]
+    self.assertEqual((linear, var_vals, jit), ('linked', {}, True))
+    # the inputs in the capture's order, then what it holds, the slots it was linked with
+    kwargs, _ = self.calls[0]
+    self.assertEqual([b.buffer for b in inputs[:2]], [kwargs[name].uop.base.buffer for name in warp.WARP_INPUT_NAMES])
+    self.assertEqual(inputs[2:], self.jit.captured.src[2].src)
+    np.testing.assert_array_equal(inputs[1].buffer.array, np.stack([frame, frame]))
+    np.testing.assert_array_equal(inputs[0].buffer.array, np.stack([np.eye(3) * 2, np.eye(3) * 3]))
+    for later in self.ran[1:]:
+      self.assertTrue(all(a is b for a, b in zip(inputs, later[2], strict=True)))
+
+  def test_a_jit_that_did_not_link_is_refused(self):
+    with self.assertRaisesRegex(RuntimeError, 'not linked'):
+      self.make(links=False)
+
+  def test_a_view_is_not_moved_by_itself(self):
+    # an adapter's model_warp with one: tinygrad would keep the old memory in silence
+    out = FakeOutput('QCOM')
+    out._base = FakeOutput('QCOM')
+    with self.assertRaisesRegex(RuntimeError, 'view of another buffer'):
+      warp.make_coherent(out)
+    self.assertEqual(self.devices['QCOM'].allocs, [])
+
+
+MADE = (2, 6, 128, 256)
+READS = 6 * 128 * 256 + 64
+
+
+class TestOnTinygrad(OpenpilotTest):
+  """A small warp of the real one's shape, captured, saved and loaded by the
+  tinygrad on the path, in that tinygrad's format, on its CPU device."""
+
+  def setUp(self):
+    super().setUp()
+    try:
+      from tinygrad import Tensor, TinyJit
+      from tinygrad.engine import jit
+    except ImportError:
+      self.skipTest('no tinygrad')
+    self.saves = hasattr(jit, 'jit_save')
+    self.op.warp_path = lambda *geom: self.op.root / ('warp.safetensors' if self.saves else 'warp.pkl')
+    self.specs = {'input_frame': ((2, READS), '|u1', 'CPU'), 'M_inv': ((2, 3, 3), '<f4', 'CPU')}
+    self.Tensor, self.TinyJit = Tensor, TinyJit
+    # a constant the JIT reads, as compile_warp.py's UV scale is: it holds more than its output
+    self.none = Tensor(np.zeros((2, 1), np.float32), device='CPU').realize()
+
+  def save(self, fn=None, specs=None, calls=3):
+    from tinygrad.engine import jit
+    specs = specs or self.specs
+    run = self.TinyJit(fn or self.warp, prune=True)
+    for i in range(calls):
+      run(**{name: self.Tensor(np.full(shape, i, dtype), device=device).realize() for name, (shape, dtype, device) in specs.items()})
+    path = self.op.warp_path()
+    if self.saves:
+      jit.jit_save(run, str(path), metadata={'metadata': '{}', 'input_specs': json.dumps(specs)})
+    else:
+      path.write_bytes(pickle.dumps({'metadata': {}, 'run': run, 'input_specs': specs}))
+    return path
+
+  def warp(self, input_frame, M_inv):
+    lift = (M_inv[:, 0, 0] + M_inv[:, 1, 1]).reshape(2, 1).realize() + self.none
+    return (input_frame[:, :READS - 64] + lift.cast('uchar')).reshape(MADE).realize()
+
+  @staticmethod
+  def expected(frame, big, tfm, big_tfm):
+    return np.stack([f[:READS - 64] + np.uint8(t[0, 0] + t[1, 1]) for f, t in ((frame, tfm), (big, big_tfm))]).tobytes()
+
+  def frames(self, w, n=3):
+    rng = np.random.default_rng(0)
+    for i in range(n):
+      frame, big = rng.integers(0, 256, (2, READS + 100), dtype=np.uint8)
+      tfm, big_tfm = np.eye(3, dtype=np.float32) * i, np.eye(3, dtype=np.float32) * (i + 5)
+      w.start(frame.ctypes.data, big.ctypes.data, tfm, big_tfm)
+      w.wait()
+      self.assertEqual(bytes(w.output), self.expected(frame, big, tfm, big_tfm), f"frame {i}")
+
+  def load(self):
+    return self.parts.warps.load(*GEOM)
+
+  def test_a_warp_loads_and_every_frame_is_its_own(self):
+    self.save()
+    loaded = self.load()
+    self.assertEqual(loaded['input_specs'], self.specs)
+    self.frames(warp.Warp(loaded, READS + 100))
+
+  def test_a_frame_compiles_links_and_allocates_nothing(self):
+    from tinygrad.device import Device
+    from tinygrad.engine import jit, realize
+    self.save()
+    w = warp.Warp(self.load(), READS + 100)
+    with mock.patch.object(Device['CPU'].allocator, 'alloc', side_effect=AssertionError('allocated')), \
+         mock.patch.object(realize, 'link_linear', side_effect=AssertionError('linked')), \
+         mock.patch.object(jit, 'link_linear', side_effect=AssertionError('linked')), \
+         mock.patch.object(jit, 'compile_linear', side_effect=AssertionError('compiled')):
+      self.frames(w)
+
+  def test_the_output_moves_to_memory_of_its_own(self):
+    # what a comma does before the first call, with plain memory for KGSL's
+    if not self.saves:
+      self.skipTest('a pickle holds its output apart')
+    from tinygrad.device import Buffer, BufferSpec, Device
+    self.save()
+    loaded = self.load()
+    saved = warp._Saved(loaded['run'])
+    self.assertIsNotNone(saved.output()._base, 'a piece of what jit_load read: what make_coherent cannot move')
+    size = saved.output().nbytes
+    own = Buffer('CPU', size, opaque=Device['CPU'].allocator._alloc(size, BufferSpec()))
+    saved._write_to(own)
+    w = warp.Warp(loaded, READS + 100)
+    self.frames(w)
+    self.assertEqual(bytes(own.as_memoryview()), bytes(w.output))
+
+  def test_the_gather_map_learns_it(self):
+    # the early warp's table is learned from the JIT, whichever format it came in
+    def lookup(input_frame, M_inv):
+      return (input_frame[:, 64:].reshape(MADE) + 0 * M_inv[:, 0, 0].cast('uchar').reshape(2, 1, 1, 1)).realize()
+    self.save(lookup)
+    w = warp.Warp(self.load(), READS + 100)
+    table = w.gather_map(np.eye(3, dtype=np.float32), np.eye(3, dtype=np.float32))
+    while not table.step():
+      pass
+    table.finish()
+    self.assertTrue(table.ready, table.refused)
+
+  def refused(self, why):
+    with self.assertRaisesRegex(RuntimeError, why):
+      self.load()
+
+  def test_a_file_cut_short_is_refused(self):
+    path = self.save()
+    whole = path.read_bytes()
+    for keep in (4, len(whole) // 2, len(whole) - 1000):   # the end can be padding, which nothing reads
+      with self.subTest(keep=keep):
+        path.write_bytes(whole[:keep])
+        self.refused('does not load with this tinygrad')
+
+  def test_the_other_format_is_refused(self):
+    path = self.save()
+    other = path.with_suffix('.pkl' if self.saves else '.safetensors')
+    path.rename(other)
+    self.op.warp_path = lambda *geom: other
+    self.refused('does not load with this tinygrad')
+
+  def test_a_warp_of_one_frame_is_refused(self):
+    specs = {'input_frame': ((READS,), '|u1', 'CPU'), 'M_inv': ((3, 3), '<f4', 'CPU')}
+    self.save(lambda input_frame, M_inv: (input_frame + M_inv[0, 0].cast('uchar')).realize(), specs)
+    self.refused('not two of each')
+
+  def test_another_jit_is_refused(self):
+    self.save(lambda new_img: (new_img + 1).realize(), {'new_img': ((4,), '<f4', 'CPU')})
+    self.refused('the frame loop passes')
+
+  def test_a_jit_that_writes_buffers_it_is_handed_is_refused(self):
+    # how compile_onnx.py's run gives its outputs back: it returns none
+    out = self.Tensor.zeros(4, device='CPU').contiguous().realize()
+    def run(input_frame, M_inv):
+      out.assign(M_inv[0, 0, 0] + input_frame[0, :4]).realize()
+    self.save(run)
+    self.refused("not a 512x256 model's input")
 
 
 class TestPrepareReset(unittest.TestCase):

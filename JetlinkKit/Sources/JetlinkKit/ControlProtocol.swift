@@ -151,9 +151,12 @@ public struct EngineEvent: Codable, Sendable, Equatable {
   /// than its device says: "NPU(Tensor G5)", or "GPU(fp16)" where the NPU
   /// could not take the model. Nil otherwise, and from older servers.
   public let accelerator: String?
+  /// What Quiet Mode found for the ready model, on a Jetson with it on.
+  public let quiet: QuietTune?
 
   public init(
-    state: EngineState, sha256: String?, detail: String, stage: String?, frac: Double, msg: String, loadOnly: Bool, accelerator: String? = nil
+    state: EngineState, sha256: String?, detail: String, stage: String?, frac: Double, msg: String, loadOnly: Bool, accelerator: String? = nil,
+    quiet: QuietTune? = nil
   ) {
     self.state = state
     self.sha256 = sha256
@@ -163,6 +166,7 @@ public struct EngineEvent: Codable, Sendable, Equatable {
     self.msg = msg
     self.loadOnly = loadOnly
     self.accelerator = accelerator
+    self.quiet = quiet
   }
 
   public static let none = EngineEvent(state: .none, sha256: nil, detail: "", stage: nil, frac: 0, msg: "", loadOnly: false)

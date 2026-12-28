@@ -286,17 +286,24 @@ def check(checkout: Path) -> list[tuple[str, str, str]]:
                    ('DIFF', 'Stock.CHESTNUT_IDS', f"usb has {', '.join(f'{v:04x}:{d:04x}' for v, d in sorted(ids))}"))
   # the warp: modeld beside WARP_DIR keeps its models in that directory, its
   # SConscript compiles WARP_NAME into it (a fork may prefix the name, as
-  # zoompilot's big_ for a chestnut), and modeld loads it from there
+  # zoompilot's big_ for a chestnut), and modeld loads it from there. Either
+  # format's suffix, as Stock.warp_path: since 2026-12 it is .safetensors, and
+  # helpers.py's model_path adds the end of the name
   warp_dir = Path(stock['WARP_DIR'])
   modeld = checkout / warp_dir.parent
   where = f"Stock.WARP_DIR {warp_dir}"
-  name = name_pattern(stock['WARP_NAME'])
+  stem = name_pattern(stock['WARP_NAME'].removesuffix('.pkl'))
+  name = stem + r'\.(pkl|safetensors)'
   results.append(text_check(modeld / 'helpers.py', f"{where} ~ helpers.py MODELS_DIR",
                             pattern=rf"MODELS_DIR\s*=.*\.parent\s*/\s*['\"]{re.escape(warp_dir.name)}['\"]"))
   results.append(text_check(modeld / 'SConscript', f"{where}/WARP_NAME ~ SConscript",
                             pattern=rf"['\"]{re.escape(warp_dir.name)}/(\{{[^{{}}]*\}})?{name}['\"]"))
   results.append(text_check(modeld / 'modeld.py', "Stock.WARP_NAME ~ modeld.py loads it from MODELS_DIR",
-                            pattern=rf"MODELS_DIR\s*/\s*f['\"](\{{[^{{}}]*\}})?{name}['\"]"))
+                            pattern=rf"MODELS_DIR\s*/\s*f['\"](\{{[^{{}}]*\}})?{name}['\"]"
+                                    rf"|load_model\(f['\"]{stem.removesuffix('_tinygrad')}['\"]"))
+  if 'load_model(' in (source(modeld / 'modeld.py') or ''):
+    results.append(text_check(modeld / 'helpers.py', "Stock.WARP_NAME ~ helpers.py model_path",
+                              pattern=r"MODELS_DIR\s*/\s*f['\"](\{\w+\})*_tinygrad\.safetensors['\"]"))
   for service in stock['IN_CONTROL_SERVICES']:
     results.append(text_check(package / 'cereal/services.py', f"Stock.IN_CONTROL_SERVICES {service}", f'"{service}":'))
   results.append(text_check(package / 'common/params_keys.h', f"Stock.KEYS.offroad {stock['KEYS']['offroad']}",

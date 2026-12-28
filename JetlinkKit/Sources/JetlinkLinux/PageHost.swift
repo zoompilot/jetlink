@@ -67,6 +67,7 @@
     static let choices: [String: Set<String>] = [
       "power": ["always", "switched"], "comma_poweroff": ["yes", "no"], "desktop": ["on", "off"], "swap": ["on", "off"],
       "clocks": ["on", "off"], "autostart": ["yes", "no"],
+      "quiet": ["on", "off"],
     ]
     static let colour = try! NSRegularExpression(pattern: "\u{1B}\\[[0-9;]*[A-Za-z]")
 
@@ -118,6 +119,8 @@
         settings["power_mode"] = conf["JETLINK_POWER_MODE"] ?? "fastest"
         settings["clocks"] = conf["JETLINK_CLOCKS"] == "off" ? "off" : "on"
         if !gpuHertz().isEmpty { settings["gpu_max"] = conf["JETLINK_GPU_MAX"] ?? "full" }
+        // only from an installer that takes it, which wrote its answer
+        if let quiet = conf["JETLINK_QUIET"] { settings["quiet"] = quiet == "on" ? "on" : "off" }
       }
       return settings
     }
