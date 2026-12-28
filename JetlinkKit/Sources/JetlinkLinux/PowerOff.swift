@@ -84,14 +84,29 @@
       return pid
     }
 
-    /// The child's exit status, or -1 when it did not exit normally.
-    static func exitStatus(of pid: pid_t) -> Int32 {
+    /// The child's exit status, or -1 when it did not exit normally. One still
+    /// running at `deadline` is killed.
+    static func exitStatus(of pid: pid_t, by deadline: Date? = nil) -> Int32 {
       var status: Int32 = 0
+      if let deadline {
+        while true {
+          let ended = waitpid(pid, &status, WNOHANG)
+          if ended == pid { return exitStatus(status) }
+          if ended < 0 && errno != EINTR { return -1 }
+          if deadline.timeIntervalSinceNow <= 0 { break }
+          Thread.sleep(forTimeInterval: 0.01)
+        }
+        kill(pid, SIGKILL)
+      }
       while waitpid(pid, &status, 0) < 0 {
         guard errno == EINTR else { return -1 }
       }
-      // WIFEXITED and WEXITSTATUS, which are macros.
-      return status & 0x7f == 0 ? (status >> 8) & 0xff : -1
+      return exitStatus(status)
+    }
+
+    /// WIFEXITED and WEXITSTATUS, which are macros.
+    private static func exitStatus(_ status: Int32) -> Int32 {
+      status & 0x7f == 0 ? (status >> 8) & 0xff : -1
     }
   }
 #endif

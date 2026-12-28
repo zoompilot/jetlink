@@ -343,6 +343,11 @@
       let started = Date()
       let slow = commands.run(["/bin/sh", "-c", "sleep 30"], timeout: 0.3)
       #expect(slow.status == -1 && Date().timeIntervalSince(started) < 3)
+      // one that closes its output and runs on is cut off too
+      let silent = Date()
+      #expect(commands.run(["/bin/sh", "-c", "exec >/dev/null 2>&1; sleep 30"], timeout: 0.3).status == -1)
+      #expect(Date().timeIntervalSince(silent) < 3)
+      #expect(commands.run(["/bin/sh", "-c", "exec >/dev/null 2>&1; sleep 0.1; exit 4"], timeout: 5).status == 4)
       #expect(commands.run(["/nonexistent/thing"], timeout: 1).status == 127)
     }
   }
