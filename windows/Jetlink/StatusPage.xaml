@@ -13,12 +13,7 @@
       <InfoBar x:Name="Error" Margin="0,12,0,0" CloseButtonClick="ClearError" Severity="Error" Visibility="{x:Bind Error.IsOpen, Mode=OneWay}" />
 
       <Border Margin="0,12,0,0" Style="{StaticResource Card}">
-        <Grid ColumnSpacing="16">
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="Auto" />
-            <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="Auto" />
-          </Grid.ColumnDefinitions>
+        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="16">
           <local:ToneIcon x:Name="Icon" Width="40" Height="40" VerticalAlignment="Center" />
           <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
             <TextBlock
@@ -36,11 +31,7 @@
         <TextBlock Style="{StaticResource SectionTitle}" Text="Frame time" />
         <Border Style="{StaticResource Card}">
           <StackPanel Spacing="16">
-            <Grid ColumnSpacing="16">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-              </Grid.ColumnDefinitions>
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
               <StackPanel Spacing="2">
                 <TextBlock x:Name="Headroom" Style="{StaticResource SubtitleTextBlockStyle}" />
                 <TextBlock x:Name="Figures" Style="{StaticResource Caption}" />
@@ -63,13 +54,7 @@
               <Border Grid.Column="3" Style="{StaticResource Stage3}" />
             </Grid>
 
-            <Grid x:Name="Legend">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition />
-                <ColumnDefinition />
-                <ColumnDefinition />
-                <ColumnDefinition />
-              </Grid.ColumnDefinitions>
+            <Grid x:Name="Legend" ColumnDefinitions="*,*,*,*">
               <local:StageKey />
               <local:StageKey Grid.Column="1" />
               <local:StageKey Grid.Column="2" />
@@ -83,11 +68,7 @@
         <TextBlock Style="{StaticResource SectionTitle}" Text="Model" />
         <Border Style="{StaticResource Card}">
           <StackPanel Spacing="12">
-            <Grid ColumnSpacing="16">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-              </Grid.ColumnDefinitions>
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
               <StackPanel Spacing="2">
                 <TextBlock x:Name="ModelTitle" Style="{StaticResource BodyStrongTextBlockStyle}" />
                 <TextBlock x:Name="ModelDetail" Style="{StaticResource Caption}" />

@@ -8,13 +8,7 @@
   <StackPanel>
     <TextBlock x:Name="SectionTitle" Style="{StaticResource SectionTitle}" />
     <Border MinHeight="64" Padding="20,10,12,10" Style="{StaticResource Card}">
-      <Grid ColumnSpacing="12">
-        <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="*" />
-          <ColumnDefinition Width="Auto" />
-          <ColumnDefinition Width="Auto" />
-          <ColumnDefinition Width="Auto" />
-        </Grid.ColumnDefinitions>
+      <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="12">
         <StackPanel VerticalAlignment="Center" Spacing="2">
           <TextBlock Style="{StaticResource BodyTextBlockStyle}">
             <Run x:Name="Title" /><Run

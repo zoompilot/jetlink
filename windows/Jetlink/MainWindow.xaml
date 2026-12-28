@@ -8,11 +8,7 @@
     <MicaBackdrop />
   </Window.SystemBackdrop>
 
-  <Grid x:Name="Root">
-    <Grid.RowDefinitions>
-      <RowDefinition Height="Auto" />
-      <RowDefinition Height="*" />
-    </Grid.RowDefinitions>
+  <Grid x:Name="Root" RowDefinitions="Auto,*">
 
     <TitleBar x:Name="Bar" Title="Jetlink" IsPaneToggleButtonVisible="True" PaneToggleRequested="TogglePane">
       <TitleBar.IconSource>
@@ -50,11 +46,7 @@
         </NavigationViewItem>
       </NavigationView.MenuItems>
 
-      <Grid>
-        <Grid.RowDefinitions>
-          <RowDefinition Height="Auto" />
-          <RowDefinition Height="*" />
-        </Grid.RowDefinitions>
+      <Grid RowDefinitions="Auto,*">
         <InfoBar x:Name="Update" Title="Update available" Margin="32,16,32,0" Visibility="{x:Bind Update.IsOpen, Mode=OneWay}">
           <InfoBar.ActionButton>
             <HyperlinkButton x:Name="UpdatePage" Content="Download" />

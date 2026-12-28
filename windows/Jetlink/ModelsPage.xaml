@@ -6,12 +6,7 @@
     NavigationCacheMode="Required">
   <ScrollViewer>
     <StackPanel Style="{StaticResource PageBody}">
-      <Grid ColumnSpacing="8">
-        <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="*" />
-          <ColumnDefinition Width="Auto" />
-          <ColumnDefinition Width="Auto" />
-        </Grid.ColumnDefinitions>
+      <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
         <TextBlock Style="{StaticResource PageTitle}" Text="Models" />
         <Button x:Name="Refresh" Grid.Column="1" Click="RefreshList" ToolTipService.ToolTip="Check for new models (F5)">
           <Button.KeyboardAccelerators>

@@ -15,12 +15,7 @@
       <TextBlock Margin="0,0,0,8" Style="{StaticResource PageTitle}" Text="Settings" />
 
       <Border Style="{StaticResource Card}">
-        <Grid ColumnSpacing="16">
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="Auto" />
-            <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="Auto" />
-          </Grid.ColumnDefinitions>
+        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="16">
           <FontIcon Glyph="&#xE7E8;" />
           <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
             <TextBlock x:Name="SignInTitle" Style="{StaticResource BodyTextBlockStyle}" Text="Open Jetlink when you sign in" />
@@ -38,12 +33,7 @@
       </Border>
 
       <Border Style="{StaticResource Card}">
-        <Grid ColumnSpacing="16">
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="Auto" />
-            <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="Auto" />
-          </Grid.ColumnDefinitions>
+        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="16">
           <FontIcon Glyph="&#xE8B7;" />
           <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
             <TextBlock Style="{StaticResource BodyTextBlockStyle}" Text="Models and prepared engines" />
@@ -54,12 +44,7 @@
       </Border>
 
       <Border Style="{StaticResource Card}">
-        <Grid ColumnSpacing="16">
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="Auto" />
-            <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="Auto" />
-          </Grid.ColumnDefinitions>
+        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="16">
           <FontIcon Glyph="&#xE895;" />
           <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
             <TextBlock x:Name="About" Style="{StaticResource BodyTextBlockStyle}" />
