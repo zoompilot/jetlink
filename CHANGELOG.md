@@ -1,4 +1,36 @@
 <!-- Each release: a "Jetlink vX.Y.Z" heading underlined with =, newest first. A release that changes the fork contract ends with a **Forks** group (docs/publishing.md). -->
+Jetlink v0.12.0
+===============
+**Windows support!**
+* Run big models on a Windows 11 PC with an NVIDIA, AMD or Intel graphics card (experimental) <3
+* Easy installer and native app, no additional setup or WSL needed.
+* Update your comma too, Windows needs zoompilot 1.0 or newer.
+* Not tested with a comma yet, so try it parked first and let me know how it runs.
+* Thank you Dirk (@dirkpetersen) for the original Windows port!
+
+**Jetson**
+* **Quiet Mode:** Less coil whine with one switch. Turn it on in Performance settings on the web page. Thanks @Ian-Boraks!
+* Quiet Mode is not tested on a Jetson yet, let me know how it sounds.
+* Run your own script when the Jetson sleeps and wakes. Thanks Alex (@alexwhittemore)!
+
+**iPhone & iPad**
+* Lower CPU use on the Status screen while driving. Thanks @tamcv90!
+
+**Models**
+* **Impala v1.3** now works on AMD and Intel cards on Linux, and on more Android phones.
+
+**Comma**
+* Works with the latest openpilot.
+* Fixed the small model sometimes starting with old data when it takes over.
+* Model downloads pick up again after the network drops, and stop once you don't need them.
+* Frees up storage: the comma deletes its copy of a model once your device has it ready.
+* Fixed a crash at the end of turns with the newest sunnypilot. Thanks @nitrobass24!
+
+**Forks**
+* API stays 4. `warp_path()` can return openpilot's new `.safetensors` warp. New: `clear_turn_desire()` on the joined model, and the progress code `quiet`.
+* Jetlink now clears the small model's swapped state on openpilot 1.0. If you wrote a `small_reset()` for that, remove it.
+* Jetlink now deletes the comma's copy of a built model. If your adapter does that, remove it.
+
 Jetlink v0.11.2
 ===============
 **Jetson**

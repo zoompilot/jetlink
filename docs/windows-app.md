@@ -1,7 +1,7 @@
 # Set up Jetlink on Windows
 
-**Experimental.** Set up offroad. Keep the comma and PC online, and the PC
-powered and awake.
+**Experimental.** Not tested with a comma yet, so try it parked first. Set up
+offroad. Keep the comma and PC online, and the PC powered and awake.
 
 ## What you need
 
@@ -37,6 +37,7 @@ fork, follow its own docs.
    **`zoompilot/main`** as the install URL. Already on zoompilot? Update it, or
    select **main** in **Settings > Software > Target Branch**.
    Wait for installation and the reboot to finish.
+   Windows needs a zoompilot newer than v2026.12.24.
 2. Set **Settings > Models > Jetlink** to **USB**.
    Leave **Big Model** at its default.
 3. Connect the PC's **USB-A** port to the comma's **USB-C** port.
