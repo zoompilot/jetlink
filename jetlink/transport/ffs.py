@@ -39,6 +39,7 @@ FUNCTIONFS_STRINGS_MAGIC = 2
 FLAG_HAS_FS = 1 << 0
 FLAG_HAS_HS = 1 << 1
 FLAG_HAS_SS = 1 << 2
+FLAG_HAS_MS_OS = 1 << 3
 
 USB_DT_INTERFACE = 0x04
 USB_DT_ENDPOINT = 0x05
@@ -47,6 +48,12 @@ USB_DT_SS_ENDPOINT_COMP = 0x30
 USB_ENDPOINT_XFER_BULK = 0x02
 EP_OUT = 0x01  # host -> device
 EP_IN = 0x82   # device -> host
+
+# The device interface Windows registers for the link: its programs open the
+# link by the GUID in the device's registry key, whichever it is.
+WINDOWS_GUID = '{3C6E7B52-9D1F-4A8B-B0E4-5F27A1C9D683}'
+# bcdDevice of the gadget with the Microsoft OS descriptors (jetlink-root.sh)
+WINDOWS_BCD = '0x0102'
 
 # FunctionFS kmallocs a contiguous buffer per read and frees it on return. 16 KB
 # is an order-2 page allocation, which this kernel retries without bound under
@@ -132,7 +139,25 @@ def _ss_companion(max_burst: int = 15) -> bytes:
   return struct.pack('<BBBBH', 6, USB_DT_SS_ENDPOINT_COMP, max_burst, 0, 0)
 
 
-def build_descriptors() -> bytes:
+def _ms_os_descs() -> bytes:
+  """Microsoft OS 1.0 descriptors for interface 0, as FunctionFS takes them
+  (linux/usb/functionfs.h, OSDesc[]): the compatible ID WINUSB, by which
+  Windows binds its own WinUSB driver with nothing to install, and the GUID.
+
+  The kernel turns the text into UTF-16, closing NULs included. A single string
+  (DeviceInterfaceGUID, type 1), because AGNOS's 4.9 kernel accepts a list
+  (DeviceInterfaceGUIDs, type 7) and then stalls the host's request for it.
+  """
+  compat = struct.pack('<BB8s8s6x', 0, 1, b'WINUSB', b'')
+  name, guid = b'DeviceInterfaceGUID\0', WINDOWS_GUID.encode() + b'\0'
+  prop = (struct.pack('<IIH', 14 + len(name) + len(guid), 1, len(name)) + name
+          + struct.pack('<I', len(guid)) + guid)
+  # interface, length, version 1.0, index (4 compatible IDs, 5 properties), count
+  return (struct.pack('<BIHHH', 0, 11 + len(compat), 1, 4, 1) + compat
+          + struct.pack('<BIHHH', 0, 11 + len(prop), 1, 5, 1) + prop)
+
+
+def build_descriptors(ms_os: bool = True) -> bytes:
   fs = _interface_desc() + _endpoint_desc(EP_OUT, 64) + _endpoint_desc(EP_IN, 64)
   hs = _interface_desc() + _endpoint_desc(EP_OUT, 512) + _endpoint_desc(EP_IN, 512)
   ss = (_interface_desc()
@@ -142,8 +167,12 @@ def build_descriptors() -> bytes:
   # struct usb_functionfs_descs_head_v2: magic, length, flags, then ALL the
   # per-speed counts together (one __le32 per flag set, in flag order), and only
   # then the descriptor blocks. Interleaving count/block per speed gets EINVAL.
-  body = struct.pack('<III', 3, 3, 5) + fs + hs + ss
   flags = FLAG_HAS_FS | FLAG_HAS_HS | FLAG_HAS_SS
+  if ms_os:
+    flags |= FLAG_HAS_MS_OS
+    body = struct.pack('<IIII', 3, 3, 5, 2) + fs + hs + ss + _ms_os_descs()
+  else:
+    body = struct.pack('<III', 3, 3, 5) + fs + hs + ss
   return struct.pack('<III', FUNCTIONFS_DESCRIPTORS_MAGIC_V2, 12 + len(body), flags) + body
 
 
@@ -188,21 +217,34 @@ class FfsTransport(StreamTransport):
     return self.try_send(msg_type, seq, parts)
 
   def __init__(self, mount: str = MOUNT, gadget: str | None = None,
-               udc: str | None = None):
+               udc: str | None = None, ms_os: bool = True):
+    """ms_os False: without the Microsoft OS descriptors, whatever the gadget's number says."""
     self._prepare(mount, gadget)
     try:
-      self.ep0 = os.open(os.path.join(mount, 'ep0'), os.O_RDWR)
-      os.write(self.ep0, build_descriptors())
-      os.write(self.ep0, build_strings())
-      if gadget is not None:
-        # Bind last: a FunctionFS gadget cannot attach until its descriptors
-        # are written, which is why jetlink-root.sh leaves UDC empty.
-        self.bind(udc)
+      self._bring_up(udc, ms_os)
       # ep1/ep2 exist now, but opening one before a host enables it costs the
       # gadget until the next reboot; see _ensure_epfiles.
     except BaseException:
       self.close()   # otherwise a failed bring-up leaks the descriptors it did open
       raise
+
+  def _bring_up(self, udc: str | None, ms_os: bool) -> None:
+    self.ep0 = os.open(os.path.join(self.mount, 'ep0'), os.O_RDWR)
+    os.write(self.ep0, build_descriptors(ms_os and self._windows_gadget()))
+    os.write(self.ep0, build_strings())
+    if self.gadget is not None:
+      # Bind last: a FunctionFS gadget cannot attach until its descriptors
+      # are written, which is why jetlink-root.sh leaves UDC empty.
+      self.bind(udc)
+
+  def _windows_gadget(self) -> bool:
+    """Whether jetlink-root.sh set the gadget up with the Microsoft OS
+    descriptors. By its number: under that one Windows must find them, and
+    under any other (iOS, or a kernel that refuses them) there are none."""
+    if self.gadget is None:
+      return False
+    with open(os.path.join(self.gadget, 'bcdDevice')) as f:
+      return f.read().strip() == WINDOWS_BCD
 
   def link_info(self) -> dict:
     return usb_link_info('usb', udc_speed(self.bound_udc))

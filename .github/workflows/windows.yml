@@ -1,0 +1,250 @@
+# jetlink-server on Windows: the build, the Swift tests, the comma's client
+# against it, one folder with the server and the tray app to use on a PC, and
+# Jetlink-Setup.exe, which installs that folder. The runner has no
+# GPU, so the tests run on TensorRT's fake shim and onnxruntime's CPU provider,
+# and the real shim is only compiled, into the artifact.
+name: Windows
+
+on:
+  push:
+    branches: [windows]
+    paths: &paths
+      - "JetlinkKit/**"
+      - "windows/**"
+      - "tests/test_windows_stop.py"
+      - "tests/windows_sockets.py"
+      - ".github/workflows/windows.yml"
+  pull_request:
+    paths: *paths
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # The version is jetlink/__init__.py's, as on the Mac. For a later Windows
+  # release of the same version, count this up: 1 makes 0.11.2.1. Back to 0
+  # when __version__ changes.
+  WINDOWS_REVISION: "1"
+  # The Mac's and Linux's Swift (ci.yml), from swift.org
+  SWIFT_VERSION: "6.3.3"
+  SWIFT_SHA256: 235626548f249cd516d3d4d90eee980dccad46f3822dac1f8e3119b0fede94b7
+  # Pinned's onnxruntime, Microsoft's NuGet package
+  ORT_VERSION: "1.29.0"
+  ORT_SHA256: 4557021fec4da3924e2e12ff44b1cc50b176de0d2c5c7daa89ab11c208b3a454
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  server:
+    name: jetlink-server
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      # The Linux tests' captured sysfs has ':' in its names, which Windows
+      # cannot write: Git may know of those files, but does not write them.
+      - name: Let Git read names Windows cannot write
+        run: git config --global core.protectNTFS false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/JetlinkKit/Tests/JetlinkLinuxTests/Fixtures/
+
+      - name: Install Swift
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Join-Path $env:RUNNER_TEMP 'swift.exe'
+          $v = $env:SWIFT_VERSION
+          curl.exe -fsSL --retry 3 -o $setup "https://download.swift.org/swift-$v-release/windows10/swift-$v-RELEASE/swift-$v-RELEASE-windows10.exe"
+          if ($LASTEXITCODE -ne 0) { throw "the download failed: $LASTEXITCODE" }
+          $sum = (Get-FileHash $setup -Algorithm SHA256).Hash
+          if ($sum -ne $env:SWIFT_SHA256) { throw "swift.exe does not match its pinned sha256: $sum" }
+          $p = Start-Process $setup -ArgumentList '/quiet', '/norestart' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "the Swift installer ended with $($p.ExitCode)" }
+          Remove-Item $setup
+          # what the installer set for new logins
+          foreach ($scope in 'Machine', 'User') {
+            $vars = [Environment]::GetEnvironmentVariables($scope)
+            if ($vars['SDKROOT']) { "SDKROOT=$($vars['SDKROOT'])" >> $env:GITHUB_ENV }
+            $vars['Path'] -split ';' | Where-Object { $_ -match 'Swift' } | ForEach-Object { $_ >> $env:GITHUB_PATH }
+          }
+
+      - name: Fetch onnxruntime and TensorRT's headers
+        timeout-minutes: 10
+        run: |
+          swift --version
+          ort=$RUNNER_TEMP/ort
+          mkdir -p "$ort/include/onnxruntime"
+          curl -fsSL --retry 3 -o "$ort/ort.zip" "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/$ORT_VERSION/microsoft.ml.onnxruntime.$ORT_VERSION.nupkg"
+          echo "$ORT_SHA256  $ort/ort.zip" | sha256sum -c -
+          # Windows' own tar, bsdtar, opens a zip and a deb, which Git's does not
+          bsdtar=/c/Windows/System32/tar.exe
+          "$bsdtar" -xf "$ort/ort.zip" -C "$ort" build/native/include runtimes/win-x64/native/onnxruntime.dll
+          mv "$ort"/build/native/include/* "$ort/include/onnxruntime/"
+          mv "$ort/runtimes/win-x64/native/onnxruntime.dll" "$ort/"
+          # NVIDIA's headers are the same files on every system. build-linux.sh
+          # unpacks them with dpkg-deb; bsdtar here cannot read the xz inside.
+          mkdir "$RUNNER_TEMP/tools"
+          cat > "$RUNNER_TEMP/tools/dpkg-deb" <<EOF
+          #!/usr/bin/env bash
+          set -euo pipefail
+          part=\$(mktemp -d)
+          "$bsdtar" -xf "\$2" -C "\$part"
+          7z x -y -o"\$part" "\$part"/data.tar.* > /dev/null
+          tar -xf "\$part/data.tar" -C "\$3" --exclude="*.so" --exclude=./usr/local/cuda-13.4/include # links
+          rm -rf "\$part"
+          EOF
+          chmod +x "$RUNNER_TEMP/tools/dpkg-deb"
+          export PATH="$(cygpath -u "$RUNNER_TEMP")/tools:$PATH"
+          scripts/build-linux.sh linux-x86_64 headers | tee "$RUNNER_TEMP/headers.txt"
+          trt=$(sed -n 's/^headers: \(.*include\)$/\1/p' "$RUNNER_TEMP/headers.txt")
+          test -f "$trt/NvInfer.h"
+          echo "ORT=$(cygpath -m "$ort")" >> "$GITHUB_ENV"
+          echo "TRT_HEADERS=$(cygpath -m "$trt")" >> "$GITHUB_ENV"
+
+      - name: Cache the build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: JetlinkKit/.build
+          key: windows-${{ env.SWIFT_VERSION }}-${{ hashFiles('JetlinkKit/Package.swift') }}
+
+      - name: Build the portable targets
+        run: |
+          for target in CWindows JetlinkWindows JetlinkLog JetlinkKit JetlinkRegistry JetlinkServer jetlink-server; do
+            echo "::group::$target"
+            swift build --package-path JetlinkKit --target "$target" -Xcc -I"$ORT/include"
+            echo "::endgroup::"
+          done
+
+      - name: Build the server for a PC, with the real TensorRT shim
+        run: |
+          version=$(sed -n "s/^__version__ = '\(.*\)'$/\1/p" jetlink/__init__.py)
+          test -n "$version"
+          if [[ $WINDOWS_REVISION != 0 ]]; then version+=.$WINDOWS_REVISION; fi
+          out=dist/Jetlink
+          export JETLINK_TENSORRT=$TRT_HEADERS
+          build=(swift build --package-path JetlinkKit --scratch-path build/windows -c release --product jetlink-server -Xcc -I"$ORT/include")
+          "${build[@]}"
+          bin=$("${build[@]}" --show-bin-path | tr '\\' /)
+          mkdir -p "$out/bin"
+          cp "$bin/jetlink-server.exe" "$out/bin/"
+          cp -R "$bin"/*.resources "$out/bin/"
+          # Swift's runtime, which has Visual C++'s in it
+          cp "$(cygpath -u "$LOCALAPPDATA")/Programs/Swift/Runtimes/$SWIFT_VERSION/usr/bin"/*.dll "$out/bin/"
+          test -f "$out/bin/vcruntime140.dll"
+          cp LICENSE windows/README.txt "$out/"
+          echo "$version" > "$out/VERSION"
+          echo "STAGE=$out" >> "$GITHUB_ENV"
+
+      - name: Try it with nothing but Windows on the path
+        run: |
+          export PATH=/c/Windows/System32:/usr/bin
+          test "$("$STAGE/bin/jetlink-server.exe" --version | tr -d '\r')" = "$(cat "$STAGE/VERSION")"
+          # The real shim, which says what this runner has not got; the fake never opens CUDA.
+          if "$STAGE/bin/jetlink-server.exe" backends --backend trt > trt.txt; then echo "a runner without a GPU ran TensorRT"; exit 1; fi
+          cat trt.txt
+          grep -F 'trt: not usable: no CUDA driver: nvcuda.dll' trt.txt
+          # Without TensorRT it must fail, not drive on the CPU with a slow onnxruntime.
+          if "$STAGE/bin/jetlink-server.exe" backends; then echo "it would serve without TensorRT"; exit 1; fi
+
+      - name: Build the tray app and the USB driver's tool into the same folder
+        shell: cmd
+        run: |
+          call windows\tray\build.cmd || exit /b 1
+          copy /y windows\tray\out\JetlinkTray.exe "%STAGE:/=\%\bin\" || exit /b 1
+          call windows\usb-driver\build.cmd || exit /b 1
+          copy /y windows\usb-driver\build\jetlink-usb-driver.exe "%STAGE:/=\%\bin\" || exit /b 1
+
+      - name: The tray app with the real server, no comma plugged in
+        run: |
+          # onnxruntime's CPU stands in for the GPU this runner has not got
+          cp -R "$STAGE" "$RUNNER_TEMP/tray-test"
+          cp "$ORT/onnxruntime.dll" "$RUNNER_TEMP/tray-test/bin/"
+          windows/tray/out-tests/Tests.exe "$(cygpath -w "$RUNNER_TEMP/tray-test/bin")" real
+
+      - name: Build the package and the tests
+        run: swift build --package-path JetlinkKit --build-tests -Xcc -I"$ORT/include"
+
+      - name: Run the Swift tests
+        run: |
+          # beside the program: System32 has a copy of Windows' own, an older one
+          bin=$(swift build --package-path JetlinkKit --show-bin-path | tr '\\' /)
+          cp "$ORT/onnxruntime.dll" "$bin/"
+          echo "JETLINK_SERVER_BIN=$bin/jetlink-server.exe" >> "$GITHUB_ENV"
+          export JETLINK_SERVER_BIN=$bin/jetlink-server.exe
+          swift test --package-path JetlinkKit --skip-build -Xcc -I"$ORT/include"
+
+      - name: Run the comma's client against jetlink-server
+        if: ${{ !cancelled() && env.JETLINK_SERVER_BIN }}
+        run: |
+          python -m pip install numpy==2.2.6 pytest==8.4.2
+          python -m pytest -q -rs -p tests.windows_sockets tests/test_swift_server.py tests/test_windows_stop.py
+
+      - name: Upload the folder
+        if: ${{ !cancelled() && env.STAGE }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: Jetlink-Windows-x86_64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  setup:
+    name: Jetlink-Setup.exe
+    needs: server
+    # Windows 11's own version number, and none of the build's files. Has Inno Setup.
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Let Git read names Windows cannot write
+        run: git config --global core.protectNTFS false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: windows
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: Jetlink-Windows-x86_64
+          path: dist
+
+      - name: Build
+        run: |
+          MSYS2_ARG_CONV_EXCL='*' "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" 'windows\setup\Jetlink.iss'
+          cp dist/Jetlink/VERSION dist/setup/
+          cd dist/setup
+          sha256sum --text Jetlink-Setup.exe | tee Jetlink-Setup.exe.sha256
+          ls -l
+
+      - name: Install, update and uninstall it
+        shell: pwsh
+        run: windows\setup\test.ps1 -Setup dist\setup\Jetlink-Setup.exe -Folder dist\Jetlink -Pictures pictures
+
+      - name: Upload the pictures and logs of the test
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: Jetlink-Setup-test
+          path: pictures/
+          if-no-files-found: warn
+          retention-days: 14
+
+      # last: only a setup that passed
+      - name: Upload the setup
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: Jetlink-Setup
+          path: dist/setup/
+          if-no-files-found: error
+          retention-days: 90

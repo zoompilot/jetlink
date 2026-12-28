@@ -1,0 +1,46 @@
+# Builds and tests the Windows tray app (windows/tray).
+name: Windows tray
+
+on:
+  push:
+    branches: [windows]
+    paths: &paths ["windows/tray/**", ".github/workflows/windows-tray.yml"]
+  pull_request:
+    paths: *paths
+
+concurrency:
+  group: windows-tray-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  tray:
+    name: Build and test
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      # Test fixtures elsewhere have ':' in their names, which Windows cannot
+      # write: Git may know those paths here, but only windows/ is written.
+      - name: Let Git read the other paths
+        run: git config --global core.protectNTFS false
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: windows
+
+      - name: Build, warnings are errors
+        shell: cmd
+        run: windows\tray\build.cmd
+
+      - name: Test
+        shell: cmd
+        run: windows\tray\out-tests\Tests.exe windows\tray\out\try-with-fake-server
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JetlinkTray
+          path: windows/tray/out
+          if-no-files-found: error

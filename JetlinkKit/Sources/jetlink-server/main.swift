@@ -1,10 +1,13 @@
 // The jetlink server as a command: the daemon on a Jetson or a Linux PC, and
-// a Mac's server in a terminal. Only Linux and macOS build it; elsewhere this
+// a Mac's or a Windows PC's server in a terminal. Only they build it; elsewhere this
 // is an empty program, so the package still builds everything everywhere.
-#if os(macOS) || os(Linux)
+#if os(macOS) || os(Linux) || os(Windows)
   import ArgumentParser
   import Foundation
   import JetlinkKit
+  #if os(Windows)
+    import CRT
+  #endif
 
   struct JetlinkServerCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
@@ -55,5 +58,11 @@
     #endif
   }
 
+  #if os(Windows)
+    // the C shims' fopen takes a path in the locale's encoding, and ours are UTF-8
+    if setlocale(LC_CTYPE, ".UTF8") == nil {
+      FileHandle.standardError.write(Data("Windows has no UTF-8 locale: a path that is not ASCII will fail\n".utf8))
+    }
+  #endif
   JetlinkServerCommand.runAndExit()
 #endif

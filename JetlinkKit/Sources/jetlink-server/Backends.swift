@@ -1,4 +1,4 @@
-#if os(macOS) || os(Linux)
+#if os(macOS) || os(Linux) || os(Windows)
   import ArgumentParser
   import Foundation
   import JetlinkLiteRT
@@ -7,6 +7,9 @@
   #if os(Linux)
     import JetlinkLinux
     import JetlinkTRT
+  #elseif os(Windows)
+    import JetlinkTRT
+    import JetlinkWindows
   #endif
 
   /// What runs the model. `auto` is TensorRT where it loads; on Linux then
@@ -94,7 +97,12 @@
     /// JETLINK_FAULT_CUDA_AFTER=N makes every frame after the first N fail
     /// as a sticky CUDA error does, to test the fatal exit.
     func trt() throws -> any EngineBackend {
-      #if os(Linux)
+      #if os(Linux) || os(Windows)
+        #if os(Linux)
+          let available: @Sendable () -> Int = { Platform.memAvailableBytes() }
+        #else
+          let available: @Sendable () -> Int = { memAvailableBytes() }
+        #endif
         var index = 0
         if let device {
           guard let parsed = Int(device), parsed >= 0 else { throw HostError.invalid("--device \(device) is not a CUDA device index") }
@@ -103,9 +111,9 @@
         let faultAfter = ProcessInfo.processInfo.environment["JETLINK_FAULT_CUDA_AFTER"].flatMap { Int($0) }
         return TrtBackend(
           trt: try TensorRT(device: index, libraries: tensorrtLibs), gpuTiming: gpuTiming, faultAfter: faultAfter, quiet: quiet,
-          available: { Platform.memAvailableBytes() })
+          available: available)
       #else
-        throw HostError.invalid("TensorRT runs on Linux only")
+        throw HostError.invalid("TensorRT runs on Linux and Windows only")
       #endif
     }
 
@@ -132,6 +140,9 @@
       guard let profile = LiteRtProfile(rawValue: name) else {
         throw HostError.invalid("LiteRT has no device \(name): \(LiteRtProfile.allCases.map(\.rawValue).joined(separator: " or "))")
       }
+      #if os(Windows)
+        throw HostError.invalid("this build does not run LiteRT on Windows")
+      #endif
       var vulkan: VulkanGPU?
       #if os(Linux)
         if profile == .gpu {
@@ -235,7 +246,7 @@
         case .success(let backend):
           let runtime = [BackendName.trt: "TensorRT", .litert: "LiteRT"][name] ?? "onnxruntime"
           var line = "\(name.rawValue): usable: \(runtime) \(backend.runtimeVersion) on \(backend.deviceTag())"
-          #if os(Linux)
+          #if os(Linux) || os(Windows)
             if let trt = (backend as? TrtBackend)?.trt, !trt.library.isEmpty {
               line += ", libraries in \(URL(fileURLWithPath: trt.library).deletingLastPathComponent().path)"
             }

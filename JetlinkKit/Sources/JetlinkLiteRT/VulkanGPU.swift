@@ -2,6 +2,10 @@ import CLiteRt
 import Foundation
 import JetlinkServer
 
+#if os(Windows)
+  import CWindows  // setenv
+#endif
+
 /// A GPU the system's Vulkan lists. On a Linux PC LiteRT's GPU accelerator
 /// is WebGPU's, Dawn, which runs on Vulkan: an AMD or Intel GPU through
 /// Mesa's RADV or ANV, or any other GPU with a Vulkan driver.

@@ -168,7 +168,7 @@ public final class PickStore: @unchecked Sendable {
     }
     do {
       let data = try JSONSerialization.data(withJSONObject: d, options: [.sortedKeys])
-      try data.write(to: url, options: .atomic)
+      try Files.replacing { try data.write(to: url, options: .atomic) }
     } catch {
       log.warning("could not keep the pick: \(String(describing: error))")
     }

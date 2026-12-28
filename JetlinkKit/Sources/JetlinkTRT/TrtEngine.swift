@@ -5,6 +5,9 @@ import JetlinkServer
 
 #if canImport(Android)
   import Android
+#elseif os(Windows)
+  import JetlinkWindows
+  import CRT
 #endif
 
 /// A TensorRT plan, loaded: the Swift form of the Python server's
@@ -486,20 +489,27 @@ enum TrtPlan {
   /// once.
   fileprivate static func load(_ plan: URL, _ trt: TensorRT, urgent: Bool) throws -> (Parts, Parts?) {
     let name = plan.lastPathComponent
-    let fd = open(plan.path, O_RDONLY | O_CLOEXEC)
-    guard fd >= 0 else { throw TrtError("cannot open \(name): \(String(cString: strerror(errno)))") }
-    defer { _ = close(fd) }
-    var status = stat()
-    guard fstat(fd, &status) == 0 else { throw TrtError("cannot stat \(name): \(String(cString: strerror(errno)))") }
-    let size = Int(status.st_size)
-    guard size > 0 else { throw ArtifactInvalid("\(name): the plan is empty") }
-    // Optional on Glibc, not on Bionic, whose MAP_FAILED Swift cannot import.
-    let mapped: UnsafeMutableRawPointer? = mmap(nil, size, PROT_READ, MAP_PRIVATE, fd, 0)
-    guard let base = mapped, base != UnsafeMutableRawPointer(bitPattern: -1) else {
-      throw TrtError("cannot map \(name): \(String(cString: strerror(errno)))")
-    }
-    defer { munmap(base, size) }
-    let bytes = UnsafeRawBufferPointer(start: base, count: size)
+    #if os(Windows)
+      guard let bytes = mapFile(plan.path) else { throw TrtError("cannot map \(name): \(String(cString: strerror(errno)))") }
+      defer { unmapFile(bytes) }
+      let size = bytes.count
+      guard size > 0 else { throw ArtifactInvalid("\(name): the plan is empty") }
+    #else
+      let fd = open(plan.path, O_RDONLY | O_CLOEXEC)
+      guard fd >= 0 else { throw TrtError("cannot open \(name): \(String(cString: strerror(errno)))") }
+      defer { _ = close(fd) }
+      var status = stat()
+      guard fstat(fd, &status) == 0 else { throw TrtError("cannot stat \(name): \(String(cString: strerror(errno)))") }
+      let size = Int(status.st_size)
+      guard size > 0 else { throw ArtifactInvalid("\(name): the plan is empty") }
+      // Optional on Glibc, not on Bionic, whose MAP_FAILED Swift cannot import.
+      let mapped: UnsafeMutableRawPointer? = mmap(nil, size, PROT_READ, MAP_PRIVATE, fd, 0)
+      guard let base = mapped, base != UnsafeMutableRawPointer(bitPattern: -1) else {
+        throw TrtError("cannot map \(name): \(String(cString: strerror(errno)))")
+      }
+      defer { munmap(base, size) }
+      let bytes = UnsafeRawBufferPointer(start: base, count: size)
+    #endif
     guard size > headerSize, bytes.prefix(magic.count).elementsEqual(magic) else {
       return (try Parts(plan: bytes, name: name, trt: trt, urgent: urgent), nil)
     }

@@ -1,4 +1,4 @@
-#if os(macOS) || os(Linux)
+#if os(macOS) || os(Linux) || os(Windows)
   import ArgumentParser
   import Foundation
   import JetlinkStatusPage
@@ -39,6 +39,10 @@
         FileHandle.standardError.write(Data("Could not write \(file): \(error.localizedDescription)\n".utf8))
         throw ExitCode.failure
       }
+      #if os(Windows)
+        FileHandle.standardError.write(
+          Data("Whoever can read this directory can read \(file): Windows has no mode 0600, so keep it in your own profile.\n".utf8))
+      #endif
       if generate { print(password) }
     }
   }

@@ -142,7 +142,10 @@ public final class Server: @unchecked Sendable {
     host = EngineHost(cache: cache, hooks: hooks)
     // A write to a socket the comma closed must be an error, not a signal
     // that kills the app.
-    signal(SIGPIPE, SIG_IGN)
+    // Windows has no such signal.
+    #if !os(Windows)
+      signal(SIGPIPE, SIG_IGN)
+    #endif
   }
 
   /// Listens, dials and opens the USB gadget as configured, and serves until
@@ -470,12 +473,9 @@ public final class Server: @unchecked Sendable {
       guard gadget.present() else {
         quiet = 0
         waiting.say(Server.usbWaiting)
-        let link = currentLink.state
-        if link == .disconnected {
-          setLink(LinkEvent(state: .waiting, detail: Server.usbWaiting, peer: nil))
-        }
+        setWaiting(Server.usbWaiting)
         // A comma served over TCP meanwhile keeps the host up as a gadget does.
-        if link != .connected, hooks.gadgetIdle?(.absent) == true {
+        if currentLink.state != .connected, hooks.gadgetIdle?(.absent) == true {
           continue
         }
         Thread.sleep(forTimeInterval: Server.usbPoll)
@@ -491,9 +491,14 @@ public final class Server: @unchecked Sendable {
         // first opens claim the stale device and fail, and the comma is back
         // a poll later, not two seconds.
         quiet += 1
-        waiting.say("could not open the gadget: \(String(describing: error))")
+        let why = "could not open the gadget: \(String(describing: error))"
+        waiting.say(why)
+        setWaiting(why)
         Thread.sleep(forTimeInterval: quiet <= Server.usbQuickRetries ? Server.usbPoll : Server.usbQuietRetry)
         continue
+      }
+      if currentLink.state == .waiting {
+        setWaiting(Server.usbWaiting)
       }
       let (done, session) = takeover(transport)
       done.wait()
@@ -514,6 +519,14 @@ public final class Server: @unchecked Sendable {
     lock.lock()
     defer { lock.unlock() }
     return stopped
+  }
+
+  /// The link is waiting, and why, unless a comma is connected over TCP
+  /// meanwhile. An event only when that is news.
+  private func setWaiting(_ why: String) {
+    let link = currentLink
+    guard link.state != .connected, link.state != .waiting || link.detail != why else { return }
+    setLink(LinkEvent(state: .waiting, detail: why, peer: nil))
   }
 
   private func setLink(_ event: LinkEvent) {

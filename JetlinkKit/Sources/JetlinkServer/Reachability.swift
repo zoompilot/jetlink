@@ -1,5 +1,9 @@
 import Foundation
 
+#if os(Windows)
+  import JetlinkWindows
+#endif
+
 /// Whether this machine has a way to the internet at all, without asking the
 /// network: a default route, as Linux lists them in /proc. A Jetson in a car
 /// has none until it joins a Wi-Fi network. Elsewhere, and where /proc is not
@@ -12,6 +16,8 @@ enum Reachability {
       let v6 = try? String(contentsOfFile: ipv6, encoding: .utf8)
       if v4 == nil && v6 == nil { return true }
       return defaultRoute(ipv4: v4 ?? "", ipv6: v6 ?? "")
+    #elseif os(Windows)
+      return hasInternetRoute()
     #else
       return true
     #endif

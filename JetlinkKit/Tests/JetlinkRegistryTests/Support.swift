@@ -46,7 +46,7 @@ extension TemporaryDirectory {
 // MockNet and LocalServer are JetlinkTestSupport's, which the command's tests
 // share.
 
-#if canImport(Darwin) || canImport(Glibc)
+#if canImport(Darwin) || canImport(Glibc) || os(Windows)
   extension LocalServer {
     /// The SHA-256 of what is served, without holding it.
     var sha256: String {

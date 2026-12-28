@@ -25,6 +25,9 @@ final class HungUpLink: MessageLink, @unchecked Sendable {
   func close() {}
 }
 
+/// Windows' systemUptime steps by 16 ms, too coarse to order two calls.
+private func uptime() -> TimeInterval { Double(DispatchTime.now().uptimeNanoseconds) / 1e9 }
+
 /// A gadget that is off the bus until `plug` and back off after the comma
 /// unplugs, recording when the USB loop looked.
 final class ComingAndGoingGadget: GadgetSource, @unchecked Sendable {
@@ -47,7 +50,7 @@ final class ComingAndGoingGadget: GadgetSource, @unchecked Sendable {
 
   func present() -> Bool {
     lock.withLock {
-      looked.append(ProcessInfo.processInfo.systemUptime)
+      looked.append(uptime())
       return pipes != nil
     }
   }
@@ -177,7 +180,7 @@ struct ServerHooksTests {
     let hooks = ServerHooks(gadgetIdle: { event in
       events.append(event)
       guard event == .absent, slept.all.isEmpty else { return false }
-      slept.append(ProcessInfo.processInfo.systemUptime)
+      slept.append(uptime())
       return true
     })
     let cache = try TemporaryDirectory()

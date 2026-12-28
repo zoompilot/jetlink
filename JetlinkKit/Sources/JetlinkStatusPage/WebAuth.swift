@@ -6,6 +6,9 @@ import JetlinkRegistry
   import Glibc
 #elseif canImport(Darwin)
   import Darwin
+#elseif os(Windows)
+  import JetlinkWindows
+  import CRT
 #endif
 
 #if canImport(CryptoKit)

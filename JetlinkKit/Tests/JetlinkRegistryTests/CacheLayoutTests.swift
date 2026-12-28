@@ -103,7 +103,7 @@ struct CacheLayoutTests {
       try Data("x".utf8).write(to: directory.appending(path: "inner/model"))
       try Data("{}".utf8).write(to: tmp.layout.engines.appending(path: "m\(i).json"))
       let stamp = Date(timeIntervalSince1970: 1_000_000 + Double(i))
-      try FileManager.default.setAttributes([.modificationDate: stamp], ofItemAtPath: directory.path(percentEncoded: false))
+      try setModified(directory, stamp)
     }
     cache.prune(keep: 1)
     #expect(tmp.names("engines") == ["m2.dir", "m2.json"])
@@ -130,7 +130,7 @@ struct CacheLayoutTests {
       try Data("x".utf8).write(to: directory.appending(path: "engine.plan"))
     }
     let old = Date().addingTimeInterval(-7 * 3600)
-    try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: stale.path(percentEncoded: false))
+    try setModified(stale, old)
 
     cache.sweepTemp()
 

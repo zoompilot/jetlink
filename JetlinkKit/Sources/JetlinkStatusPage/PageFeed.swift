@@ -1,6 +1,11 @@
 import Foundation
 import JetlinkKit
 
+#if os(Windows)
+  import JetlinkServer
+  import JetlinkWindows
+#endif
+
 /// The host's side of the page's hardware panel: JetlinkLinux's
 /// `PageHardware` on a Jetson or a Linux PC, none elsewhere. Only the page's
 /// sampler thread calls it, one call at a time, and only while a page is open.
@@ -300,6 +305,8 @@ enum PageThread {
   static func lowerPriority() {
     #if os(Linux)
       _ = setpriority(__priority_which_t(PRIO_PROCESS.rawValue), 0, 19)
+    #elseif os(Windows)
+      if !lowerThreadPriority() { ServerLog(category: "page").warning("Windows kept a web page thread at normal priority") }
     #endif
   }
 }

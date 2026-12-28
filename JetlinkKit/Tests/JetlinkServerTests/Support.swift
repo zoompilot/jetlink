@@ -314,7 +314,7 @@ struct Golden {
   /// fp16) lands within about 3% of Python's and tiny_stateful (fp32) bit for
   /// bit; there replies are held to what verify_parity asks of a phone.
   static var exact: Bool {
-    #if os(Android) || os(Linux)
+    #if os(Android) || os(Linux) || os(Windows)
       false
     #else
       true

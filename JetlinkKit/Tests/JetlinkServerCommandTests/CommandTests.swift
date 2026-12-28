@@ -1,4 +1,4 @@
-#if os(macOS) || os(Linux)
+#if os(macOS) || os(Linux) || os(Windows)
   import ArgumentParser
   import Foundation
   import JetlinkKit
@@ -10,11 +10,36 @@
   @testable import jetlink_server
 
   struct ParsingTests {
+    private static let installedUnit: Bool = {
+      #if os(Windows)
+        false
+      #else
+        true
+      #endif
+    }()
+
     private func root(_ arguments: [String]) throws -> any ParsableCommand {
       try JetlinkServerCommand.parseAsRoot(arguments)
     }
 
-    @Test func serveIsTheDefaultAndTakesWhatTheInstalledUnitPasses() throws {
+    #if os(Windows)
+      @Test func whatWindowsCannotDoIsRefused() throws {
+        for (option, arguments) in [
+          ("--poweroff", ["--poweroff"]), ("--quiet", ["--quiet"]), ("--power-mode", ["--power-mode", "x"]),
+          ("--power-mode", ["--clocks", "on", "--power-mode", "x"]), ("--sleep-after", ["--usb", "--sleep-after", "900"]),
+        ] {
+          #expect { try root(arguments) } throws: { JetlinkServerCommand.message(for: $0).contains("\(option) cannot be used on Windows") }
+        }
+      }
+
+      /// What windows/tray passes.
+      @Test func theTrayAppsOptionsAreTaken() throws {
+        let serve = try #require(try root(["serve", "--usb", "--status-port", "5600", "--web-auth", "C:\\a b\\web-auth.json"]) as? Serve)
+        #expect(serve.usb && !serve.listen && serve.statusPort == 5600 && serve.webAuth == "C:\\a b\\web-auth.json")
+      }
+    #endif
+
+    @Test(.enabled(if: installedUnit, "Windows refuses --poweroff")) func serveIsTheDefaultAndTakesWhatTheInstalledUnitPasses() throws {
       let command = try root([
         "--usb", "--backend", "trt", "--cache", "/var/lib/jetlink", "--sleep-after", "900", "--status-port", "5600", "--poweroff",
       ])
@@ -32,8 +57,12 @@
       let serve = try #require(try root(["--backend", "litert", "--device", "cpu"]) as? Serve)
       #expect(serve.chosen.backend == .litert && serve.chosen.device == "cpu")
       #expect { try BackendOptions(device: "tpu").litert() } throws: { "\($0)".contains("gpu or cpu or npu") }
-      // the NPU's profile is a phone's
-      #expect { try BackendOptions(device: "npu").litert() } throws: { "\($0)".contains("runs on Android") }
+      #if os(Windows)
+        #expect { try BackendOptions().litert() } throws: { "\($0)".contains("does not run LiteRT on Windows") }
+      #else
+        // the NPU's profile is a phone's
+        #expect { try BackendOptions(device: "npu").litert() } throws: { "\($0)".contains("runs on Android") }
+      #endif
     }
 
     @Test func tensorrtDefaultsToLibBesideBinWhenThere() throws {
@@ -88,9 +117,9 @@
       let tmp = try TemporaryDirectory()
       let binary = tmp.url.appending(path: "bin/jetlink-server")
       #expect(productVersion(executable: binary) == Pinned.productVersion)
-      try "0.7.0-dev.8b8268e\n".write(to: tmp.url.appending(path: "VERSION"), atomically: true, encoding: .utf8)
+      try Files.replacing { try "0.7.0-dev.8b8268e\n".write(to: tmp.url.appending(path: "VERSION"), atomically: true, encoding: .utf8) }
       #expect(productVersion(executable: binary) == "0.7.0-dev.8b8268e")
-      try "\n".write(to: tmp.url.appending(path: "VERSION"), atomically: true, encoding: .utf8)
+      try Files.replacing { try "\n".write(to: tmp.url.appending(path: "VERSION"), atomically: true, encoding: .utf8) }
       #expect(productVersion(executable: binary) == Pinned.productVersion)
       #expect(productVersion(executable: nil) == Pinned.productVersion)
     }

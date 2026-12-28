@@ -56,7 +56,11 @@ public final class LogRing: @unchecked Sendable {
 public func logTimestamp(_ date: Date, separator: String) -> String {
   var seconds = time_t(date.timeIntervalSince1970.rounded(.down))
   var parts = tm()
-  localtime_r(&seconds, &parts)
+  #if os(Windows)
+    localtime_s(&parts, &seconds)
+  #else
+    localtime_r(&seconds, &parts)
+  #endif
   let millis = min(999, Int((date.timeIntervalSince1970 - Double(seconds)) * 1000))
   let time = String(
     format: "%04d-%02d-%02d %02d:%02d:%02d", Int(parts.tm_year) + 1900, Int(parts.tm_mon) + 1, Int(parts.tm_mday), Int(parts.tm_hour),

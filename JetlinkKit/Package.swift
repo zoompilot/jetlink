@@ -16,7 +16,7 @@
 // in $JETLINK_LITERT_DIR on a Mac or Linux (the ai-edge-litert wheel's), and
 // in the app's nativeLibraryDir on Android (the LiteRT AAR's).
 //
-// CTrt is the real shim over TensorRT only on Linux with JETLINK_TENSORRT set to
+// CTrt is the real shim over TensorRT only on Linux and Windows with JETLINK_TENSORRT set to
 // a directory holding TensorRT's and CUDA's headers (scripts/build-linux.sh
 // fetches them). Everywhere else it is the fake over host memory, which the
 // tests run on and which never opens TensorRT, so a build without the headers
@@ -26,14 +26,18 @@ import PackageDescription
 let apple: [Platform] = [.macOS, .iOS]
 /// No CryptoKit and no onnxruntime framework: swift-crypto, and dlopen.
 let linux: [Platform] = [.linux, .android]
+let windows: [Platform] = [.windows]
 
-#if os(Linux)
+#if os(Linux) || os(Windows)
   let tensorRT = Context.environment["JETLINK_TENSORRT"]
 #else
   let tensorRT: String? = nil
 #endif
 
-let crypto: Target.Dependency = .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: linux))
+let crypto: Target.Dependency = .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: linux + windows))
+/// POSIX's names over Windows', for the Swift and for the C.
+let win32: Target.Dependency = .target(name: "JetlinkWindows", condition: .when(platforms: windows))
+let cwin32: Target.Dependency = .target(name: "CWindows", condition: .when(platforms: windows))
 
 let package = Package(
   name: "JetlinkKit",
@@ -54,12 +58,15 @@ let package = Package(
     .package(url: "https://github.com/apple/swift-argument-parser.git", exact: "1.8.2"),
   ],
   targets: [
+    // Both compile to nothing but on Windows.
+    .target(name: "CWindows"),
+    .target(name: "JetlinkWindows"),
     // os.Logger's shape, where there is no os module.
     .target(name: "JetlinkLog"),
     .target(name: "JetlinkKit", dependencies: ["JetlinkLog"]),
     .target(name: "JetlinkUI", dependencies: ["JetlinkKit"]),
     .target(name: "JetlinkONNX", dependencies: ["JetlinkLog"]),
-    .target(name: "JetlinkRegistry", dependencies: ["JetlinkKit", "JetlinkLog", crypto]),
+    .target(name: "JetlinkRegistry", dependencies: ["JetlinkKit", "JetlinkLog", win32, crypto]),
     // onnxruntime's own iOS/macOS build, the archive its CocoaPods pod and Swift
     // package ship: a static xcframework with device, simulator and macOS
     // slices, of the release Pinned names (1.29.0). Served from jetlink's own
@@ -71,8 +78,8 @@ let package = Package(
       checksum: "ab89ea27b074201b83c12526d7f7206b916ecd5315174d372d6c27b659e49860"),
     .target(
       name: "COrt",
-      dependencies: [.target(name: "onnxruntime", condition: .when(platforms: apple))],
-      cSettings: [.define("JL_ORT_DLOPEN", .when(platforms: linux))],
+      dependencies: [.target(name: "onnxruntime", condition: .when(platforms: apple)), cwin32],
+      cSettings: [.define("JL_ORT_DLOPEN", .when(platforms: linux + windows))],
       linkerSettings: [
         .linkedFramework("CoreML", .when(platforms: apple)),
         .linkedFramework("Foundation", .when(platforms: apple)),
@@ -86,24 +93,33 @@ let package = Package(
     // nothing here touches OpenGL, and Android's EGL headers are not needed.
     .target(
       name: "CLiteRt",
+      dependencies: [cwin32],
       exclude: ["vendor/LICENSE", "vendor/SOURCE.txt"],
       cSettings: [.headerSearchPath("vendor"), .define("LITERT_DISABLE_OPENGL_SUPPORT")],
       linkerSettings: [.linkedLibrary("dl", .when(platforms: linux))]),
     // usbdevfs's ioctls, which are macros Swift cannot import.
     .target(name: "CUsbfs"),
+    // Windows' USB; it compiles to nothing elsewhere.
+    .target(
+      name: "CWinusb",
+      linkerSettings: ["winusb", "setupapi", "cfgmgr32", "rpcrt4", "advapi32"].map { .linkedLibrary($0, .when(platforms: windows)) }),
     .target(
       name: "JetlinkServer",
-      dependencies: ["JetlinkKit", "JetlinkONNX", "JetlinkRegistry", "JetlinkLog", .target(name: "CUsbfs", condition: .when(platforms: linux))]),
+      dependencies: [
+        "JetlinkKit", "JetlinkONNX", "JetlinkRegistry", "JetlinkLog", win32, .target(name: "CUsbfs", condition: .when(platforms: linux)),
+        .target(name: "CWinusb", condition: .when(platforms: windows)),
+      ]),
     .target(
       name: "JetlinkORT", dependencies: ["JetlinkKit", "JetlinkONNX", "JetlinkServer", "COrt"],
       linkerSettings: [.linkedFramework("Metal", .when(platforms: apple))]),
-    .target(name: "JetlinkLiteRT", dependencies: ["CLiteRt", "JetlinkKit", "JetlinkONNX", "JetlinkRegistry", "JetlinkServer", crypto]),
+    .target(name: "JetlinkLiteRT", dependencies: ["CLiteRt", "JetlinkKit", "JetlinkONNX", "JetlinkRegistry", "JetlinkServer", cwin32, crypto]),
     .target(
       name: "CTrt",
+      dependencies: [cwin32],
       exclude: [tensorRT == nil ? "jl_trt.cpp" : "jl_trt_fake.c"],
       cxxSettings: tensorRT.map { [.unsafeFlags(["-isystem", $0])] } ?? [],
       linkerSettings: [.linkedLibrary("dl", .when(platforms: [.linux])), .linkedLibrary("m", .when(platforms: [.linux]))]),
-    .target(name: "JetlinkTRT", dependencies: ["CTrt", "JetlinkKit", "JetlinkServer", "JetlinkONNX"]),
+    .target(name: "JetlinkTRT", dependencies: ["CTrt", "JetlinkKit", "JetlinkServer", "JetlinkONNX", win32]),
     .target(
       name: "JetlinkLinux",
       dependencies: [
@@ -114,22 +130,22 @@ let package = Package(
     .target(
       name: "JetlinkStatusPage",
       dependencies: [
-        "JetlinkKit", "JetlinkLog", "JetlinkRegistry", "JetlinkServer", crypto, .product(name: "CryptoExtras", package: "swift-crypto"),
+        "JetlinkKit", "JetlinkLog", "JetlinkRegistry", "JetlinkServer", win32, crypto, .product(name: "CryptoExtras", package: "swift-crypto"),
       ], resources: [.copy("Resources")]),
     .target(
       name: "JetlinkAndroid", dependencies: ["JetlinkKit", "JetlinkServer", "JetlinkORT", "JetlinkLiteRT"],
       linkerSettings: [.linkedLibrary("log", .when(platforms: [.android]))]),
-    // Built for Linux and macOS; elsewhere its sources compile to an empty program.
+    // Built for Linux, macOS and Windows; elsewhere its sources compile to an empty program.
     .executableTarget(
       name: "jetlink-server",
       dependencies: [
         "JetlinkKit", "JetlinkLog", "JetlinkRegistry", "JetlinkServer", "JetlinkORT", "JetlinkLiteRT", "JetlinkStatusPage",
-        .target(name: "JetlinkTRT", condition: .when(platforms: [.linux])),
+        win32, .target(name: "JetlinkTRT", condition: .when(platforms: [.linux, .windows])),
         .target(name: "JetlinkLinux", condition: .when(platforms: [.linux])),
-        .product(name: "ArgumentParser", package: "swift-argument-parser", condition: .when(platforms: [.macOS, .linux])),
+        .product(name: "ArgumentParser", package: "swift-argument-parser", condition: .when(platforms: [.macOS, .linux, .windows])),
       ]),
     // Helpers more than one test target uses: fixtures, scratch directories, waits, a fake network.
-    .target(name: "JetlinkTestSupport", dependencies: ["JetlinkRegistry", "JetlinkServer"], path: "Tests/JetlinkTestSupport"),
+    .target(name: "JetlinkTestSupport", dependencies: ["JetlinkRegistry", "JetlinkServer", win32], path: "Tests/JetlinkTestSupport"),
     .testTarget(name: "JetlinkKitTests", dependencies: ["JetlinkKit", "JetlinkUI", "JetlinkTestSupport"], resources: [.copy("Fixtures")]),
     // The fixtures are read in place through #filePath, so they are not resources.
     .testTarget(name: "JetlinkONNXTests", dependencies: ["JetlinkONNX", "JetlinkTestSupport", crypto], exclude: ["Fixtures"]),
@@ -155,9 +171,9 @@ let package = Package(
     .testTarget(
       name: "JetlinkServerCommandTests",
       dependencies: [
-        .target(name: "jetlink-server", condition: .when(platforms: [.macOS, .linux])),
+        .target(name: "jetlink-server", condition: .when(platforms: [.macOS, .linux, .windows])),
         "JetlinkKit", "JetlinkRegistry", "JetlinkServer", "JetlinkTestSupport",
-        .product(name: "ArgumentParser", package: "swift-argument-parser", condition: .when(platforms: [.macOS, .linux])),
+        .product(name: "ArgumentParser", package: "swift-argument-parser", condition: .when(platforms: [.macOS, .linux, .windows])),
       ]),
   ],
   cxxLanguageStandard: .cxx17

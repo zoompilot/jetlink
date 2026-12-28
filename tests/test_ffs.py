@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import errno
 import os
+import struct
 import threading
 import time
 from collections import deque
@@ -39,6 +40,45 @@ def mount(tmp_path):
   for ep in ('ep0', 'ep1', 'ep2'):
     os.mkfifo(tmp_path / ep)
   return tmp_path
+
+
+# -- the Microsoft OS descriptors ---------------------------------------------
+
+# By hand from linux/usb/functionfs.h's OSDesc[] tables. What Windows gets of it,
+# by Microsoft's "WinUSB device" page: the compatible ID WINUSB, and the property
+# DeviceInterfaceGUID of 40 bytes with a GUID of 78, both UTF-16 with their NUL.
+OS_DESCS = (
+  bytes.fromhex('00 23000000 0100 0400 01 00')   # interface 0, 35 bytes, 1.0, index 4, one
+  + bytes.fromhex('00 01') + b'WINUSB\0\0' + bytes(8 + 6)
+  + bytes.fromhex('00 54000000 0100 0500 0100')  # interface 0, 84 bytes, 1.0, index 5, one
+  + bytes.fromhex('49000000 01000000')           # 73 bytes, a string
+  + bytes.fromhex('1400') + b'DeviceInterfaceGUID\0'
+  + bytes.fromhex('27000000') + b'{3C6E7B52-9D1F-4A8B-B0E4-5F27A1C9D683}\0')
+
+
+def test_the_os_descriptors_are_the_documented_bytes():
+  plain, full = ffs.build_descriptors(ms_os=False), ffs.build_descriptors()
+  assert full.endswith(OS_DESCS) and len(OS_DESCS) == 35 + 84
+  assert (len('DeviceInterfaceGUID\0'.encode('utf-16-le')), len((ffs.WINDOWS_GUID + '\0').encode('utf-16-le'))) == (40, 78)
+  # magic, length, flags with 8 added, the counts with a 2 added; then the same USB descriptors
+  assert full[:28] == struct.pack('<7I', 3, len(full), 15, 3, 3, 5, 2)
+  assert plain[:24] == struct.pack('<6I', 3, len(plain), 7, 3, 3, 5)
+  assert full[28:-len(OS_DESCS)] == plain[24:]
+
+
+@pytest.mark.parametrize('number, windows', [('0x0102', True), ('0x0101', False), ('0x0100', False)])
+def test_the_os_descriptors_go_out_under_their_own_number_only(mount, monkeypatch, number, windows):
+  # 0x0101 is the iPhone's gadget, 0x0100 one whose kernel refused them
+  written = []
+  monkeypatch.setattr(ffs.os, 'write', lambda fd, data: written.append(bytes(data)) or len(data))
+  monkeypatch.setattr(FfsTransport, 'bind', lambda t, udc=None: None)
+  (mount / 'bcdDevice').write_text(number + '\n')
+  FfsTransport(str(mount), gadget=str(mount)).close()
+  assert written == [ffs.build_descriptors(ms_os=windows), ffs.build_strings()]
+  written.clear()
+  FfsTransport(str(mount), gadget=str(mount), ms_os=False).close()   # after a refusal
+  assert written[0] == ffs.build_descriptors(ms_os=False)
+  assert (mount / 'bcdDevice').read_text() == number + '\n'
 
 
 def test_no_endpoint_is_opened_before_a_host_has_enabled_it(mount):

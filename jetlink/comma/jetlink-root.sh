@@ -10,6 +10,7 @@
 #   sudo jetlink/comma/jetlink-root.sh gadget --ios      # the gadget for an iPhone
 #   sudo jetlink/comma/jetlink-root.sh net               # after a bind, iOS only: address, DHCP
 #   sudo jetlink/comma/jetlink-root.sh rps               # the cable's receive work onto core 6, read back
+#   sudo jetlink/comma/jetlink-root.sh windows off       # the Microsoft OS descriptors, when the kernel refuses them
 #   sudo jetlink/comma/jetlink-root.sh check             # what is there now
 #   sudo jetlink/comma/jetlink-root.sh teardown
 #   sudo jetlink/comma/jetlink-root.sh port hold|off     # the USB-C port held as the device, or let go
@@ -55,6 +56,7 @@ OPENPILOT_USER=comma
 # tmpfs on purpose: per-boot state, and the comma's flash is precious
 STATUS_FILE=/dev/shm/jetlink-gadget
 NET_STATUS_FILE=/dev/shm/jetlink-net
+WINDOWS_STATUS_FILE=${JETLINK_WINDOWS_STATUS:-/dev/shm/jetlink-windows}
 # pid.codes test allocation; get a real PID before distributing this
 VID=0x1209
 PID=0x0001
@@ -152,7 +154,7 @@ PROC_SYS=${JETLINK_PROC_SYS:-/proc/sys}
 SYSCTL_PREV=${JETLINK_SYSCTL_PREV:-/dev/shm/jetlink-sysctl-prev}
 
 usage() {
-  echo "usage: $0 gadget [--ios] | net | rps | check | teardown | port hold|off|device|reset|source|sink | udc apply|restore|start|stop | vm apply|restore | draw off|on | boot SETTING" >&2
+  echo "usage: $0 gadget [--ios] | net | rps | windows off | check | teardown | port hold|off|device|reset|source|sink | udc apply|restore|start|stop | vm apply|restore | draw off|on | boot SETTING" >&2
   exit 2
 }
 
@@ -302,16 +304,80 @@ net_remove() {
   done
 }
 
+# -- Windows' own USB driver ----------------------------------------------------
+
+# Windows binds its WinUSB driver by itself, with nothing to install, to a device
+# that answers its Microsoft OS 1.0 descriptor requests. The kernel answers them:
+# the string at index 0xEE from here, the rest from what transport/ffs.py writes
+# to ep0. The link in os_desc names the configuration they are about. Fails, and
+# leaves the reason, when the kernel takes less than all of it.
+# Not for iOS: Windows has no part in it, and this kernel does not check the
+# interface number in such a request.
+windows_on() {
+  local dir="$GADGET/os_desc" err
+  # the kernel reads these at the bind: a bound gadget has them if its number says
+  # so (the owner goes by it too), and otherwise would only get the number
+  if [[ -n "$(cat "$GADGET/UDC")" ]]; then
+    if [[ "$(cat "$GADGET/bcdDevice")" == 0x0102 ]]; then
+      windows_status ok
+      return 0
+    fi
+    err="the gadget is bound already, restart the comma"
+  elif err=$( { echo 0x4A > "$dir/b_vendor_code" && echo MSFT100 > "$dir/qw_sign" && echo 1 > "$dir/use" &&
+      { [[ -L "$dir/c.1" ]] || ln -s "$GADGET/configs/c.1" "$dir/c.1"; }; } 2>&1 ); then
+    windows_status ok
+    return 0
+  else
+    err="${err//$'\n'/ }$(windows_off 2>&1 || true)"
+  fi
+  windows_status "error: ${err:-no reason given}"
+  return 1
+}
+
+# Off, and nothing half on: the reason on stderr and a failure otherwise. Removing
+# the link force-unbinds a bound UDC, and configs/c.1 cannot go before it.
+windows_off() {
+  local dir="$GADGET/os_desc"
+  [[ -d "$dir" ]] || return 0
+  if [[ -L "$dir/c.1" ]]; then
+    rm -f "$dir/c.1" || return 1   # `use` stays on with it
+  fi
+  [[ "$(cat "$dir/use")" == 0 ]] || put 0 "$dir/use" "could not switch the OS descriptors off"
+}
+
+# root.py drops the stderr of a run that ended well, so setup_gadget reads this.
+windows_status() {
+  [[ "$1" == ok ]] || echo "jetlink: Microsoft OS descriptors: $1" >&2
+  { echo "$1" > "$WINDOWS_STATUS_FILE" && chmod 0644 "$WINDOWS_STATUS_FILE"; } || echo "jetlink: could not write $WINDOWS_STATUS_FILE" >&2
+}
+
+# The kernel refused them at the owner's bind, which only root can mend. The
+# number first: that is what Windows remembers. The owner asks again while any of
+# it is on, and the next gadget run tries them again.
+cmd_windows() {
+  [[ "$*" == off ]] || usage
+  local err number
+  windows_status "error: the kernel refused them at the bind"
+  # only their own number: 0x0101 is iOS's
+  if ! err=$( { number=$(cat "$GADGET/bcdDevice") &&
+      { [[ "$number" != 0x0102 ]] || put 0x0100 "$GADGET/bcdDevice" "could not take back their number"; } && windows_off; } 2>&1 ); then
+    windows_status "error: the kernel refused them at the bind, and they are still on: $err"
+    exit 1
+  fi
+}
+
 # -- subcommands ----------------------------------------------------------------
 
 cmd_gadget() {
-  local ios=0 udcs other owner bound serial uid gid
+  local ios=0 udcs other owner bound serial uid gid err
   case "${1:-}" in
     "") ;;
     --ios) ios=1 ;;
     *) usage ;;
   esac
   [[ $EUID -eq 0 ]] || fail "jetlink-root.sh gadget must run as root"
+  # an old "ok" must not stand for this run
+  rm -f "$WINDOWS_STATUS_FILE" || echo "jetlink: could not remove $WINDOWS_STATUS_FILE" >&2
 
   # set -e alone exits without going through fail, leaving last boot's "ok" in
   # $STATUS_FILE for the openpilot side to read.
@@ -362,8 +428,7 @@ cmd_gadget() {
     echo 0x02   > bDeviceSubClass
     echo 0x01   > bDeviceProtocol
   else
-    # the plain gadget: class per interface
-    echo 0x0100 > bcdDevice
+    # the plain gadget: class per interface; bcdDevice comes with windows_on below
     echo 0x00   > bDeviceClass
     echo 0x00   > bDeviceSubClass
     echo 0x00   > bDeviceProtocol
@@ -402,7 +467,11 @@ cmd_gadget() {
   # addresses itself and refuses them from configfs; DHCP makes that harmless.
   if [[ $ios -eq 0 ]]; then
     if net_present; then net_remove; fi
+    # Windows asks a VID/PID/bcdDevice for OS descriptors once and remembers a no
+    # for good (HKLM's usbflags), so with them it must be a new number.
+    if windows_on; then echo 0x0102 > bcdDevice; else echo 0x0100 > bcdDevice; fi
   else
+    if err=$(windows_off 2>&1); then windows_status ok; else windows_status "error: still on: $err"; fi
     mkdir -p "functions/$NET_FN" || fail "could not create the $NET_FN gadget function"
     # after ffs, so it takes the next interface numbers
     [[ -L "configs/c.1/$NET_FN" ]] ||
@@ -458,6 +527,7 @@ cmd_teardown() {
   net_remove
   if [[ -d "$GADGET" ]]; then
     echo "" > "$GADGET/UDC" 2>/dev/null || true
+    windows_off || echo "jetlink: the Microsoft OS descriptors stay on" >&2
     rm -f "$GADGET/configs/c.1/ffs.$FFS_NAME" 2>/dev/null || true
     rmdir "$GADGET/configs/c.1/strings/0x409" 2>/dev/null || true
     # a config with a function still linked cannot go, and trying is a
@@ -718,6 +788,7 @@ case "$cmd" in
   gadget) cmd_gadget "$@" ;;
   net) cmd_net ;;
   rps) cmd_rps ;;
+  windows) cmd_windows "$@" ;;
   check) cmd_check ;;
   teardown) cmd_teardown ;;
   port) cmd_port "$@" ;;

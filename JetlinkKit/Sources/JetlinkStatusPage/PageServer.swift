@@ -1,4 +1,4 @@
-#if canImport(Darwin) || canImport(Glibc)
+#if canImport(Darwin) || canImport(Glibc) || os(Windows)
   import Foundation
   import JetlinkKit
   import JetlinkLog
@@ -10,6 +10,9 @@
   #endif
   #if canImport(Glibc)
     import Glibc
+  #elseif os(Windows)
+    import JetlinkWindows
+    import WinSDK
   #else
     import Darwin
   #endif

@@ -1,4 +1,4 @@
-#if os(macOS) || os(Linux)
+#if os(macOS) || os(Linux) || os(Windows)
   import ArgumentParser
   import Dispatch
   import Foundation
@@ -92,6 +92,9 @@
         throw ValidationError("--clocks takes on or off, with --power-mode")
       }
       guard gpuMax.map({ $0 > 0 && clocks != nil }) ?? true else { throw ValidationError("--gpu-max takes MHz above 0, with --clocks") }
+      #if os(Windows)
+        try refuseUnportedOptions(self)
+      #endif
     }
 
     func run() throws {
@@ -117,6 +120,9 @@
         let cap = quiet ? nil : gpuMax.map { ($0 + 1) * 1_000_000 - 1 }
         let jetsonClocks = powerMode.flatMap { JetsonClocks(modeName: $0, gpuMax: cap) }
         if quiet { hooks.quiet = QuietHooks(speed: jetsonClocks, power: gpu?.power) }
+      #elseif os(Windows)
+        gadget = WinusbGadget()
+        logUnportedParts(log)
       #endif
       hooks.fatal = exitOnFatal
 
@@ -235,39 +241,47 @@
         sigaddset(&held, number)
       }
       pthread_sigmask(SIG_BLOCK, &held, nil)
+    #elseif os(Windows)
+      holdConsoleStops()
     #endif
   }
 
   /// Runs `stop` on the main queue at SIGINT or SIGTERM, then exits 0 by
   /// `exitNow`. Never returns.
   func stopOnSignals(_ stop: @escaping @Sendable (String) -> Void) -> Never {
-    let sources = stopSignals.map { number, name in
-      #if os(macOS)
-        // Handled by the source alone; a shell that starts this in the
-        // background hands it SIGINT ignored, which the source still hears.
-        signal(number, SIG_IGN)
-      #endif
-      // Not on Linux, where the signals are held: ignoring one drops it if
-      // it is already pending, a SIGTERM that came during start-up.
-      let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
-      source.setEventHandler {
-        stop(name)
-        exitNow(0)
+    #if os(Windows)
+      stopOnConsoleEvents(stop)
+    #else
+      let sources = stopSignals.map { number, name in
+        #if os(macOS)
+          // Handled by the source alone; a shell that starts this in the
+          // background hands it SIGINT ignored, which the source still hears.
+          signal(number, SIG_IGN)
+        #endif
+        // Not on Linux, where the signals are held: ignoring one drops it if
+        // it is already pending, a SIGTERM that came during start-up.
+        let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+        source.setEventHandler {
+          stop(name)
+          exitNow(0)
+        }
+        source.resume()
+        return source
       }
-      source.resume()
-      return source
-    }
-    withExtendedLifetime(sources) { dispatchMain() }
+      withExtendedLifetime(sources) { dispatchMain() }
+    #endif
   }
 
-  /// $JETLINK_CACHE, else Linux's rule (JetlinkLinux's Platform), else a
-  /// Mac's user cache directory.
+  /// $JETLINK_CACHE, else Linux's rule (JetlinkLinux's Platform), else
+  /// Windows' (`windowsCache`), else a Mac's user cache directory.
   func defaultCache(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
     if let named = environment["JETLINK_CACHE"], !named.isEmpty {
       return URL(fileURLWithPath: named, isDirectory: true)
     }
     #if os(Linux)
       return Platform.defaultCache(environment: environment)
+    #elseif os(Windows)
+      return windowsCache(environment: environment)
     #else
       return FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Caches/jetlink", directoryHint: .isDirectory)
     #endif

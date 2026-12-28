@@ -35,8 +35,11 @@ struct WebAuthTests {
     let url = scratch.url.appending(path: "etc/web-auth.json")
     let file = AuthFile.make(password: "correct horse", iterations: 1000)
     try file.write(url)
-    let mode = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber
-    #expect(mode?.intValue == 0o600)
+    // Windows has no mode: web-password says so
+    #if !os(Windows)
+      let mode = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber
+      #expect(mode?.intValue == 0o600)
+    #endif
     #expect(try AuthFile.read(url) == file)
     let text = try String(contentsOf: url, encoding: .utf8)
     #expect(text.contains("\"kdf\" : \"pbkdf2-sha256\"") && text.contains("\"iterations\" : 1000") && !text.contains("correct horse"))
@@ -155,6 +158,8 @@ struct WebAuthTests {
     // jetlink password writes a new file under a running server
     clock.value = Date(timeIntervalSince1970: 1_790_000_000)
     try AuthFile.make(password: "second password", iterations: 100).write(url)
+    // Windows' file clock can give two quick writes the same time
+    try setModified(url, Date().addingTimeInterval(10))
     let second = try #require(auth.file)
     #expect(second != file)
     #expect(auth.session(cookieHeader: header, file: second) == nil)

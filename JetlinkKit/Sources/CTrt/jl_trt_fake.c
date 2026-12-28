@@ -12,6 +12,9 @@
 #include <math.h>
 #include <pthread.h>
 #include <stdlib.h>
+#ifdef _WIN32
+#include <CWindows.h>
+#endif
 
 #define MAX_TENSORS 32
 #define MAX_FAILS 16

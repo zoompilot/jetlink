@@ -1,5 +1,5 @@
-// PageServer is built for Linux and macOS only.
-#if canImport(Darwin) || canImport(Glibc)
+// PageServer is built for Linux, macOS and Windows only.
+#if canImport(Darwin) || canImport(Glibc) || os(Windows)
   import Foundation
   import JetlinkKit
   import JetlinkLog
@@ -8,6 +8,12 @@
 
   @testable import JetlinkServer
   @testable import JetlinkStatusPage
+
+  #if os(Windows)
+    import JetlinkWindows
+    import WinSDK
+    import func JetlinkWindows.close
+  #endif
 
   @Suite("Status page server", .serialized)
   struct PageServerTests {
@@ -135,8 +141,10 @@
 
     @Test("A page's socket gives up on a vanished phone in about half a minute")
     func keepalive() throws {
-      let fd = socket(AF_INET, Sys.stream, 0)
+      let fd: Int32 = socket(AF_INET, Sys.stream, 0)
       #if canImport(Glibc)
+        let idle = TCP_KEEPIDLE
+      #elseif os(Windows)
         let idle = TCP_KEEPIDLE
       #else
         let idle = TCP_KEEPALIVE
