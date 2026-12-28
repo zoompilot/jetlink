@@ -4,8 +4,11 @@ Jetlink for Windows: the comma's big driving model on this PC, over USB
 You need Windows 11, 64-bit, an NVIDIA graphics card (RTX 20 series or newer)
 with driver 580 or newer, a USB 3 port, and 5 GB of free disk space.
 
-This is a test version, and it is not signed. If Windows or the PC's security
-software refuses it, stop and ask who manages the PC.
+This is driver assistance, not self-driving. Watch the road and be ready to
+take over at all times.
+
+The program is not signed. If Windows or the PC's security software refuses it,
+stop and ask who manages the PC.
 
 1. INSTALL
 

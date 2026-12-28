@@ -158,6 +158,8 @@ struct WebAuthTests {
     // jetlink password writes a new file under a running server
     clock.value = Date(timeIntervalSince1970: 1_790_000_000)
     try AuthFile.make(password: "second password", iterations: 100).write(url)
+    // Windows' file clock can give two quick writes the same time
+    try setModified(url, Date().addingTimeInterval(10))
     let second = try #require(auth.file)
     #expect(second != file)
     #expect(auth.session(cookieHeader: header, file: second) == nil)

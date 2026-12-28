@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Puts the Jetlink-Setup.exe of a CI run on a new pre-release of the same repository.
+# Puts the Jetlink-Setup.exe of a CI run on a new release of the same repository.
 #   windows/setup/publish.sh <run id>             shows what it would do (dry run)
 #   windows/setup/publish.sh <run id> --publish   does it
 #
@@ -41,7 +41,7 @@ taken=$(gh api "repos/$REPO/git/matching-refs/tags/$tag" --jq "map(select(.ref =
 cat > "$dir/notes.md" <<NOTES
 Jetlink for Windows runs comma's big driving model on this PC. The comma sends its camera pictures over USB and gets the answers back.
 
-This is a test version. Watch the road and be ready to take over at all times.
+This is driver assistance, not self-driving. Watch the road and be ready to take over at all times.
 
 **You need**
 - Windows 11, 64-bit (not Arm)
@@ -70,7 +70,7 @@ NOTES
 # workflow files differ from main's. Without force, git never moves a tag.
 push=(git push "git@github.com:$REPO.git" "$commit:refs/tags/$tag")
 git cat-file -e "$commit^{commit}" || die "this clone does not have the commit $commit: git fetch first"
-create=(gh release create "$tag" "$dir/$FILE" "$dir/$FILE.sha256" -R "$REPO" --verify-tag --prerelease --latest=false
+create=(gh release create "$tag" "$dir/$FILE" "$dir/$FILE.sha256" -R "$REPO" --verify-tag --prerelease=false --latest
   --title "Jetlink for Windows $version" --notes-file "$dir/notes.md")
 
 if [[ $mode != --publish ]]; then
