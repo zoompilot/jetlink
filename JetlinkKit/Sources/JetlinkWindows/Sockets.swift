@@ -169,6 +169,10 @@
     checked(WinSDK.getsockname(handle(fd), address, length))
   }
 
+  public func getpeername(_ fd: Int32, _ address: UnsafeMutablePointer<sockaddr>, _ length: UnsafeMutablePointer<socklen_t>) -> Int32 {
+    checked(WinSDK.getpeername(handle(fd), address, length))
+  }
+
   /// Timeouts come as a timeval, which Winsock would read as milliseconds, and
   /// are set as the milliseconds it takes. SO_REUSEADDR does nothing: here
   /// it would let two servers have one port, and what it is set for, a restart
