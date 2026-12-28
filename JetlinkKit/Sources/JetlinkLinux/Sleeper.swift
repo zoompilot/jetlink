@@ -34,6 +34,7 @@
     /// Every write to sysfs: `mem` to /sys/power/state returns once the box
     /// is back. A test's stand-in for the kernel.
     let write: @Sendable (String, String) throws(KernelError) -> Void
+    let runner: any HostCommands
     let log: ServerLog
 
     private let lock = NSLock()
@@ -47,12 +48,14 @@
 
     init(
       after: TimeInterval, root: HostRoot, lockPath: String, monotonic: @escaping @Sendable () -> TimeInterval = { Sleeper.now(CLOCK_MONOTONIC) },
+      runner: any HostCommands = SpawnedCommands(),
       write: @escaping @Sendable (String, String) throws(KernelError) -> Void = Sysfs.write, log: ServerLog = ServerLog(category: "sleep")
     ) {
       self.after = after
       self.root = root
       self.lockPath = lockPath
       self.monotonic = monotonic
+      self.runner = runner
       self.write = write
       self.log = log
       lastSeen = monotonic()
@@ -168,6 +171,17 @@
       }
       let power = root.path("/sys/power")
       let successes = Sysfs.readInt("\(power)/suspend_stats/success") ?? -1
+      // Writing sysfs bypasses systemd-sleep. Run only our optional hook,
+      // with the same arguments, including post on a failed suspend.
+      let hook = "/usr/lib/systemd/system-sleep/jetlink"
+      let installed = root.exists(hook)
+      func notify(_ phase: String) {
+        guard installed else { return }
+        let result = runner.run([root.path(hook), phase, "suspend"], timeout: 5)
+        if result.status != 0 { log.warning("sleep hook \(phase) failed (\(result.status)): \(result.output)") }
+      }
+      notify("pre")
+      defer { notify("post") }
       // CLOCK_BOOTTIME keeps counting while asleep
       let start = Sleeper.now(CLOCK_BOOTTIME)
       log.info("no gadget for \(Int(after)) s, suspending")
