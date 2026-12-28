@@ -29,8 +29,8 @@ CloseApplications=force
 RestartApplications=no
 
 [Messages]
-; Inno's own does not say that the processor is the reason.
-WindowsVersionNotSupported=Jetlink needs a PC with an Intel or AMD processor. This one has an Arm processor.
+; Shown for an older Windows and for an Arm processor. Inno's own names neither.
+WindowsVersionNotSupported=Jetlink needs Windows 11 on an Intel or AMD processor.
 
 [InstallDelete]
 Type: filesandordirs; Name: "{app}\server\bin"
