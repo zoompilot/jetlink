@@ -146,8 +146,9 @@ let package = Package(
     .executableTarget(
       name: "jetlink-server",
       dependencies: [
-        "JetlinkKit", "JetlinkLog", "JetlinkRegistry", "JetlinkServer", "JetlinkORT", "JetlinkLiteRT", "JetlinkUI",
-        win32, .target(name: "JetlinkTRT", condition: .when(platforms: [.linux, .windows])),
+        "JetlinkKit", "JetlinkLog", "JetlinkRegistry", "JetlinkServer", "JetlinkORT", "JetlinkLiteRT",
+        win32, .target(name: "JetlinkUI", condition: .when(platforms: [.macOS, .windows])),
+        .target(name: "JetlinkTRT", condition: .when(platforms: [.linux, .windows])),
         .product(name: "ArgumentParser", package: "swift-argument-parser", condition: .when(platforms: [.macOS, .linux, .windows])),
       ] + pages),
     // Helpers more than one test target uses: fixtures, scratch directories, waits, a fake network.

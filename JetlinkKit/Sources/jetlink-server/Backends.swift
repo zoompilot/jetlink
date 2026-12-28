@@ -12,10 +12,6 @@
     import JetlinkWindows
   #endif
 
-  #if os(Linux)
-    private func memAvailableBytes() -> Int { Platform.memAvailableBytes() }
-  #endif
-
   /// What runs the model. `auto` is TensorRT where it loads; on Linux then
   /// LiteRT on a Vulkan GPU (AMD, Intel); then onnxruntime.
   enum BackendName: String, CaseIterable, ExpressibleByArgument {
@@ -110,7 +106,7 @@
         let faultAfter = ProcessInfo.processInfo.environment["JETLINK_FAULT_CUDA_AFTER"].flatMap { Int($0) }
         return TrtBackend(
           trt: try TensorRT(device: index, libraries: tensorrtLibs), gpuTiming: gpuTiming, faultAfter: faultAfter, quiet: quiet,
-          available: { memAvailableBytes() })
+          available: { Platform.memAvailableBytes() })
       #else
         throw HostError.invalid("TensorRT runs on Linux and Windows only")
       #endif

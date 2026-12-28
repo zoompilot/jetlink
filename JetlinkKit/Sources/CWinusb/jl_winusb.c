@@ -60,7 +60,6 @@ static int fail_as(jl_winusb_error *err, const char *step, const char *what, DWO
   while (n > 0 && (system[n - 1] == '\r' || system[n - 1] == '\n' || system[n - 1] == '.' || system[n - 1] == ' ')) {
     system[--n] = '\0';
   }
-  err->code = code;
   snprintf(err->text, sizeof err->text, "%s: %s (Windows error %lu: %s)", step, what, code, n > 0 ? system : "no text");
   return -1;
 }

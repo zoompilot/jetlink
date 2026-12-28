@@ -466,13 +466,6 @@ package enum Sys {
     static let keepIdle = TCP_KEEPIDLE
     static let iovMax = 1024
     package static let sendFlags = Int32(MSG_NOSIGNAL)
-  #elseif os(Windows)
-    package static let stream = SOCK_STREAM
-    static let datagram = SOCK_DGRAM
-    static let keepIdle = TCP_KEEPIDLE
-    static let iovMax = 1024
-    /// Windows has no SIGPIPE.
-    package static let sendFlags: Int32 = 0
   #else
     package static let stream = SOCK_STREAM
     static let datagram = SOCK_DGRAM

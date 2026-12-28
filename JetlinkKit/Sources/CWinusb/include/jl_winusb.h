@@ -19,7 +19,6 @@ extern "C" {
 #endif
 
 typedef struct {
-  uint32_t code;   // the Windows error code
   char text[400];  // the step that failed, what it means, Windows' own text, the code
 } jl_winusb_error;
 

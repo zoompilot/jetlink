@@ -49,6 +49,7 @@
   public let F_GETFL: Int32 = 3
   public let F_SETFL: Int32 = 4
   public let O_NONBLOCK: Int32 = 0x800
+  public let MSG_NOSIGNAL: Int32 = 0  // no SIGPIPE to ask off
 
   private func handle(_ fd: Int32) -> SOCKET { fd < 0 ? INVALID_SOCKET : SOCKET(UInt32(bitPattern: fd)) }
 

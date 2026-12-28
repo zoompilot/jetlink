@@ -63,10 +63,13 @@
     )
   }
 
-  /// Physical memory free for a new allocation, or 0 when Windows will not say.
-  public func memAvailableBytes() -> Int {
-    var status = MEMORYSTATUSEX()
-    status.dwLength = DWORD(MemoryLayout<MEMORYSTATUSEX>.size)
-    return GlobalMemoryStatusEx(&status) ? Int(status.ullAvailPhys) : 0
+  /// What JetlinkLinux's Platform answers for Linux.
+  public enum Platform {
+    /// Physical memory free for a new allocation, or 0 when Windows will not say.
+    public static func memAvailableBytes() -> Int {
+      var status = MEMORYSTATUSEX()
+      status.dwLength = DWORD(MemoryLayout<MEMORYSTATUSEX>.size)
+      return GlobalMemoryStatusEx(&status) ? Int(status.ullAvailPhys) : 0
+    }
   }
 #endif
