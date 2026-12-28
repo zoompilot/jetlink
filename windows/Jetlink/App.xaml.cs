@@ -30,7 +30,7 @@ public partial class App : Application
     UnhandledException += (_, e) => Server?.Log($"The app failed: {e.Exception}");
   }
 
-  protected override void OnLaunched(LaunchActivatedEventArgs _)
+  protected override void OnLaunched(LaunchActivatedEventArgs args)
   {
     var demo = Option("--demo");
     if (!isFirst && demo == null)
