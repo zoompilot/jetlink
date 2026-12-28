@@ -63,6 +63,7 @@ jobs:
               - '!**/*.md'
             windows:
               - '{windows/**,JetlinkKit/**,.github/workflows/windows.yml}'
+              - '!**/*.md'
         # On a pull request the base is the target branch; on a push to a
         # branch, main; on a push to main, the previous push.
 

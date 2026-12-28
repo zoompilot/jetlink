@@ -47,26 +47,15 @@ jobs:
       - name: Fetch onnxruntime and TensorRT's headers
         run: |
           ort="$RUNNER_TEMP/ort"
-          mkdir -p "$ort/include/onnxruntime" "$RUNNER_TEMP/tools"
+          mkdir -p "$ort/include/onnxruntime"
           curl -fsSL --retry 3 -o "$ort/ort.zip" "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/$ORT_VERSION/microsoft.ml.onnxruntime.$ORT_VERSION.nupkg"
           echo "$ORT_SHA256  $ort/ort.zip" | sha256sum -c -
-          # Windows' own tar, bsdtar, opens a zip and a deb, which Git's does not
-          bsdtar=/c/Windows/System32/tar.exe
-          "$bsdtar" -xf "$ort/ort.zip" -C "$ort" build/native/include runtimes/win-x64/native/onnxruntime.dll
+          # Windows' own tar opens a zip, which Git's does not
+          /c/Windows/System32/tar.exe -xf "$ort/ort.zip" -C "$ort" build/native/include runtimes/win-x64/native/onnxruntime.dll
           mv "$ort"/build/native/include/* "$ort/include/onnxruntime/"
           mv "$ort/runtimes/win-x64/native/onnxruntime.dll" "$ort/"
-          # NVIDIA's headers are the same files on every system. build-linux.sh
-          # unpacks them with dpkg-deb; bsdtar here cannot read the xz inside.
-          cat > "$RUNNER_TEMP/tools/dpkg-deb" <<EOF
-          #!/usr/bin/env bash
-          set -euo pipefail
-          part=\$(mktemp -d)
-          "$bsdtar" -xf "\$2" -C "\$part"
-          7z x -y -o"\$part" "\$part"/data.tar.* > /dev/null
-          tar -xf "\$part/data.tar" -C "\$3" --exclude="*.so" --exclude=./usr/local/cuda-13.4/include # links
-          EOF
-          chmod +x "$RUNNER_TEMP/tools/dpkg-deb"
-          PATH="$(cygpath -u "$RUNNER_TEMP")/tools:$PATH" scripts/build-linux.sh linux-x86_64 headers | tee headers.txt
+          # NVIDIA's headers are the same files on every system.
+          scripts/build-linux.sh linux-x86_64 headers | tee headers.txt
           trt="$(sed -n 's/^headers: \(.*include\)$/\1/p' headers.txt)"
           test -f "$trt/NvInfer.h"
           echo "ORT=$(cygpath -m "$ort")" >> "$GITHUB_ENV"
@@ -76,7 +65,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: JetlinkKit/.build
-          key: windows-swift-${{ env.SWIFT_VERSION }}-${{ hashFiles('JetlinkKit/Package.swift') }}
+          key: windows-swift-${{ env.SWIFT_VERSION }}-${{ hashFiles('JetlinkKit/Package.resolved') }}
 
       - name: Build the server
         run: |

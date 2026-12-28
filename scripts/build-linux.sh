@@ -143,9 +143,16 @@ fetch_pinned() {
 }
 
 # A deb's files into $2: dpkg-deb where there is one, else bsdtar (macOS),
-# which reads the ar archive a deb is.
+# which reads the ar archive a deb is. Windows' bsdtar cannot read the xz in
+# it, and Git's tar there can make no links.
 unpack_deb() {
-  if command -v dpkg-deb >/dev/null; then
+  if [[ ${OS:-} == Windows_NT ]]; then
+    local part
+    part=$(mktemp -d)
+    /c/Windows/System32/tar.exe -xf "$1" -C "$part"
+    7z x -y -o"$part" "$part"/data.tar.* >/dev/null
+    tar -xf "$part/data.tar" -C "$2" --exclude='*.so' --exclude=./usr/local/cuda-13.4/include
+  elif command -v dpkg-deb >/dev/null; then
     dpkg-deb -x "$1" "$2"
   else
     tar -xOf "$1" 'data.tar.*' | tar -xJf - -C "$2"
