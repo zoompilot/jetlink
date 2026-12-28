@@ -3,10 +3,16 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace Jetlink;
 
-/// <summary>A Mark's tone as an icon: a disc, or a ring for work under way.</summary>
+/// <summary>A Mark's tone as an icon: Windows' own badge, or a ring for work under way.</summary>
 public sealed partial class ToneIcon : UserControl
 {
   public ToneIcon() => InitializeComponent();
 
-  public void Show(string tone) => VisualStateManager.GoToState(this, tone, useTransitions: false);
+  public void Show(string tone)
+  {
+    Ring.IsActive = tone == "info";
+    Disc.Visibility = Ring.IsActive ? Visibility.Collapsed : Visibility.Visible;
+    var kind = tone switch { "good" => "Success", "warning" => "Caution", "bad" => "Critical", _ => "Informational" };
+    Disc.Style = (Style)Application.Current.Resources[$"{kind}IconInfoBadgeStyle"];
+  }
 }

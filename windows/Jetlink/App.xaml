@@ -12,21 +12,18 @@
       <!-- The frame's stages, in the Mac app's colours (FrameStage.color). -->
       <ResourceDictionary.ThemeDictionaries>
         <ResourceDictionary x:Key="Light">
-          <SolidColorBrush x:Key="ToneGlyphBrush" Color="White" />
           <SolidColorBrush x:Key="StageBrush0" Color="#EB6834" />
           <SolidColorBrush x:Key="StageBrush1" Color="#2A78D6" />
           <SolidColorBrush x:Key="StageBrush2" Color="#1BAF7A" />
           <SolidColorBrush x:Key="StageBrush3" Color="#EDA100" />
         </ResourceDictionary>
         <ResourceDictionary x:Key="Dark">
-          <SolidColorBrush x:Key="ToneGlyphBrush" Color="Black" />
           <SolidColorBrush x:Key="StageBrush0" Color="#D95926" />
           <SolidColorBrush x:Key="StageBrush1" Color="#3987E5" />
           <SolidColorBrush x:Key="StageBrush2" Color="#199E70" />
           <SolidColorBrush x:Key="StageBrush3" Color="#C98500" />
         </ResourceDictionary>
         <ResourceDictionary x:Key="HighContrast">
-          <SolidColorBrush x:Key="ToneGlyphBrush" Color="{ThemeResource SystemColorWindowColor}" />
           <SolidColorBrush x:Key="StageBrush0" Color="{ThemeResource SystemColorHotlightColor}" />
           <SolidColorBrush x:Key="StageBrush1" Color="{ThemeResource SystemColorHighlightColor}" />
           <SolidColorBrush x:Key="StageBrush2" Color="{ThemeResource SystemColorGrayTextColor}" />
