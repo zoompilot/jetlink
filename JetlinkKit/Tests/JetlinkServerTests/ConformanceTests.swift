@@ -10,6 +10,12 @@ import Testing
   import Glibc
 #elseif canImport(Android)
   import Android
+#elseif os(Windows)
+  import JetlinkWindows
+  import WinSDK
+  import func JetlinkTestSupport.read
+  import func JetlinkTestSupport.write
+  import func JetlinkWindows.close
 #endif
 
 /// What the Python does, as JetlinkKit/Scripts/make_conformance_fixtures.py

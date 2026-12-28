@@ -5,6 +5,9 @@ import JetlinkServer
 
 #if canImport(Android)
   import Android
+#elseif os(Windows)
+  import JetlinkWindows
+  import CRT
 #endif
 
 /// TensorRT on an NVIDIA GPU: the Jetson's backend, and a PC's. The Swift

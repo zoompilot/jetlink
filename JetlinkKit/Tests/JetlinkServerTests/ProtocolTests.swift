@@ -52,7 +52,7 @@ struct ProtocolTests {
         }
         let got = output.withUnsafeBytes { Data($0) }
         let expected = Data(golden.expected[(i * spec.outputBytes)..<((i + 1) * spec.outputBytes)])
-        #if os(Android) || os(Linux)
+        #if os(Android) || os(Linux) || os(Windows)
           // fp16 arithmetic there; see CommaClient.replay
           #expect(Golden.correlation(got, expected) >= 0.999, "frame \(i)")
         #else

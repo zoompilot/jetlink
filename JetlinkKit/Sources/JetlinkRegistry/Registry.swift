@@ -144,7 +144,7 @@ public final class Registry: Sendable {
     let index = try ModelIndex.parse(data)
     var fetchedAt = Date().timeIntervalSince1970
     do {
-      try body.write(to: layout.indexURL, options: .atomic)
+      try Files.replacing { try body.write(to: layout.indexURL, options: .atomic) }
       layout.formerRegistryFiles.forEach(Files.removeItem)
       if let status = Files.status(layout.indexURL) {
         fetchedAt = status.modified
@@ -429,7 +429,7 @@ public final class Registry: Sendable {
       guard let status = Files.status(url) else { continue }
       let sha256 = known[stem] ?? stem
       let (modelName, ref) = sha256.utf8.count == 64 ? name(sha256) : (nil, nil)
-      models.append(InventoryModel(sha256: sha256, bytes: status.size, path: url.path(percentEncoded: false), name: modelName, ref: ref))
+      models.append(InventoryModel(sha256: sha256, bytes: status.size, path: Files.path(url), name: modelName, ref: ref))
       modelsBytes += status.size
     }
 
@@ -473,7 +473,7 @@ public final class Registry: Sendable {
     return InventoryArtifact(
       sha256: sha256,
       key: key,
-      path: artifact.path(percentEncoded: false),
+      path: Files.path(artifact),
       bytes: Files.size(of: artifact),
       backend: backend,
       runtimeVersion: Registry.optionalString(runtime),

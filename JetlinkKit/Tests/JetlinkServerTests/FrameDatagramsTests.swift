@@ -9,6 +9,9 @@ import Testing
   import Glibc
 #elseif canImport(Android)
   import Android
+#elseif os(Windows)
+  import JetlinkWindows
+  import WinSDK
 #endif
 
 extension Wire {
