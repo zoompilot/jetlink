@@ -257,7 +257,15 @@
       source.resume()
       return source
     }
-    withExtendedLifetime(sources) { dispatchMain() }
+    withExtendedLifetime(sources) { () -> Never in
+      #if os(Linux)
+        // dispatchMain parks this thread with every signal unblocked, and one
+        // that comes before the sources are in place would kill the process.
+        while true { RunLoop.main.run(mode: .default, before: .distantFuture) }
+      #else
+        dispatchMain()
+      #endif
+    }
   }
 
   /// $JETLINK_CACHE, else Linux's rule (JetlinkLinux's Platform), else a
