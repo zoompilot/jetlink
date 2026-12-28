@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Application
+    x:Class="Jetlink.App"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Application.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
+      </ResourceDictionary.MergedDictionaries>
+
+      <!-- The frame's stages, in the Mac app's colours (FrameStage.color). -->
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Light">
+          <SolidColorBrush x:Key="StageBrush0" Color="#EB6834" />
+          <SolidColorBrush x:Key="StageBrush1" Color="#2A78D6" />
+          <SolidColorBrush x:Key="StageBrush2" Color="#1BAF7A" />
+          <SolidColorBrush x:Key="StageBrush3" Color="#EDA100" />
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Dark">
+          <SolidColorBrush x:Key="StageBrush0" Color="#D95926" />
+          <SolidColorBrush x:Key="StageBrush1" Color="#3987E5" />
+          <SolidColorBrush x:Key="StageBrush2" Color="#199E70" />
+          <SolidColorBrush x:Key="StageBrush3" Color="#C98500" />
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="HighContrast">
+          <SolidColorBrush x:Key="StageBrush0" Color="{ThemeResource SystemColorHotlightColor}" />
+          <SolidColorBrush x:Key="StageBrush1" Color="{ThemeResource SystemColorHighlightColor}" />
+          <SolidColorBrush x:Key="StageBrush2" Color="{ThemeResource SystemColorGrayTextColor}" />
+          <SolidColorBrush x:Key="StageBrush3" Color="{ThemeResource SystemColorWindowTextColor}" />
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+
+      <Style x:Key="Stage0" TargetType="Border">
+        <Setter Property="Background" Value="{ThemeResource StageBrush0}" />
+      </Style>
+      <Style x:Key="Stage1" TargetType="Border">
+        <Setter Property="Background" Value="{ThemeResource StageBrush1}" />
+      </Style>
+      <Style x:Key="Stage2" TargetType="Border">
+        <Setter Property="Background" Value="{ThemeResource StageBrush2}" />
+      </Style>
+      <Style x:Key="Stage3" TargetType="Border">
+        <Setter Property="Background" Value="{ThemeResource StageBrush3}" />
+      </Style>
+
+      <Style x:Key="PageBody" TargetType="StackPanel">
+        <Setter Property="MaxWidth" Value="1000" />
+        <Setter Property="Padding" Value="32,20,32,32" />
+      </Style>
+      <Style x:Key="PageTitle" TargetType="TextBlock" BasedOn="{StaticResource TitleTextBlockStyle}">
+        <Setter Property="AutomationProperties.HeadingLevel" Value="Level1" />
+      </Style>
+      <Style x:Key="SectionTitle" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
+        <Setter Property="AutomationProperties.HeadingLevel" Value="Level2" />
+        <Setter Property="Margin" Value="0,20,0,8" />
+      </Style>
+      <Style x:Key="SecondaryText" TargetType="TextBlock" BasedOn="{StaticResource BodyTextBlockStyle}">
+        <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+      </Style>
+      <Style x:Key="Caption" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
+        <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+      </Style>
+      <Style x:Key="Card" TargetType="Border">
+        <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="Padding" Value="20,16" />
+      </Style>
+    </ResourceDictionary>
+  </Application.Resources>
+</Application>

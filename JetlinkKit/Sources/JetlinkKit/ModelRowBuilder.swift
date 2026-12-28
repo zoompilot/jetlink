@@ -64,10 +64,14 @@ public struct ModelRow: Identifiable, Equatable, Sendable {
 }
 
 extension ModelRow {
+  /// The model's own file, if it is on disk.
+  public func modelFile(in inventory: InventoryEvent?) -> String? {
+    inventory?.models.first { $0.sha256 == sha256 }?.path
+  }
+
   /// Something on disk to delete: the model, or an engine prepared from it.
   public func hasFiles(in inventory: InventoryEvent?) -> Bool {
-    guard let sha256 else { return false }
-    return !preparedFor.isEmpty || inventory?.models.contains { $0.sha256 == sha256 } == true
+    !preparedFor.isEmpty || modelFile(in: inventory) != nil
   }
 }
 

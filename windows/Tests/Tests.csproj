@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The files of the app that have no window, on their own: a test host cannot load a self-contained WinUI app. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="MSTest" Version="4.5.3" />
+    <Compile Include="../Jetlink/WindowState.cs;../Jetlink/ServerProcess.cs" />
+    <EmbeddedResource Include="../Demo/stopped.json" LogicalName="stopped.json" />
+    <Content Include="../Demo/*.json" LinkBase="Demo" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

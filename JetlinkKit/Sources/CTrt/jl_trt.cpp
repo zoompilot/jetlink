@@ -34,6 +34,16 @@
 #define JL_STR2(x) #x
 #define JL_STR(x) JL_STR2(x)
 
+// NVIDIA's libraries by the names each system gives them.
+#ifdef _WIN32
+#include <CWindows.h>
+#define JL_CUDA_LIBRARY "nvcuda.dll"
+#define JL_TRT_LIBRARY(name) name "_" JL_STR(NV_TENSORRT_MAJOR) ".dll"
+#else
+#define JL_CUDA_LIBRARY "libcuda.so.1"
+#define JL_TRT_LIBRARY(name) "lib" name ".so." JL_STR(NV_TENSORRT_MAJOR)
+#endif
+
 // Every driver entry point the shim uses: its name after "cu", the CUDA
 // version whose signature this is (cudaTypedefs.h's PFN_cu<name>_v<version>),
 // and the parameters. One table fills the struct and resolves it.
@@ -326,7 +336,7 @@ int refused(jl_trt *t, const char *name, const char *fallback, CUstream stream, 
   } while (0)
 
 int open_cuda(jl_trt *t, int device, char *err, size_t errlen) {
-  void *lib = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL);
+  void *lib = dlopen(JL_CUDA_LIBRARY, RTLD_NOW | RTLD_LOCAL);
   if (lib == nullptr) {
     return say(err, errlen, JL_TRT_UNAVAILABLE, "no CUDA driver: %s", dlerror());
   }
@@ -391,7 +401,13 @@ void *open_library(const char *dir, const char *name) {
 }
 
 int open_tensorrt(jl_trt *t, const char *dir, char *err, size_t errlen) {
-  const char *name = "libnvinfer.so." JL_STR(NV_TENSORRT_MAJOR);
+  const char *name = JL_TRT_LIBRARY("nvinfer");
+#ifdef _WIN32
+  // Windows has no RPATH: nvinfer opens its builder's libraries by name alone
+  if (dir != nullptr && !jl_library_directory(dir)) {
+    return say(err, errlen, JL_TRT_UNAVAILABLE, "Windows does not take %s as a library directory", dir);
+  }
+#endif
   void *lib = open_library(dir, name);
   if (lib == nullptr) {
     return dir != nullptr ? say(err, errlen, JL_TRT_UNAVAILABLE, "no TensorRT %d in %s: %s", NV_TENSORRT_MAJOR, dir, dlerror())
@@ -422,14 +438,14 @@ int open_tensorrt(jl_trt *t, const char *dir, char *err, size_t errlen) {
                NV_TENSORRT_MINOR, NV_TENSORRT_PATCH);
   }
   // Needed only to build, so a missing parser is jl_trt_build_create's error.
-  void *parser = open_library(dir, "libnvonnxparser.so." JL_STR(NV_TENSORRT_MAJOR));
+  void *parser = open_library(dir, JL_TRT_LIBRARY("nvonnxparser"));
   if (parser != nullptr) {
     resolve(parser, "createNvOnnxParser_INTERNAL", &t->create_parser);
   }
   // Python registered the plugins whenever the library had them, so a plan
   // with a plugin layer must still load here. Absent is fine: jetlink's
   // models use none.
-  void *plugins = open_library(dir, "libnvinfer_plugin.so." JL_STR(NV_TENSORRT_MAJOR));
+  void *plugins = open_library(dir, JL_TRT_LIBRARY("nvinfer_plugin"));
   bool (*init_plugins)(void *, const char *) = nullptr;
   if (plugins != nullptr && resolve(plugins, "initLibNvInferPlugins", &init_plugins)) {
     info.plugins = init_plugins(trt_logger(), "") ? 1 : 0;
@@ -949,7 +965,7 @@ int jl_trt_context_enqueue(jl_trt_context *c, jl_trt_stream *stream, char *err, 
 int jl_trt_build_create(jl_trt *t, jl_trt_build **out, char *err, size_t errlen) {
   *out = nullptr;
   if (t->create_parser == nullptr) {
-    return say(err, errlen, JL_TRT_UNAVAILABLE, "no ONNX parser: libnvonnxparser.so.%d did not load", NV_TENSORRT_MAJOR);
+    return say(err, errlen, JL_TRT_UNAVAILABLE, "no ONNX parser: %s did not load", JL_TRT_LIBRARY("nvonnxparser"));
   }
   JL_ENTER(t);
   jl_trt_build *b = new jl_trt_build();

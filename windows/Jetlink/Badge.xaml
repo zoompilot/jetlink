@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="Jetlink.Badge"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:Jetlink"
+    IsTabStop="False"
+    VerticalAlignment="Center"
+    Visibility="Collapsed">
+  <StackPanel Background="Transparent" Orientation="Horizontal" Spacing="6">
+    <local:ToneIcon x:Name="Icon" Width="16" Height="16" />
+    <TextBlock x:Name="Text" VerticalAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}" />
+  </StackPanel>
+</UserControl>

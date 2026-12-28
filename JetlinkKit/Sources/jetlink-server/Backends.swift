@@ -1,4 +1,4 @@
-#if os(macOS) || os(Linux)
+#if os(macOS) || os(Linux) || os(Windows)
   import ArgumentParser
   import Foundation
   import JetlinkLiteRT
@@ -7,6 +7,9 @@
   #if os(Linux)
     import JetlinkLinux
     import JetlinkTRT
+  #elseif os(Windows)
+    import JetlinkTRT
+    import JetlinkWindows
   #endif
 
   /// What runs the model. `auto` is TensorRT where it loads; on Linux then
@@ -94,7 +97,7 @@
     /// JETLINK_FAULT_CUDA_AFTER=N makes every frame after the first N fail
     /// as a sticky CUDA error does, to test the fatal exit.
     func trt() throws -> any EngineBackend {
-      #if os(Linux)
+      #if os(Linux) || os(Windows)
         var index = 0
         if let device {
           guard let parsed = Int(device), parsed >= 0 else { throw HostError.invalid("--device \(device) is not a CUDA device index") }
@@ -105,7 +108,7 @@
           trt: try TensorRT(device: index, libraries: tensorrtLibs), gpuTiming: gpuTiming, faultAfter: faultAfter, quiet: quiet,
           available: { Platform.memAvailableBytes() })
       #else
-        throw HostError.invalid("TensorRT runs on Linux only")
+        throw HostError.invalid("TensorRT runs on Linux and Windows only")
       #endif
     }
 

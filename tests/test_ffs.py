@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import errno
 import os
+import struct
 import threading
 import time
 from collections import deque
@@ -39,6 +40,21 @@ def mount(tmp_path):
   for ep in ('ep0', 'ep1', 'ep2'):
     os.mkfifo(tmp_path / ep)
   return tmp_path
+
+
+def test_windows_is_told_to_bind_its_own_driver():
+  # by hand from linux/usb/functionfs.h's OSDesc[] tables
+  os_descs = (
+    bytes.fromhex('00 23000000 0100 0400 01 00')   # interface 0, 35 bytes, 1.0, compatible IDs, one
+    + bytes.fromhex('00 01') + b'WINUSB\0\0' + bytes(8 + 6)
+    + bytes.fromhex('00 54000000 0100 0500 0100')  # interface 0, 84 bytes, 1.0, properties, one
+    + bytes.fromhex('49000000 01000000')           # 73 bytes, a string
+    + bytes.fromhex('1400') + b'DeviceInterfaceGUID\0'
+    + bytes.fromhex('27000000') + b'{3C6E7B52-9D1F-4A8B-B0E4-5F27A1C9D683}\0')
+  descriptors = ffs.build_descriptors()
+  # magic, length, flags with 8 for these, then every count before the first descriptor
+  assert descriptors[:28] == struct.pack('<7I', 3, len(descriptors), 15, 3, 3, 5, 2)
+  assert descriptors.endswith(os_descs)
 
 
 def test_no_endpoint_is_opened_before_a_host_has_enabled_it(mount):

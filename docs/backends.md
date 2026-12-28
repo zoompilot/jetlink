@@ -10,7 +10,7 @@ GPU, ONNX Runtime everywhere else. Setup:
 
 | Backend | Where | Prepared files | Runtime |
 | --- | --- | --- | --- |
-| `trt` | Jetson, NVIDIA PC | `.plan` | TensorRT 10 on a Jetson (10.16 on JetPack 7.2, 10.3 on 6.2), JetPack's own; 11.3.0.99 on a PC, the installer's copy in `/opt/jetlink/tensorrt` (`--tensorrt-libs`). Loaded at run time |
+| `trt` | Jetson, NVIDIA PC | `.plan` | TensorRT 10 on a Jetson (10.16 on JetPack 7.2, 10.3 on 6.2), JetPack's own; 11.3.0.99 on a PC, the installer's copy in `/opt/jetlink/tensorrt`, or in the app's folder on Windows (`--tensorrt-libs`). Loaded at run time |
 | `litert` | Linux PC with an AMD or Intel GPU (Vulkan); Android phones without a Snapdragon | `.litertcache/` | LiteRT 2.2.0 on Linux, 2.4.2 on Android: on Linux the `ai-edge-litert` wheel's libraries, the installer's copy in `/opt/jetlink/litert/2.2.0` (`--litert-libs`); the whole graph on the GPU in fp16 through its WebGPU accelerator (Dawn) on Vulkan |
 | `ort` | Mac, iPhone and iPad (CoreML); Android (QNN); Linux without a GPU (CPU) | `.ortcache/` | ONNX Runtime 1.29.0 |
 
@@ -90,7 +90,7 @@ The NPU compiles with QNN's advanced activation fusion off, through a small wrap
 | Jetson Orin | TensorRT | USB-A host through usbfs | Tegra sensors | Suspend, USB wake and poweroff |
 | Linux with NVIDIA GPU | TensorRT 11.3 | usbfs; `scripts/99-jetlink-host.rules` without root | NVML | `--sleep-after` needs `/sys/power`; USB wake depends on hardware |
 | Linux with AMD or Intel GPU (new) | LiteRT 2.2.0 on Vulkan (Mesa's RADV, ANV) | usbfs; `scripts/99-jetlink-host.rules` without root | sysfs of amdgpu, xe or i915 | As NVIDIA |
-| Windows with NVIDIA GPU (untested) | TensorRT 11.3 in WSL2 | `usbipd-win` | NVML | None |
+| Windows with NVIDIA GPU (experimental) | TensorRT 11.3 | WinUSB, which Windows binds from the comma's descriptors | Not available | The app keeps the PC awake while a comma is connected |
 | macOS with Apple silicon | ONNX Runtime with CoreML on the Neural Engine and GPU | IOKit; a USB 3 USB-C cable | Not available | The app prevents idle sleep on power |
 | iPhone and iPad | ONNX Runtime with CoreML | TCP over the comma's USB network interface | Not available | Keep the app on screen |
 | Android with Snapdragon | ONNX Runtime with QNN on the NPU and GPU | USB host through a hub; usbfs on the app's descriptor | Not available | A foreground service keeps it serving |
@@ -122,7 +122,7 @@ reliability. [Full measurements and test conditions](mac-performance.md).
 
 ## Hardware limitations
 
-- Native Windows is unsupported; use WSL2 ([Windows setup](platforms.md#windows-nvidia-gpu)).
+- Windows on Arm, and AMD and Intel GPUs on Windows, are unsupported.
 - Mac: a USB 3 USB-C cable; the comma holds its port as the device, so the
   Mac is the USB host.
 - Keep laptops powered and awake. Sustained GPU use can throttle thermally;

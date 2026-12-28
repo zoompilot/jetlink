@@ -10,6 +10,13 @@
 #endif
 #include <pthread.h>
 
+#ifdef _WIN32
+#include <CWindows.h>
+#define JL_ORT_LIBRARY "onnxruntime.dll"
+#else
+#define JL_ORT_LIBRARY "libonnxruntime.so"
+#endif
+
 struct jl_env {
   OrtEnv *env;
 };
@@ -44,11 +51,11 @@ static pthread_once_t api_once = PTHREAD_ONCE_INIT;
 // NULL when the library or its entry point is missing; jl_env_create says why.
 static void init_api(void) {
 #ifdef JL_ORT_DLOPEN
-  void *library = dlopen("libonnxruntime.so", RTLD_NOW | RTLD_LOCAL);
+  void *library = dlopen(JL_ORT_LIBRARY, RTLD_NOW | RTLD_LOCAL);
   const OrtApiBase *(*get)(void) = library != NULL ? (const OrtApiBase *(*)(void))dlsym(library, "OrtGetApiBase") : NULL;
   if (get == NULL) {
     const char *why = dlerror();
-    cached_dlerror = copy(why != NULL ? why : "cannot open libonnxruntime.so");
+    cached_dlerror = copy(why != NULL ? why : "cannot open " JL_ORT_LIBRARY);
     return;
   }
   cached_base = get();
@@ -100,7 +107,7 @@ char *jl_env_create(int log_severity, jl_env **out) {
   *out = NULL;
 #ifdef JL_ORT_DLOPEN
   if (base() == NULL) {
-    return copy(cached_dlerror != NULL ? cached_dlerror : "cannot open libonnxruntime.so");
+    return copy(cached_dlerror != NULL ? cached_dlerror : "cannot open " JL_ORT_LIBRARY);
   }
 #endif
   if (api() == NULL) {
@@ -187,7 +194,14 @@ char *jl_session_create(jl_env *env, const char *model_path, const char *provide
     }
   }
   if (error == NULL) {
+#ifdef _WIN32
+    // ORTCHAR_T is wchar_t here
+    wchar_t *path = jl_wide(model_path);
+    error = path != NULL ? take(api()->CreateSession(env->env, path, so, &session->session)) : copy("the model's path is not UTF-8");
+    free(path);
+#else
     error = take(api()->CreateSession(env->env, model_path, so, &session->session));
+#endif
   }
   api()->ReleaseSessionOptions(so);
   if (error != NULL) {

@@ -1,18 +1,33 @@
 // The jetlink server as a command: the daemon on a Jetson or a Linux PC, and
-// a Mac's server in a terminal. Only Linux and macOS build it; elsewhere this
-// is an empty program, so the package still builds everything everywhere.
-#if os(macOS) || os(Linux)
+// a Mac's server in a terminal, and the Windows app's server (`app`). Elsewhere
+// this is an empty program, so the package still builds everything everywhere.
+#if os(macOS) || os(Linux) || os(Windows)
   import ArgumentParser
   import Foundation
   import JetlinkKit
+  #if os(Windows)
+    import CRT
+  #endif
 
   struct JetlinkServerCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
       commandName: "jetlink-server",
       abstract: "Runs the comma's big model on this machine and serves it over USB or TCP.",
       version: productVersion(),
-      subcommands: [Serve.self, Build.self, Spec.self, ListBackends.self, Bench.self, Models.self, WebPassword.self],
-      defaultSubcommand: Serve.self)
+      subcommands: commands, defaultSubcommand: commands[0])
+
+    /// The first is the default. A Windows PC serves for its app alone, over
+    /// USB, so nothing there listens on a port.
+    private static var commands: [any ParsableCommand.Type] {
+      let everywhere: [any ParsableCommand.Type] = [Build.self, Spec.self, ListBackends.self, Bench.self, Models.self]
+      #if os(Windows)
+        return [App.self] + everywhere
+      #elseif os(macOS)
+        return [Serve.self] + everywhere + [WebPassword.self, App.self]
+      #else
+        return [Serve.self] + everywhere + [WebPassword.self]
+      #endif
+    }
 
     /// `main()`, except that a usage mistake exits 1 as any other error
     /// does: 2 and 3 mean a network failure and bytes that did not verify to

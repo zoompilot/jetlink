@@ -142,7 +142,9 @@ public final class Server: @unchecked Sendable {
     host = EngineHost(cache: cache, hooks: hooks)
     // A write to a socket the comma closed must be an error, not a signal
     // that kills the app.
-    signal(SIGPIPE, SIG_IGN)
+    #if !os(Windows)
+      signal(SIGPIPE, SIG_IGN)
+    #endif
   }
 
   /// Listens, dials and opens the USB gadget as configured, and serves until

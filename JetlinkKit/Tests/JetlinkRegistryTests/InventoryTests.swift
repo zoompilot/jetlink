@@ -123,10 +123,10 @@ struct InventoryTests {
     #expect(bySHA[ortSHA]?.builtAt == "2026-09-08T21:19:15Z")
     #expect(bySHA[ortSHA]?.buildSeconds == 548.9)
     #expect(bySHA[fakeSHA]?.runtimeVersion == nil)
-    #expect(bySHA[fakeSHA]?.path == tmp.layout.engines.appending(path: "\(fakeSHA.prefix(16)).fake0.1.test.fake").path(percentEncoded: false))
+    #expect(bySHA[fakeSHA]?.path == Files.path(tmp.layout.engines.appending(path: "\(fakeSHA.prefix(16)).fake0.1.test.fake")))
 
     #expect(payload.models.map(\.sha256) == [fakeSHA], "a .part is not a model")
-    #expect(payload.models.first?.path == (try tmp.layout.modelPath(sha256: fakeSHA)).path(percentEncoded: false))
+    #expect(payload.models.first?.path == Files.path(try tmp.layout.modelPath(sha256: fakeSHA)))
     #expect(payload.disk.enginesBytes == 154)
     #expect(payload.disk.modelsBytes == Int64("onnx bytes".utf8.count))
     #expect(payload.disk.freeBytes > 0)
@@ -164,7 +164,7 @@ struct InventoryTests {
       .write(to: tmp.layout.engines.appending(path: key + ".json"))
     let payload = Registry(layout: tmp.layout).inventory(artifactTag: "litert2.2.0.gpu-Tensor_G5", artifactSuffix: ".litertcache", loaded: nil)
     let entry = try #require(payload.artifacts.first)
-    #expect(entry.path == artifact.path(percentEncoded: false) && entry.bytes == 40)
+    #expect(entry.path == Files.path(artifact) && entry.bytes == 40)
     #expect(entry.runtimeVersion == "2.2.0" && entry.current)
   }
 

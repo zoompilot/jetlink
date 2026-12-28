@@ -9,6 +9,7 @@ the guides give zoompilot's steps and settings.
 - [Jetson](jetson.md)
 - [Mac](macos-app.md)
 - [Linux PC](linux-pc.md)
+- [Windows (experimental)](windows-app.md)
 - [iPhone and iPad](iphone-app.md)
 - [Android (experimental)](android-app.md)
 

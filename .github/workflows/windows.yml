@@ -1,0 +1,209 @@
+# The Windows app: its server, the app around it and their tests, pictures of
+# it in every state, and the installer. ci.yml and release.yml call it. The
+# runners have no GPU, so TensorRT is only compiled and asked to say so.
+name: Windows app
+
+on:
+  workflow_call:
+
+env:
+  # The Mac's and Linux's Swift, from swift.org
+  SWIFT_VERSION: "6.3.3"
+  SWIFT_SHA256: 235626548f249cd516d3d4d90eee980dccad46f3822dac1f8e3119b0fede94b7
+  # Pinned's onnxruntime, which the tests run on, from Microsoft's NuGet package
+  ORT_VERSION: "1.29.0"
+  ORT_SHA256: 4557021fec4da3924e2e12ff44b1cc50b176de0d2c5c7daa89ab11c208b3a454
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  server:
+    name: jetlink-server.exe
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Install Swift
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = "$env:RUNNER_TEMP\swift.exe"
+          $release = "swift-$env:SWIFT_VERSION"
+          curl.exe -fsSL --retry 3 -o $setup "https://download.swift.org/$release-release/windows10/$release-RELEASE/$release-RELEASE-windows10.exe"
+          if ((Get-FileHash $setup).Hash -ne $env:SWIFT_SHA256) { throw 'swift.exe does not match its pinned sha256' }
+          $install = Start-Process $setup '/quiet', '/norestart' -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "the Swift installer ended with $($install.ExitCode)" }
+          # what it set for new logins
+          foreach ($scope in 'Machine', 'User') {
+            $vars = [Environment]::GetEnvironmentVariables($scope)
+            if ($vars['SDKROOT']) { "SDKROOT=$($vars['SDKROOT'])" >> $env:GITHUB_ENV }
+            $vars['Path'] -split ';' -match 'Swift' >> $env:GITHUB_PATH
+          }
+
+      - name: Fetch onnxruntime and TensorRT's headers
+        run: |
+          ort="$RUNNER_TEMP/ort"
+          mkdir -p "$ort/include/onnxruntime"
+          curl -fsSL --retry 3 -o "$ort/ort.zip" "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/$ORT_VERSION/microsoft.ml.onnxruntime.$ORT_VERSION.nupkg"
+          echo "$ORT_SHA256  $ort/ort.zip" | sha256sum -c -
+          # Windows' own tar opens a zip, which Git's does not
+          /c/Windows/System32/tar.exe -xf "$ort/ort.zip" -C "$ort" build/native/include runtimes/win-x64/native/onnxruntime.dll
+          mv "$ort"/build/native/include/* "$ort/include/onnxruntime/"
+          mv "$ort/runtimes/win-x64/native/onnxruntime.dll" "$ort/"
+          # NVIDIA's headers are the same files on every system.
+          scripts/build-linux.sh linux-x86_64 headers | tee headers.txt
+          trt="$(sed -n 's/^headers: \(.*include\)$/\1/p' headers.txt)"
+          test -f "$trt/NvInfer.h"
+          echo "ORT=$(cygpath -m "$ort")" >> "$GITHUB_ENV"
+          echo "TRT_HEADERS=$(cygpath -m "$trt")" >> "$GITHUB_ENV"
+
+      - name: Cache the tests' build
+        uses: actions/cache@v6
+        with:
+          path: JetlinkKit/.build
+          key: windows-swift-${{ env.SWIFT_VERSION }}-${{ hashFiles('JetlinkKit/Package.resolved') }}
+
+      - name: Build the server
+        run: |
+          build=(swift build --package-path JetlinkKit --scratch-path build/windows/swift -c release --product jetlink-server -Xcc -I"$ORT/include")
+          JETLINK_TENSORRT="$TRT_HEADERS" "${build[@]}"
+          bin="$(JETLINK_TENSORRT="$TRT_HEADERS" "${build[@]}" --show-bin-path | tr '\\' /)"
+          mkdir -p server/bin
+          # Swift's runtime, with Visual C++'s
+          cp "$bin/jetlink-server.exe" "$(cygpath -u "$LOCALAPPDATA")/Programs/Swift/Runtimes/$SWIFT_VERSION/usr/bin"/*.dll server/bin/
+          sed -n "s/^__version__ = '\(.*\)'$/\1/p" jetlink/__init__.py > server/VERSION
+
+      - name: Try it with nothing but Windows on the path
+        run: |
+          export PATH=/c/Windows/System32:/usr/bin
+          test "$(server/bin/jetlink-server.exe --version | tr -d '\r')" = "$(cat server/VERSION)"
+          # the real shim, which looks for the driver; the fake never does
+          if server/bin/jetlink-server.exe backends --backend trt > trt.txt; then exit 1; fi
+          cat trt.txt
+          grep -F 'no CUDA driver: nvcuda.dll' trt.txt
+
+      - name: Upload the server
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-server
+          path: server
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Build the package and the tests
+        run: swift build --package-path JetlinkKit --build-tests -Xcc -I"$ORT/include"
+
+      - name: Run the Swift tests
+        run: |
+          bin="$(swift build --package-path JetlinkKit --show-bin-path | tr '\\' /)"
+          # beside the program: System32 has an older one of Windows' own
+          cp "$ORT/onnxruntime.dll" "$bin/"
+          JETLINK_SERVER_BIN="$bin/jetlink-server.exe" swift test --package-path JetlinkKit --skip-build -Xcc -I"$ORT/include"
+
+  app:
+    name: Jetlink.exe
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            windows
+            jetlink
+
+      - name: Run the tests
+        working-directory: windows
+        run: dotnet test Tests
+
+      - name: Build the app
+        working-directory: windows
+        run: dotnet publish Jetlink -c Release -o ../build/windows/app
+
+      - name: Upload the app
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-app-folder
+          path: build/windows/app
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Take its pictures
+        shell: pwsh
+        run: windows\screenshots.ps1 build\windows\app\Jetlink.exe pictures
+
+      - name: Show why it failed
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-Content "$env:LOCALAPPDATA\jetlink\logs\jetlink.log" -ErrorAction SilentlyContinue
+          Get-WinEvent -LogName Application -MaxEvents 20 | Where-Object LevelDisplayName -eq Error | Format-List TimeCreated, ProviderName, Message
+
+      - name: Upload the pictures
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-pictures
+          path: pictures
+          retention-days: 14
+
+  installer:
+    name: Installer
+    needs: [server, app]
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: windows
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-app-folder
+          path: build/windows/app
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-server
+          path: build/windows/app/server
+
+      - name: Build the installer
+        run: MSYS2_ARG_CONV_EXCL='*' "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" "/DVersion=$(cat build/windows/app/server/VERSION)" 'windows\Jetlink.iss'
+
+      - name: Install it, open it and remove it
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $app = "$env:LOCALAPPDATA\Programs\Jetlink"
+          Start-Process (Get-Item dist\Jetlink-*-Windows.exe) '/VERYSILENT', '/SUPPRESSMSGBOXES', "/LOG=$pwd\install.log" -Wait
+          Get-Content install.log -Tail 40
+          windows\screenshots.ps1 "$app\Jetlink.exe" pictures -Installed
+          $log = Get-Content "$env:LOCALAPPDATA\jetlink\logs\jetlink.log"
+          $log
+          if (-not ($log -match 'cannot serve: .*nvcuda.dll')) { throw 'the app did not run its server' }
+          $jetlink = Start-Process "$app\Jetlink.exe" -PassThru
+          Start-Sleep 5
+          Start-Process "$app\unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
+          if (-not $jetlink.HasExited) { throw 'the uninstaller left Jetlink running' }
+          if (Test-Path "$app\Jetlink.exe") { throw 'the uninstaller left the app' }
+
+      - name: Upload its picture
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-pictures-installed
+          path: pictures
+          retention-days: 14
+
+      - name: Upload the installer
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-app
+          path: dist/Jetlink-*-Windows.exe
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0

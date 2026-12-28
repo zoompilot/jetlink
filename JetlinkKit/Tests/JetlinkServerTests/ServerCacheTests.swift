@@ -17,7 +17,7 @@ struct ServerCacheTests {
       try Data("plan".utf8).write(to: url)
     }
     try Data("{}".utf8).write(to: Artifact.sidecarURL(url))
-    try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: mtime)], ofItemAtPath: url.path)
+    try setModified(url, Date(timeIntervalSince1970: mtime))
   }
 
   @Test("The artifact and its sidecar are named as before")
@@ -64,7 +64,7 @@ struct ServerCacheTests {
     for directory in [stale, fresh] {
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
-    try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-7 * 3600)], ofItemAtPath: stale.path)
+    try setModified(stale, Date().addingTimeInterval(-7 * 3600))
     cache.sweepTemp()
     #expect(!FileManager.default.fileExists(atPath: stale.path))
     #expect(FileManager.default.fileExists(atPath: fresh.path))

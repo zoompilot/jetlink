@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="Jetlink.ToneIcon"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    IsTabStop="False">
+  <Viewbox>
+    <Grid>
+      <InfoBadge x:Name="Disc" />
+      <ProgressRing x:Name="Ring" Width="16" Height="16" IsActive="False" />
+    </Grid>
+  </Viewbox>
+</UserControl>

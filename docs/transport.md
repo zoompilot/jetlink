@@ -7,7 +7,7 @@ Charge-only cables do not work; USB 2 adds latency.
 
 | Computer | Connection to the comma's USB-C port |
 | --- | --- |
-| Jetson or Linux PC | USB-A to USB-C, from the computer's USB-A port |
+| Jetson, Linux or Windows PC | USB-A to USB-C, from the computer's USB-A port |
 | Mac | USB-C to USB-C |
 | iPhone or iPad | Powered USB 3 USB-C hub and data cable; direct USB-C can be unreliable |
 | Android | USB-A to USB-C, from a USB 3 hub with USB-C power pass-through |
@@ -28,7 +28,7 @@ charging it until the next plug. A powered hub charges the phone without it.
 
 Set **Settings > Models > Jetlink** while offroad:
 
-- **USB:** Jetson, Linux PC, Mac, or Android.
+- **USB:** Jetson, Linux or Windows PC, Mac, or Android.
 - **iOS:** iPhone or iPad.
 
 <a id="bus-speed"></a>

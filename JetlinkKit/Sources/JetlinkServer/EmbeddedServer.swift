@@ -28,9 +28,10 @@ public final class EmbeddedServer: @unchecked Sendable {
     controller = ServerController(server: server, registry: Registry(layout: CacheLayout(root: server.configuration.cacheRoot)))
   }
 
-  /// Serves, and publishes the state a client's first screen needs.
-  /// Subscribe to `events` first: nothing published before is kept.
+  /// Serves, and publishes the state a client's first screen needs, which
+  /// `events` keeps until the client reads it.
   public func start() throws {
+    _ = events
     try server.start()
     controller.publishInitialState()
   }

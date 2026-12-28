@@ -1,6 +1,7 @@
 #!/usr/bin/env swift
 //
-// Draws the Jetlink app icon and fills in Assets.xcassets/AppIcon.appiconset.
+// Draws the Jetlink app icon and fills in Assets.xcassets/AppIcon.appiconset
+// and the Windows app's windows/Jetlink/Jetlink.ico.
 //
 //   swift macos/scripts/make-icon.swift macos/build/icon.png
 //
@@ -347,3 +348,39 @@ let contents = """
   """
 try contents.write(to: iconSetDirectory.appendingPathComponent("Contents.json"), atomically: true, encoding: .utf8)
 print("wrote \(entries.count) sizes into \(iconSetDirectory.path)")
+
+// Windows draws no margin around an icon, so its .ico is the plate alone. Only
+// the 256 px picture may be a PNG; the rest are bitmaps: BGRA rows from the
+// bottom up, then a 1-bit mask, unused with alpha.
+func littleEndian(_ values: [(Int, bytes: Int)]) -> Data {
+  Data(values.flatMap { value, bytes in (0..<bytes).map { UInt8(truncatingIfNeeded: value >> (8 * $0)) } })
+}
+let plateImage = image.cropping(to: CGRect(x: plateInset, y: plateInset, width: size - 2 * plateInset, height: size - 2 * plateInset))!
+let pictures: [(pixels: Int, data: Data)] = [256, 64, 48, 40, 32, 24, 20, 16].map { pixels in
+  let canvas = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: pixels * 4, space: colorSpace,
+                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+  canvas.interpolationQuality = .high
+  canvas.draw(plateImage, in: CGRect(x: 0, y: 0, width: pixels, height: pixels))
+  if pixels == 256 {
+    return (pixels, NSBitmapImageRep(cgImage: canvas.makeImage()!).representation(using: .png, properties: [:])!)
+  }
+  let rgba = canvas.data!.assumingMemoryBound(to: UInt8.self)
+  var bitmap = littleEndian([(40, 4), (pixels, 4), (pixels * 2, 4), (1, 2), (32, 2), (0, 4), (0, 4), (0, 4), (0, 4), (0, 4), (0, 4)])
+  for row in (0..<pixels).reversed() {
+    for column in 0..<pixels {
+      let pixel = rgba + (row * pixels + column) * 4
+      let alpha = Int(pixel[3])
+      bitmap.append(contentsOf: [2, 1, 0].map { UInt8(alpha == 0 ? 0 : min(255, Int(pixel[$0]) * 255 / alpha)) } + [pixel[3]])
+    }
+  }
+  return (pixels, bitmap + Data(count: (pixels + 31) / 32 * 4 * pixels))
+}
+var icon = littleEndian([(0, 2), (1, 2), (pictures.count, 2)])
+var offset = icon.count + 16 * pictures.count
+for (pixels, data) in pictures {
+  icon += littleEndian([(pixels % 256, 1), (pixels % 256, 1), (0, 1), (0, 1), (1, 2), (32, 2), (data.count, 4), (offset, 4)])
+  offset += data.count
+}
+let iconURL = macosDirectory.deletingLastPathComponent().appendingPathComponent("windows/Jetlink/Jetlink.ico")
+try (icon + pictures.reduce(Data()) { $0 + $1.data }).write(to: iconURL)
+print("wrote \(iconURL.path)")

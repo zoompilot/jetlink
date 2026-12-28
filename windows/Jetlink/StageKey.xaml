@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="Jetlink.StageKey"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    IsTabStop="False">
+  <StackPanel Background="Transparent">
+    <StackPanel Orientation="Horizontal" Spacing="6">
+      <Border x:Name="Swatch" Width="10" Height="10" CornerRadius="2" />
+      <TextBlock x:Name="Title" Style="{StaticResource Caption}" />
+    </StackPanel>
+    <TextBlock x:Name="Time" Style="{StaticResource BodyStrongTextBlockStyle}" />
+  </StackPanel>
+</UserControl>

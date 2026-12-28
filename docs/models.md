@@ -42,7 +42,7 @@ before the comma connects. The comma takes the pick at its next connection.
 
 On a Jetson, open the web page's **Models**, choose a model and **Download and
 prepare** (or **Prepare it** for one already downloaded).
-On Mac, open **Models**, click **Use Model**, and wait for **In Use**.
+On Mac or Windows, open **Models**, click **Use Model**, and wait for **In Use**.
 On iPhone, iPad, or Android, open **Models** and tap **Get**. Keep the iPhone
 app open until it finishes.
 

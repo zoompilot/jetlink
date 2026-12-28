@@ -52,7 +52,7 @@ package enum Artifact {
     // JSONSerialization writes a whole 36.0 as 36.
     let text = String(decoding: data, as: UTF8.self).replacingOccurrences(
       of: #"("(?:build|load)_seconds"\s*:\s*-?\d+)(?=\s*[,}\n])"#, with: "$1.0", options: .regularExpression)
-    try Data(text.utf8).write(to: url, options: .atomic)
+    try Files.replacing { try Data(text.utf8).write(to: url, options: .atomic) }
   }
 
   /// The keys every build's sidecar has, as the Python backends name them.
@@ -86,7 +86,7 @@ package enum Artifact {
     if fm.fileExists(atPath: artifact.path) {
       try fm.removeItem(at: artifact)
     }
-    try fm.moveItem(at: staged, to: artifact)
+    try Files.replacing { try fm.moveItem(at: staged, to: artifact) }
     for (key, value) in metaExtra { meta[key] = value }
     try writeSidecar(artifact, meta)
     report("build", 1, "done in \(meta["build_seconds"] ?? 0)s")

@@ -1,0 +1,44 @@
+{
+  "detail" : "Connect the comma with a USB 3 cable. Until it connects, it drives on its small model.",
+  "disk" : "Downloads 0 bytes · Prepared engines 0 bytes · 120 GB available",
+  "engine" : {
+    "button" : {
+      "help" : "Downloads 766.3 MB, prepares it for this PC and starts using it",
+      "send" : "use ref:4444",
+      "title" : "Use Fairy Tale Model v1.1"
+    },
+    "detail" : "Use a model here and the comma drives with it too. Otherwise this PC downloads the comma's pick when it connects.",
+    "title" : "No model in use"
+  },
+  "keepAwake" : false,
+  "runtime" : "TensorRT 11.3.0 on NVIDIA GeForce RTX 5070",
+  "sections" : [
+    {
+      "models" : [
+        {
+          "button" : {
+            "help" : "Downloads 766.3 MB, prepares it for this PC and starts using it",
+            "send" : "use ref:4444",
+            "title" : "Use model"
+          },
+          "detail" : "Nov 21, 2026 · 766.3 MB",
+          "menu" : [
+
+          ],
+          "name" : "Fairy Tale Model v1.1",
+          "tags" : [
+            "Default"
+          ]
+        }
+      ]
+    }
+  ],
+  "summary" : {
+    "text" : "Waiting for comma",
+    "tone" : "neutral"
+  },
+  "tray" : [
+    "Waiting for comma",
+    "No model in use"
+  ]
+}

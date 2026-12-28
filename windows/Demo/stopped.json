@@ -1,0 +1,16 @@
+{
+  "detail" : "The comma drives on its small model until the server is started.",
+  "disk" : "",
+  "keepAwake" : false,
+  "placeholder" : "Start the server to load the model list.",
+  "sections" : [
+
+  ],
+  "summary" : {
+    "text" : "Stopped",
+    "tone" : "neutral"
+  },
+  "tray" : [
+    "Stopped"
+  ]
+}

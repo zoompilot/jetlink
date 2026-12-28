@@ -1,13 +1,14 @@
 # Control protocol
 
 How the apps and the web page talk to the server. There is no socket: each
-runs the server in its own process and uses `ServerController` (in
+but the Windows app runs the server in its own process and uses `ServerController` (in
 `JetlinkKit/Sources/JetlinkServer`) directly.
 
 | Who | How |
 | --- | --- |
 | Mac and iPhone apps | Swift calls: `handle(_:)` runs a `ControlCommand`, `events` delivers each `ControlEvent` |
 | Android app | Each command as a JSON object through JNI (`Native.command`), a JSON reply back; the screens draw a snapshot built from the events |
+| Windows app | Runs `jetlink-server app`, which writes the window to draw as a line of JSON and reads the buttons' `send` words ([windows/README.md](../windows/README.md)) |
 | Web page (Jetson, PC) | Relays events to browsers as Server-Sent Events; a signed-in page sends some commands as JSON over HTTP |
 
 It has no version number: every caller is built with the server it talks to.

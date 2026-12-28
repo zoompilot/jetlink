@@ -3,10 +3,10 @@
 Updating an installed server: [updates and rollback](releasing.md). This page:
 publishing a release.
 
-A pushed `v*` tag runs the Release workflow: the macOS app, the Android app and
-the Linux server for Jetsons and PCs, then the iPhone app on TestFlight.
+A pushed `v*` tag runs the Release workflow: the macOS app, the Android app,
+the Windows app and the Linux server for Jetsons and PCs, then the iPhone app on TestFlight.
 
-Cut one when something under `JetlinkKit`, `macos`, `ios`, `android`,
+Cut one when something under `JetlinkKit`, `macos`, `ios`, `android`, `windows`,
 `install.sh` or the wire (`jetlink/protocol.py`, `jetlink/transport`,
 `jetlink/spec.py`, `jetlink/registry`) changed. A change on the comma's side
 alone ships as a zoompilot pin of the `main` commit (driven on
@@ -41,12 +41,13 @@ git push origin v0.7.0
 
 3. Watch **Actions > Release**. The macOS job builds, smoke-tests and notarizes
    the app; the Android jobs build `libjetlink.so` and the APK as CI does and
-   sign it with the [release key](#android-release-key); each Linux server
+   sign it with the [release key](#android-release-key); the Windows jobs build
+   its server, its app and the installer, unsigned; each Linux server
    builds on a native runner for its architecture with
    `scripts/build-linux.sh`.
 4. Check the release page: `Jetlink-0.7.0-macOS.dmg`, `appcast.xml` (the
    Mac app's [update feed](#mac-updates)), `Jetlink-0.7.0-Android.apk`,
-   `SHA256SUMS` (both apps), `jetlink-server-0.7.0-linux-aarch64.tar.gz`,
+   `Jetlink-0.7.0-Windows.exe`, `SHA256SUMS` (the three apps), `jetlink-server-0.7.0-linux-aarch64.tar.gz`,
    `-linux-aarch64-trt11.tar.gz` (JetPack 7.2.2) and `-linux-x86_64.tar.gz`
    with their `.sha256`, and notes made of the
    changelog section and the install commands.
@@ -69,7 +70,8 @@ git push origin v0.7.0
 ## Installing the app
 
 Open the DMG and drag Jetlink to Applications. The APK installs as in
-[Jetlink for Android](android-app.md#install). Verify a download against
+[Jetlink for Android](android-app.md#install), and the Windows installer as in
+[Jetlink on Windows](windows-app.md#1-install-jetlink). Verify a download against
 `SHA256SUMS`, in the folder it is in:
 
 ```bash

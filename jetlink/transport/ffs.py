@@ -39,6 +39,7 @@ FUNCTIONFS_STRINGS_MAGIC = 2
 FLAG_HAS_FS = 1 << 0
 FLAG_HAS_HS = 1 << 1
 FLAG_HAS_SS = 1 << 2
+FLAG_HAS_MS_OS = 1 << 3
 
 USB_DT_INTERFACE = 0x04
 USB_DT_ENDPOINT = 0x05
@@ -132,6 +133,22 @@ def _ss_companion(max_burst: int = 15) -> bytes:
   return struct.pack('<BBBBH', 6, USB_DT_SS_ENDPOINT_COMP, max_burst, 0, 0)
 
 
+def _ms_os_descs() -> bytes:
+  """Microsoft OS 1.0 descriptors for interface 0 (linux/usb/functionfs.h,
+  OSDesc[]), which jetlink-root.sh's os_desc turns on: the compatible ID WINUSB
+  makes Windows bind its own driver with nothing to install, and JetlinkKit's
+  CWinusb finds the link by the GUID. The kernel makes the text UTF-16.
+
+  DeviceInterfaceGUID, not the list DeviceInterfaceGUIDs: AGNOS's kernel takes
+  a list (type 7) and then stalls the host's request for it.
+  """
+  compat = struct.pack('<BB8s8s6x', 0, 1, b'WINUSB', b'')
+  name, guid = b'DeviceInterfaceGUID\0', b'{3C6E7B52-9D1F-4A8B-B0E4-5F27A1C9D683}\0'
+  prop = struct.pack(f'<IIH{len(name)}sI{len(guid)}s', 14 + len(name) + len(guid), 1, len(name), name, len(guid), guid)
+  # each: interface, length, version, 4 (compatible IDs) or 5 (properties), how many
+  return b''.join(struct.pack('<BIHHH', 0, 11 + len(d), 1, index, 1) + d for index, d in ((4, compat), (5, prop)))
+
+
 def build_descriptors() -> bytes:
   fs = _interface_desc() + _endpoint_desc(EP_OUT, 64) + _endpoint_desc(EP_IN, 64)
   hs = _interface_desc() + _endpoint_desc(EP_OUT, 512) + _endpoint_desc(EP_IN, 512)
@@ -142,8 +159,8 @@ def build_descriptors() -> bytes:
   # struct usb_functionfs_descs_head_v2: magic, length, flags, then ALL the
   # per-speed counts together (one __le32 per flag set, in flag order), and only
   # then the descriptor blocks. Interleaving count/block per speed gets EINVAL.
-  body = struct.pack('<III', 3, 3, 5) + fs + hs + ss
-  flags = FLAG_HAS_FS | FLAG_HAS_HS | FLAG_HAS_SS
+  body = struct.pack('<IIII', 3, 3, 5, 2) + fs + hs + ss + _ms_os_descs()
+  flags = FLAG_HAS_FS | FLAG_HAS_HS | FLAG_HAS_SS | FLAG_HAS_MS_OS
   return struct.pack('<III', FUNCTIONFS_DESCRIPTORS_MAGIC_V2, 12 + len(body), flags) + body
 
 

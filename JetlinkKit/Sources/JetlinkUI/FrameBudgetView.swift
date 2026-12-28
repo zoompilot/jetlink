@@ -15,11 +15,6 @@
       self.history = history
     }
 
-    public nonisolated static let budgetMs = 50.0
-    /// Less room than this at p99 reads as tight: the comma's own work and the
-    /// transfer to the Mac come out of the same 50 ms, and are not measured here.
-    public nonisolated static let tightMs = 10.0
-
     public var body: some View {
       VStack(alignment: .leading, spacing: 14) {
         headline
@@ -58,89 +53,9 @@
         .monospacedDigit()
       }
     }
-
-    /// "18.4 ms headroom", or "3.2 ms over" once p99 is past the budget.
-    public nonisolated static func headroomText(p99: Double) -> String {
-      let room = budgetMs - p99
-      return room >= 0 ? "\(ms(room)) headroom" : "\(ms(-room)) over"
-    }
-
-    public nonisolated static func ms(_ value: Double) -> String {
-      "\(value.formatted(.number.precision(.fractionLength(1)))) ms"
-    }
-
-    public enum Room: Equatable, Sendable {
-      case plenty, tight, over
-
-      public init(headroomMs: Double) {
-        if headroomMs < 0 {
-          self = .over
-        } else if headroomMs < FrameBudgetView.tightMs {
-          self = .tight
-        } else {
-          self = .plenty
-        }
-      }
-
-      public var title: String {
-        switch self {
-        case .plenty: "Good"
-        case .tight: "Tight"
-        case .over: "Over Budget"
-        }
-      }
-
-      public var symbol: String {
-        switch self {
-        case .plenty: "checkmark.circle.fill"
-        case .tight: "exclamationmark.triangle.fill"
-        case .over: "xmark.octagon.fill"
-        }
-      }
-
-      public var tone: StatusBadge.Tone {
-        switch self {
-        case .plenty: .good
-        case .tight: .warning
-        case .over: .bad
-        }
-      }
-    }
   }
 
-  /// The four places a frame's time goes, in the order they happen.
-  public enum FrameStage: CaseIterable, Identifiable, Sendable {
-    case inputs, model, overhead, reply
-
-    public var id: Self { self }
-
-    public var title: String {
-      switch self {
-      case .inputs: "Input"
-      case .model: "Model"
-      case .overhead: "Other"
-      case .reply: "Send"
-      }
-    }
-
-    public var detail: String {
-      switch self {
-      case .inputs: "Staging the frame for the model"
-      case .model: "Running the model"
-      case .overhead: "Everything else in the frame"
-      case .reply: "Sending the result to the comma"
-      }
-    }
-
-    public func value(_ stages: StatsEvent.Stages) -> Double {
-      switch self {
-      case .inputs: stages.queue
-      case .model: stages.gpu
-      case .overhead: stages.other
-      case .reply: stages.send
-      }
-    }
-
+  extension FrameStage {
     /// Categorical slots 2, 1, 3 and 4 of the chart palette, in stack order so
     /// neighbours stay apart under colour blindness, each with its own dark step.
     public var color: Color {

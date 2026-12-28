@@ -1,0 +1,70 @@
+# Jetlink for Windows development
+
+To install and use the app, follow the [Windows user guide](../docs/windows-app.md).
+This page covers building and testing it from source.
+
+## Layout
+
+The app is a WinUI 3 shell in C# over the same Swift server every platform
+runs. `Jetlink.exe` starts `jetlink-server.exe app`, which:
+
+- writes the window as one line of JSON on its output, whenever it changes;
+- reads a line for each button pressed on its input, the `send` text the button
+  came with, and stops when its input ends;
+- logs on its error output.
+
+C# holds no server logic and no wording of the server's: states, tones, model
+lists, buttons and the questions before them all come in that JSON. Nothing
+listens on a port.
+
+| Part | What it is |
+| --- | --- |
+| `JetlinkKit/JetlinkUI/WindowState.swift`, `Wording.swift` | The window and its words, from the same model as the Mac and iPhone apps |
+| `JetlinkKit/jetlink-server/App.swift` | The `app` command |
+| `JetlinkKit/JetlinkWindows`, `CWinusb`, `CWindows` | The comma over WinUSB, and what Windows lacks of POSIX |
+| `Jetlink/` | The app |
+| `Demo/` | Windows in each state. The Swift tests write and check them, and the C# tests read them, so both sides agree on every field |
+| `Tests/` | The C# tests |
+| `Jetlink.iss` | The installer, for [Inno Setup](https://jrsoftware.org/isinfo.php) 6.7 |
+| `screenshots.ps1` | Pictures of every state, light, dark and in high contrast |
+
+## Build
+
+On Windows 11, with the .NET 10 SDK:
+
+```
+cd windows
+dotnet test Tests
+dotnet publish Jetlink -c Release -o ../build/windows/app
+..\build\windows\app\Jetlink.exe --demo Demo\driving.json
+```
+
+`--demo` shows a window with no server and no GPU. `--page Models` opens on
+another page, `--theme dark` in another theme.
+
+The server goes in the app's `server` folder. `.github/workflows/windows.yml`
+has its build, with Swift from [swift.org](https://www.swift.org/install/windows/),
+and the installer's. CI keeps the installer, `windows-app`, and the pictures,
+`windows-pictures`, of every change to `windows/` or `JetlinkKit/`.
+
+After a change to the window's JSON, write the demos again on a Mac:
+
+```
+JETLINK_WRITE_FIXTURES=1 swift test --package-path JetlinkKit --filter WindowStateTests
+```
+
+The icon is the Mac's: `swift macos/scripts/make-icon.swift macos/build/icon.png`
+draws both.
+
+## On a PC
+
+CI has no GPU and no comma. What to check on a PC with both:
+
+1. The installer downloads TensorRT, and the app says **Waiting for comma**.
+2. Plug in a comma that has the Microsoft OS descriptors
+   (`_ms_os_descs` in `jetlink/transport/ffs.py`). Device Manager shows it under
+   **Universal Serial Bus devices** with the driver `WinUSB`, and the app
+   connects. No tool such as Zadig is needed; if one was used before, remove
+   its driver first (**Uninstall device**, with **Delete the driver**).
+3. A model downloads, prepares and serves near 20 frames a second.
+4. `scripts/verify_parity.py`, captured on the comma with `--ffs`, ends with OK.
