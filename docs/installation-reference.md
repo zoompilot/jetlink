@@ -301,8 +301,9 @@ How it decides:
    speed is tried.
 
 A model that needs the GPU's full speed is left as it is without Quiet Mode.
-While driving, 3 late frames within 2 seconds put the GPU back at full speed for
-the rest of that drive.
+While driving, 3 late frames within 2 seconds, or the comma going back to its
+small model because frames were late, put the GPU back at full speed for the
+rest of that drive.
 
 Good to know:
 

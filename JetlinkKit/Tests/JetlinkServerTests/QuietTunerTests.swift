@@ -221,10 +221,27 @@ struct QuietRunTests {
     #expect(isQuiet)
   }
 
+  @Test("A comma that hands back in its first second ends Quiet Mode for the drive too")
+  func handsBackWhileSettling() {
+    let run = run(tune)
+    run.hello(idle: 1)
+    serve(run, 5, late: [4])
+    #expect(isQuiet)
+    run.handedBack()
+    #expect(bench.level == 0 && bench.speed.limits.all == [tune.speed, nil])
+    // said once, and the rejoin that follows runs at full speed
+    run.handedBack()
+    run.hello(idle: 1)
+    #expect(bench.level == 0 && bench.speed.limits.all.count == 2)
+    run.hello(idle: QuietRun.againAfter + 1)
+    #expect(isQuiet)
+  }
+
   @Test("A model that runs as without Quiet Mode is not watched")
   func fullSpeed() {
     let run = run(.fullSpeed)
     serve(run, 100, late: Set(0..<100))
+    run.handedBack()
     #expect(bench.speed.limits.all == [nil])
   }
 }
