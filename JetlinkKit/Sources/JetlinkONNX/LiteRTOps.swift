@@ -911,9 +911,10 @@ extension LiteRTLowering {
         count("finite mask fills")
       }
       let term = zip(keepFull, fills).map { $0 == 1 ? Float(0) : $1 }
-      let keepTensor = floatTensor(keepFull, shape, "\(name)__keep")
+      // A constant, which keeps its own rank: the GPU takes no RESHAPE of one.
+      let keepValue = Constant(name: "\(name)__keep", dims: shape, type: DataType.float16, bytes: .owned(Elements.encode(keepFull, as: DataType.float16)))
       let termTensor = floatTensor(term, shape, "\(name)__fill")
-      let kept = try elementwise(.mul, taken, .tensor(keepTensor), "\(name)__kept", .mul, define: false)
+      let kept = try elementwise(.mul, taken, .constant(keepValue), "\(name)__kept", .mul, define: false)
       let o = try define(name, out, .float32)
       emit(.add, [kept, termTensor], [o], .add)
       count("masked Wheres")
