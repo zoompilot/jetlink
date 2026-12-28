@@ -8,10 +8,14 @@ name: Windows
 on:
   push:
     branches: [windows]
-    paths:
+    paths: &paths
       - "JetlinkKit/**"
       - "windows/**"
+      - "tests/test_windows_stop.py"
+      - "tests/windows_sockets.py"
       - ".github/workflows/windows.yml"
+  pull_request:
+    paths: *paths
 
 concurrency:
   group: windows-${{ github.ref }}

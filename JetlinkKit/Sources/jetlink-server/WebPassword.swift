@@ -40,7 +40,8 @@
         throw ExitCode.failure
       }
       #if os(Windows)
-        FileHandle.standardError.write(Data("Whoever can read this directory can read \(file): Windows has no mode 0600, so keep it in your own profile.\n".utf8))
+        FileHandle.standardError.write(
+          Data("Whoever can read this directory can read \(file): Windows has no mode 0600, so keep it in your own profile.\n".utf8))
       #endif
       if generate { print(password) }
     }

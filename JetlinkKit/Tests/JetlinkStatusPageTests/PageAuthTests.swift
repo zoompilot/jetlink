@@ -1,4 +1,4 @@
-// PageServer is built for Linux and macOS only.
+// PageServer is built for Linux, macOS and Windows only.
 #if canImport(Darwin) || canImport(Glibc) || os(Windows)
   import Foundation
   import JetlinkKit

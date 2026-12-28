@@ -107,7 +107,7 @@ final class CountingRegistry: ModelRegistry, @unchecked Sendable {
   func remove(sha256: String, artifacts: Bool, model: Bool) throws { called("remove") }
 }
 
-// Where PageServer is: Linux and macOS, not Android.
+// Where PageServer is: Linux, macOS and Windows, not Android.
 #if canImport(Darwin) || canImport(Glibc) || os(Windows)
   /// A page server on a free port of its own, stopped with the value.
   final class RunningPage {

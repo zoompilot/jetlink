@@ -11,12 +11,17 @@
 #endif
 #define Version Trim(FileRead(Handle))
 #expr FileClose(Handle)
+; owner/name of the project that builds it
+#define Repository GetEnv("GITHUB_REPOSITORY")
+#if Repository == ""
+  #define Repository "zoompilot/jetlink"
+#endif
 
 [Setup]
 AppId=Jetlink
 AppName=Jetlink
 AppVersion={#Version}
-AppSupportURL=https://github.com/dirkpetersen/jetlink
+AppSupportURL=https://github.com/{#Repository}
 VersionInfoVersion={#Copy(Version, 1, Pos("-", Version + "-") - 1)}
 OutputDir=..\..\dist\setup
 OutputBaseFilename=Jetlink-Setup

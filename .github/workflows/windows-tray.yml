@@ -4,7 +4,9 @@ name: Windows tray
 on:
   push:
     branches: [windows]
-    paths: ["windows/**", ".github/workflows/windows-tray.yml"]
+    paths: &paths ["windows/tray/**", ".github/workflows/windows-tray.yml"]
+  pull_request:
+    paths: *paths
 
 concurrency:
   group: windows-tray-${{ github.ref }}

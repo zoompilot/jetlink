@@ -5,7 +5,7 @@ name: Windows USB
 on:
   push:
     branches: [windows]
-    paths:
+    paths: &paths
       - JetlinkKit/Sources/CWinusb/**
       - windows/usb-check/**
       - windows/usb-driver/**
@@ -17,6 +17,8 @@ on:
       - jetlink/transport/base.py
       - scripts/bench_link.py
       - scripts/comma/jetlink_usb_integrity.py
+  pull_request:
+    paths: *paths
 
 permissions:
   contents: read

@@ -62,6 +62,14 @@ and prints the folder to pass as `--litert-libs`.
 
 ## Windows (NVIDIA GPU)
 
+Windows 11, 64-bit, and an RTX 20 series or newer with driver 580 or newer.
+`Jetlink-Setup.exe` installs the server and a [tray app](../windows/tray/README.md)
+that gets TensorRT and the model and shows the state. It is not signed. The
+"Windows" workflow builds it as the artifact `Jetlink-Setup`;
+[the README](../windows/README.txt) in it says how to use it.
+
+### In WSL2
+
 Untested. Run the Linux installer in Ubuntu 22.04 or 24.04 on WSL2:
 
 1. Update the NVIDIA driver in Windows to 580 or newer. Never install one

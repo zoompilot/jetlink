@@ -90,7 +90,8 @@ The NPU compiles with QNN's advanced activation fusion off, through a small wrap
 | Jetson Orin | TensorRT | USB-A host through usbfs | Tegra sensors | Suspend, USB wake and poweroff |
 | Linux with NVIDIA GPU | TensorRT 11.3 | usbfs; `scripts/99-jetlink-host.rules` without root | NVML | `--sleep-after` needs `/sys/power`; USB wake depends on hardware |
 | Linux with AMD or Intel GPU (new) | LiteRT 2.2.0 on Vulkan (Mesa's RADV, ANV) | usbfs; `scripts/99-jetlink-host.rules` without root | sysfs of amdgpu, xe or i915 | As NVIDIA |
-| Windows with NVIDIA GPU (untested) | TensorRT 11.3 in WSL2 | `usbipd-win` | NVML | None |
+| Windows 11 with NVIDIA GPU (new) | TensorRT 11.3 | WinUSB; the driver is part of Windows | Not available | The tray app prevents idle sleep |
+| Windows with NVIDIA GPU, in WSL2 (untested) | TensorRT 11.3 | `usbipd-win` | NVML | None |
 | macOS with Apple silicon | ONNX Runtime with CoreML on the Neural Engine and GPU | IOKit; a USB 3 USB-C cable | Not available | The app prevents idle sleep on power |
 | iPhone and iPad | ONNX Runtime with CoreML | TCP over the comma's USB network interface | Not available | Keep the app on screen |
 | Android with Snapdragon | ONNX Runtime with QNN on the NPU and GPU | USB host through a hub; usbfs on the app's descriptor | Not available | A foreground service keeps it serving |
@@ -122,7 +123,7 @@ reliability. [Full measurements and test conditions](mac-performance.md).
 
 ## Hardware limitations
 
-- Native Windows is unsupported; use WSL2 ([Windows setup](platforms.md#windows-nvidia-gpu)).
+- Windows needs an NVIDIA GPU, RTX 20 series or newer ([Windows setup](platforms.md#windows-nvidia-gpu)).
 - Mac: a USB 3 USB-C cable; the comma holds its port as the device, so the
   Mac is the USB host.
 - Keep laptops powered and awake. Sustained GPU use can throttle thermally;

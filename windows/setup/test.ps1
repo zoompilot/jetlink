@@ -56,11 +56,12 @@ Check 'it looked for the USB driver, and found no comma' ([bool] (Select-String 
 Check 'the server says its version' ((& "$app\bin\jetlink-server.exe" --version) -eq $version)
 Check 'the Start menu opens the tray app' ((Test-Path $link) -and (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath -eq "$app\bin\JetlinkTray.exe")
 Check 'Windows lists it with its version' ((Get-ItemProperty $entry).DisplayVersion -eq $version)
+Check 'its support link is this project' ((Get-ItemProperty $entry).HelpLink -eq "https://github.com/$env:GITHUB_REPOSITORY")
 Check 'it does not start Jetlink unless told' (-not (Tray))
 
 '--- an update that starts Jetlink'
 Set-Content "$app\bin\old.dll" old
-Set-ItemProperty $entry DisplayVersion "$version-dev.6f0ebc9" # as the test versions were named
+Set-ItemProperty $entry DisplayVersion "0.1"
 Check 'it ends well' ((Install '/START=1') -eq 0)
 Check 'a file of the old version is gone' (SameFiles)
 Check 'Windows lists it with the new version' ((Get-ItemProperty $entry).DisplayVersion -eq $version)

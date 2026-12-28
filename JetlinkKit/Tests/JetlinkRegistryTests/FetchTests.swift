@@ -71,7 +71,7 @@ struct FetchTests {
     #expect(tmp.names("models").isEmpty)
   }
 
-  // LocalServer speaks Darwin's and Glibc's sockets.
+  // LocalServer speaks Darwin's, Glibc's and Windows' sockets.
   #if canImport(Darwin) || canImport(Glibc) || os(Windows)
     @Test func aCancelledTaskStopsTheDownload() async throws {
       let tmp = try TemporaryDirectory()

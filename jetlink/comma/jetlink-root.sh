@@ -328,7 +328,7 @@ windows_on() {
     windows_status ok
     return 0
   else
-    err="${err//$'\n'/ }$(windows_off 2>&1 || true)" # rule2-ok: its reason goes into err
+    err="${err//$'\n'/ }$(windows_off 2>&1 || true)"
   fi
   windows_status "error: ${err:-no reason given}"
   return 1

@@ -1,3 +1,5 @@
+// swift-format-ignore-file: AlwaysUseLowerCamelCase
+// The names are POSIX's.
 #if os(Windows)
   import WinSDK
   import CRT

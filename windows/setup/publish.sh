@@ -11,7 +11,12 @@
 # after the release.
 set -euo pipefail
 
-REPO=dirkpetersen/jetlink
+# $GH_REPO, or this clone's origin. Not what gh takes by itself: in a fork's clone
+# that can be the project it came from.
+REPO=${GH_REPO:-$(gh repo view "$(git remote get-url origin)" --json nameWithOwner --jq .nameWithOwner)}
+# In zoompilot/jetlink "latest" stays the release with the Mac's update feed.
+LATEST=true
+[[ $REPO != zoompilot/jetlink ]] || LATEST=false
 FILE=Jetlink-Setup.exe
 
 die() { echo "publish.sh: $*" >&2; exit 1; }
@@ -70,7 +75,7 @@ NOTES
 # workflow files differ from main's. Without force, git never moves a tag.
 push=(git push "git@github.com:$REPO.git" "$commit:refs/tags/$tag")
 git cat-file -e "$commit^{commit}" || die "this clone does not have the commit $commit: git fetch first"
-create=(gh release create "$tag" "$dir/$FILE" "$dir/$FILE.sha256" -R "$REPO" --verify-tag --prerelease=false --latest
+create=(gh release create "$tag" "$dir/$FILE" "$dir/$FILE.sha256" -R "$REPO" --verify-tag --prerelease=false --latest="$LATEST"
   --title "Jetlink for Windows $version" --notes-file "$dir/notes.md")
 
 if [[ $mode != --publish ]]; then
