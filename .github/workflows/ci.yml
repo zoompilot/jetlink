@@ -25,6 +25,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       apps: ${{ steps.filter.outputs.apps }}
+      windows: ${{ steps.filter.outputs.windows }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@v7
@@ -60,6 +61,8 @@ jobs:
               - '!tests/installer/**'
               - '!docs/**'
               - '!**/*.md'
+            windows:
+              - '{windows/**,JetlinkKit/**,.github/workflows/windows.yml}'
         # On a pull request the base is the target branch; on a push to a
         # branch, main; on a push to main, the previous push.
 
@@ -313,6 +316,12 @@ jobs:
           name: Jetlink-android
           path: android/app/build/outputs/apk/release/app-release.apk
           retention-days: 14
+
+  windows:
+    name: Windows app
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
+    uses: ./.github/workflows/windows.yml
 
   app:
     name: App bundle and smoke test

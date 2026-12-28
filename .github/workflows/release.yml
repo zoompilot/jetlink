@@ -1,6 +1,6 @@
-# Everything a v* tag produces: the macOS app, the Android app, the Linux
-# server for Jetsons and PCs, the GitHub release that carries them, and then
-# the iPhone app on TestFlight (testflight.yml).
+# Everything a v* tag produces: the macOS app, the Android app, the Windows
+# app, the Linux server for Jetsons and PCs, the GitHub release that carries
+# them, and then the iPhone app on TestFlight (testflight.yml).
 # A push to main builds the Linux server too and puts it on the edge
 # prerelease under fixed names, which is what `install.sh --ref main` installs,
 # unless the push changed only the comma's side (ci.yml's filter, repeated
@@ -328,6 +328,11 @@ jobs:
           retention-days: 7
           compression-level: 0
 
+  windows-app:
+    name: Windows app
+    needs: check
+    uses: ./.github/workflows/windows.yml
+
   linux-server:
     name: Linux server (${{ matrix.flavor }})
     needs: changes
@@ -460,7 +465,7 @@ jobs:
     name: GitHub release
     # The server is required: install.sh takes the newest release, so one
     # without it would stop every Linux install and update.
-    needs: [check, macos-app, android-app, linux-server]
+    needs: [check, macos-app, android-app, windows-app, linux-server]
     runs-on: ubuntu-24.04
     steps:
       - name: Check out the repository
@@ -480,6 +485,12 @@ jobs:
           name: android-app
           path: artifacts/android-app
 
+      - name: Download the Windows app
+        uses: actions/download-artifact@v8
+        with:
+          name: windows-app
+          path: artifacts/windows-app
+
       - name: Download the Linux server
         uses: actions/download-artifact@v8
         with:
@@ -490,10 +501,10 @@ jobs:
       - name: Write SHA256SUMS
         run: |
           # For the apps people download by hand: the DMG, or the zip of an
-          # unsigned build, and the APK. The Linux tarballs keep their own
-          # .sha256, which install.sh reads.
+          # unsigned build, the APK and the Windows installer. The Linux
+          # tarballs keep their own .sha256, which install.sh reads.
           mkdir -p artifacts/sums
-          for app in artifacts/macos-app/Jetlink-* artifacts/android-app/Jetlink-*; do
+          for app in artifacts/macos-app/Jetlink-* artifacts/android-app/Jetlink-* artifacts/windows-app/Jetlink-*; do
             (cd "$(dirname "$app")" && sha256sum "$(basename "$app")")
           done > artifacts/sums/SHA256SUMS
           cat artifacts/sums/SHA256SUMS
@@ -541,10 +552,12 @@ jobs:
             [ -n "$MAC" ] || MAC="$(find artifacts/macos-app -name 'Jetlink-*-macOS.zip' | head -1)"
             MAC="$(basename "$MAC")"
             APK="Jetlink-$VERSION-Android.apk"
+            EXE="Jetlink-$VERSION-Windows.exe"
             printf '## Install\n\n'
             printf 'Mac (Apple silicon): [%s](https://github.com/%s/releases/download/%s/%s)\n\n' "$MAC" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$MAC"
             printf 'iPhone and iPad:\n\n[![Available on TestFlight](https://zoompilot.ai/jetlink/assets/testflight-badge.svg)](https://testflight.apple.com/join/DAsYk5sP)\n\n'
             printf 'Android 12 or later: [%s](https://github.com/%s/releases/download/%s/%s) ([how to install](https://github.com/%s/blob/%s/docs/android-app.md#install))\n\n' "$APK" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$APK" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
+            printf 'Windows 11 with an NVIDIA GPU: [%s](https://github.com/%s/releases/download/%s/%s) ([how to install](https://github.com/%s/blob/%s/docs/windows-app.md#1-install-jetlink))\n\n' "$EXE" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$EXE" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
             printf 'Jetson or Linux PC:\n\n'
             printf '```bash\ncurl -fsSL https://raw.githubusercontent.com/zoompilot/jetlink/main/install.sh | bash\n```\n\n'
             printf 'It picks the server build: `jetlink-server-%s-linux-aarch64` for a Jetson (`-linux-aarch64-trt11` on JetPack 7.2.2), `-linux-x86_64` for a PC.\n\n' "$VERSION"
