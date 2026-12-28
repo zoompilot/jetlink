@@ -47,7 +47,7 @@ has its build, with Swift from [swift.org](https://www.swift.org/install/windows
 and the installer's. CI keeps the installer, `windows-app`, and the pictures,
 `windows-pictures`, of every change to `windows/` or `JetlinkKit/`.
 
-After a change to the window's JSON, write the demos again on any platform:
+After a change to the window's JSON, write the demos again on a Mac:
 
 ```
 JETLINK_WRITE_FIXTURES=1 swift test --package-path JetlinkKit --filter WindowStateTests
@@ -67,5 +67,4 @@ CI has no GPU and no comma. What to check on a PC with both:
    connects. No tool such as Zadig is needed; if one was used before, remove
    its driver first (**Uninstall device**, with **Delete the driver**).
 3. A model downloads, prepares and serves near 20 frames a second.
-4. `scripts/verify_parity.py` from another computer against
-   `jetlink-server --backend trt --listen` ends with OK.
+4. `scripts/verify_parity.py`, captured on the comma with `--ffs`, ends with OK.
