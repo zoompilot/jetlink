@@ -484,7 +484,7 @@ when there is provisioning to do.
 | Descriptor | Value |
 | --- | --- |
 | idVendor:idProduct | `1209:0001` (pid.codes test allocation) |
-| bcdDevice | `0x0100`; `0x0101` for iOS, so hosts refetch cached descriptors |
+| bcdDevice | `0x0102`; `0x0101` for iOS, so hosts refetch cached descriptors (`0x0100` was the gadget without the Microsoft OS descriptors, which Windows remembers) |
 | bDeviceClass/SubClass/Protocol | `0x00/0x00/0x00`, class per interface; for iOS `0xEF/0x02/0x01`, Miscellaneous with interface association (composite) |
 | Interface 0 | `0xFF/0xFF/0xFF` vendor specific, one bulk IN and one bulk OUT endpoint: the Jetlink link |
 | Interfaces 1 and 2 (iOS only) | CDC-NCM control and data: the network for an iPhone |
