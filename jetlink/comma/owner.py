@@ -52,6 +52,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from jetlink.comma import gadget, lending, network, port, root
+from jetlink.transport import ffs
 
 POLL = 0.5
 # how long the gadget is held after the last thing that wanted it. The server
@@ -65,6 +66,8 @@ SETTLE_TIMEOUT = 10.0
 # the gadget and reopening it, two seconds at a time
 LEASE_SETTLE = 4.0
 RECONNECT_BACKOFF = 5.0
+# what the kernel answers to descriptors it does not know or take
+REFUSED = (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP)
 GADGET_SETUP_BACKOFF = 60.0
 # a build refused because another gadget holds the controller: the host turns
 # that one off itself (openpilot's ADB toggle with the link on), within seconds
@@ -247,6 +250,9 @@ class Owner:
     self.server: dict | None = None
     self.unfinished = False
     self.ep0_busy = False               # said once, until an open works
+    self.windows_refused = False        # the kernel would not take the Microsoft OS descriptors; until the next build
+    self.next_windows_off = 0.0
+    self.windows_off_error: str | None = None   # said once per reason
     self.switch_waiting = False         # a rebuild held off by a borrower of a dead owner, said once
     # why a crash loop's backoff holds this start back, for the status record
     self.backing_off: str | None = None
@@ -323,8 +329,9 @@ class Owner:
     if self.transport is not None:
       return True
     try:
-      from jetlink.transport.ffs import FfsTransport
-      self.transport = FfsTransport(str(gadget.FFS_MOUNT), gadget=str(gadget.GADGET_PATH))
+      if self.windows_refused:
+        self.windows_off()
+      self.transport = ffs.FfsTransport(str(gadget.FFS_MOUNT), gadget=str(gadget.GADGET_PATH), ms_os=not self.windows_refused)
       gadget.log.warning("jetlink: gadget presented, waiting for a jetson")
       self.net_ready = False
       self.next_net_attempt = 0.0
@@ -342,9 +349,34 @@ class Owner:
           self.ep0_busy = True
         self.next_attempt = time.monotonic() + EP0_BUSY_RETRY
         return False
+      if e.errno in REFUSED and not self.windows_refused and gadget.windows_on():
+        # the link matters more than the driver: every attempt from here goes without them
+        gadget.log.error("jetlink: the gadget did not come up with the Microsoft OS descriptors (%s), going without them; "
+                         "a Windows computer then needs its USB driver installed by hand", e)
+        self.windows_refused = True
       return self._open_failed()
     except Exception:
       return self._open_failed()
+
+  def windows_off(self) -> None:
+    """After a refusal, the gadget's own half of the Microsoft OS descriptors
+    off too, which takes root. Asked before each attempt while any of it is
+    on, but not faster than the backoff: a shutdown opens the link every step."""
+    if not gadget.windows_on():
+      return
+    now = time.monotonic()
+    if now < self.next_windows_off:
+      return
+    self.next_windows_off = now + RECONNECT_BACKOFF
+    if root.run('windows', 'off', timeout=root.PORT_TIMEOUT):
+      self.windows_off_error = None
+      return
+    why = gadget.read(gadget.WINDOWS_STATUS)
+    if why in ('', 'ok'):   # the set-up's, not this step's
+      why = 'the root step did not get as far as a reason'
+    if why != self.windows_off_error:
+      self.windows_off_error = why
+      gadget.log.error("jetlink: could not switch the Microsoft OS descriptors off (%s), trying the link without them all the same", why)
 
   def _open_failed(self) -> bool:
     gadget.log.exception("jetlink: could not present the gadget")
@@ -374,6 +406,7 @@ class Owner:
       self.next_gadget_attempt = now + (GADGET_HELD_RETRY if held else GADGET_SETUP_BACKOFF)
       return False
     self.failed_ios = None
+    self.windows_refused, self.windows_off_error = False, None
     self.built_ios = ios
     self.publish()
     return True

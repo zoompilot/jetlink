@@ -186,6 +186,26 @@ class TestGadgetSetup(unittest.TestCase):
          unittest.mock.patch.object(gadget, 'link_configured', side_effect=AssertionError('looked')):
       self.assertFalse(gadget.setup_gadget(False))
 
+  def test_a_kernel_without_the_os_descriptors_is_one_error_and_a_gadget(self):
+    status = self.tmp / 'windows'
+    with unittest.mock.patch.object(root, 'run', return_value=True), \
+         unittest.mock.patch.object(gadget, 'link_configured', return_value=True), \
+         unittest.mock.patch.object(gadget, 'WINDOWS_STATUS', status), \
+         unittest.mock.patch.object(gadget, 'log') as log:
+      status.write_text('ok\n')
+      self.assertTrue(gadget.setup_gadget(False))
+      log.error.assert_not_called()
+      for text, said in (('error: Invalid argument\n', 'Invalid argument'), ('', 'missing, empty or not readable'), (None, 'missing')):
+        log.error.reset_mock()
+        status.unlink()
+        if text is not None:
+          status.write_text(text)
+        for ios in (False, True):
+          self.assertTrue(gadget.setup_gadget(ios))
+        self.assertEqual(log.error.call_count, 2)
+        self.assertIn(said, str(log.error.call_args))
+        status.touch()
+
   def test_the_network_is_brought_up_by_the_same_script_and_judged_by_its_status(self):
     # the netdev exists only once the UDC is bound, so this runs after the
     # owner's bind rather than with the gadget

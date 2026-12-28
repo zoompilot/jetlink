@@ -149,6 +149,9 @@ NET_FUNCTION = 'ncm.usb0'
 # written by jetlink/comma/jetlink-root.sh gadget, which the owner runs when the
 # link is on and there is no gadget: "ok", or "error: <reason>"
 GADGET_STATUS = Path("/dev/shm/jetlink-gadget")
+# jetlink-root.sh's too: "ok", or "error: <reason>" when the kernel would not take
+# (or for iOS, not drop) what makes Windows bind its USB driver by itself; the gadget works without
+WINDOWS_STATUS = Path("/dev/shm/jetlink-windows")
 # the owner's own: "error: the lender could not listen: <reason>" while nothing
 # can borrow the gadget from it, absent otherwise. Not GADGET_STATUS, which
 # root owns and every build rewrites
@@ -383,7 +386,17 @@ def setup_gadget(ios: bool) -> bool:
   if not root.run('gadget', *(['--ios'] if ios else [])):
     return False
   log.warning("jetlink: gadget set up for %s", 'iOS' if ios else 'USB')
+  if (why := read(WINDOWS_STATUS)) != 'ok':   # missing or unreadable is not ok either
+    log.error("jetlink: the Microsoft OS descriptors are not as they should be, a Windows computer may need its USB driver "
+              "installed by hand: %s", why or f"{WINDOWS_STATUS} is missing, empty or not readable")
   return link_configured()
+
+
+def windows_on() -> bool:
+  """Is anything of the Microsoft OS descriptors on: the number, or a half that
+  a failed `windows off` or a failed set-up left? Never for iOS's gadget."""
+  number, os_desc = read(GADGET_PATH / 'bcdDevice'), GADGET_PATH / 'os_desc'
+  return number != '0x0101' and (number == ffs.WINDOWS_BCD or read(os_desc / 'use') == '1' or os.path.lexists(os_desc / 'c.1'))
 
 
 def built_for_ios() -> bool:
