@@ -23,8 +23,10 @@ public final class TemporaryDirectory: @unchecked Sendable {
     return file
   }
 
-  /// The names in `sub`, sorted; none when it is missing.
+  /// The names in `sub`, sorted; none when it is missing. Not the temporary
+  /// file Foundation leaves on Windows when a virus scanner has it open.
   public func names(_ sub: String = "") -> [String] {
-    (try? FileManager.default.contentsOfDirectory(atPath: url.appending(path: sub).path))?.sorted() ?? []
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: url.appending(path: sub).path)) ?? []
+    return names.filter { !$0.hasPrefix(".dat.nosync") }.sorted()
   }
 }
