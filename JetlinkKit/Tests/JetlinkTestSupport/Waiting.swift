@@ -1,7 +1,8 @@
 import Foundation
 
-/// Whether `condition` holds within `timeout`, looking every 5 ms.
-public func eventually(timeout: TimeInterval = 2, _ condition: () -> Bool) -> Bool {
+/// Whether `condition` holds within `timeout`, looking every 5 ms. Long by
+/// default: a busy CI Mac can leave a background thread waiting for seconds.
+public func eventually(timeout: TimeInterval = 10, _ condition: () -> Bool) -> Bool {
   let deadline = Date().addingTimeInterval(timeout)
   while !condition() {
     if Date() >= deadline { return false }

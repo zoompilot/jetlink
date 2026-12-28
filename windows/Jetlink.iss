@@ -28,6 +28,10 @@ ArchiveExtraction=full
 CloseApplications=force
 RestartApplications=no
 
+[Messages]
+; Inno's own does not say that the processor is the reason.
+WindowsVersionNotSupported=Jetlink needs a PC with an Intel or AMD processor. This one has an Arm processor.
+
 [InstallDelete]
 Type: filesandordirs; Name: "{app}\server\bin"
 Type: filesandordirs; Name: "{app}\server\lib"; Check: NeedsTensorRT
