@@ -49,7 +49,8 @@
         output += chunk[..<n]
       }
       close(ends[0])
-      return (PowerOff.exitStatus(of: pid), String(decoding: output, as: UTF8.self))
+      // it can close its output and run on: the timeout is for its exit
+      return (PowerOff.exitStatus(of: pid, by: deadline), String(decoding: output, as: UTF8.self))
     }
   }
 
