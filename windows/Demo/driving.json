@@ -1,0 +1,204 @@
+{
+  "detail" : "Connected over USB 3, 19.9 frames a second",
+  "disk" : "Downloads 766.3 MB · Prepared engines 731 MB · 412 GB available",
+  "engine" : {
+    "badge" : {
+      "text" : "In use",
+      "tone" : "good"
+    },
+    "buttons" : [
+      {
+        "confirm" : {
+          "button" : "Stop using model",
+          "message" : "The comma drives on its small model until a model is in use again.",
+          "title" : "Stop using the model?"
+        },
+        "send" : "unload",
+        "title" : "Stop using model"
+      }
+    ],
+    "detail" : "Nov 21, 2026 · 766.3 MB · Prepared for TensorRT",
+    "title" : "Fairy Tale Model v1.1"
+  },
+  "frames" : {
+    "badge" : {
+      "text" : "Good",
+      "tone" : "good"
+    },
+    "budgetMs" : 50,
+    "figures" : [
+      "Average 31.6 ms",
+      "P99 38.4 ms",
+      "Max 41.9 ms"
+    ],
+    "headroom" : "11.6 ms headroom",
+    "stages" : [
+      {
+        "detail" : "Staging the frame for the model",
+        "ms" : 0.6,
+        "text" : "0.6 ms",
+        "title" : "Input"
+      },
+      {
+        "detail" : "Running the model",
+        "ms" : 29.4,
+        "text" : "29.4 ms",
+        "title" : "Model"
+      },
+      {
+        "detail" : "Everything else in the frame",
+        "ms" : 1.2,
+        "text" : "1.2 ms",
+        "title" : "Other"
+      },
+      {
+        "detail" : "Sending the result to the comma",
+        "ms" : 0.4,
+        "text" : "0.4 ms",
+        "title" : "Send"
+      }
+    ]
+  },
+  "keepAwake" : true,
+  "runtime" : "TensorRT 11.3.0 on NVIDIA GeForce RTX 5070",
+  "sections" : [
+    {
+      "models" : [
+        {
+          "button" : {
+            "help" : "Cancel the download",
+            "send" : "cancel ref:1111",
+            "title" : "Cancel"
+          },
+          "detail" : "Dec 17, 2026 · 766 MB",
+          "id" : "ref:1111",
+          "menu" : [
+
+          ],
+          "name" : "Impala Model v1.3",
+          "progress" : {
+            "frac" : 0.42,
+            "text" : "Downloading 42%, 41 MB/s"
+          },
+          "tags" : [
+
+          ]
+        },
+        {
+          "button" : {
+            "confirm" : {
+              "button" : "Use model",
+              "message" : "The comma is using Fairy Tale Model v1.1. Switching drops it to its small model until Springbock Model is ready and the comma reconnects.",
+              "title" : "Use Springbock Model?"
+            },
+            "help" : "Downloads 766.1 MB, prepares it for this PC and starts using it",
+            "send" : "use ref:2222",
+            "title" : "Use model"
+          },
+          "detail" : "Dec 8, 2026 · 766.1 MB",
+          "id" : "ref:2222",
+          "menu" : [
+
+          ],
+          "name" : "Springbock Model",
+          "tags" : [
+
+          ]
+        },
+        {
+          "button" : {
+            "confirm" : {
+              "button" : "Use model",
+              "message" : "The comma is using Fairy Tale Model v1.1. Switching drops it to its small model until Warthog Model is ready and the comma reconnects.",
+              "title" : "Use Warthog Model?"
+            },
+            "help" : "Downloads 766.2 MB, prepares it for this PC and starts using it",
+            "send" : "use ref:3333",
+            "title" : "Use model"
+          },
+          "detail" : "Dec 5, 2026 · 766.2 MB",
+          "id" : "ref:3333",
+          "menu" : [
+
+          ],
+          "name" : "Warthog Model",
+          "tags" : [
+
+          ]
+        },
+        {
+          "badge" : {
+            "text" : "In use",
+            "tone" : "good"
+          },
+          "detail" : "Nov 21, 2026 · 766.3 MB · Prepared for TensorRT",
+          "id" : "ref:4444",
+          "menu" : [
+            {
+              "confirm" : {
+                "button" : "Stop using model",
+                "message" : "The comma drives on its small model until a model is in use again.",
+                "title" : "Stop using the model?"
+              },
+              "send" : "unload",
+              "title" : "Stop using model"
+            },
+            {
+              "confirm" : {
+                "button" : "Delete",
+                "message" : "Deletes the 766.3 MB model file for Fairy Tale Model v1.1. The prepared engine stays, so the comma can still use this model.",
+                "title" : "Delete the download?"
+              },
+              "send" : "delete-download ref:4444",
+              "title" : "Delete download…"
+            },
+            {
+              "confirm" : {
+                "button" : "Delete",
+                "message" : "Deletes every prepared engine for Fairy Tale Model v1.1, 731 MB in all. Using it again prepares it again, which takes as long as the first time. Jetlink stops using it first.",
+                "title" : "Delete the prepared engines?"
+              },
+              "send" : "delete-engines ref:4444",
+              "title" : "Delete prepared engines…"
+            }
+          ],
+          "name" : "Fairy Tale Model v1.1",
+          "path" : "C:\\Users\\me\\AppData\\Local\\jetlink\\models\\a086d5249fc308bb.onnx",
+          "tags" : [
+            "Default",
+            "Comma"
+          ]
+        },
+        {
+          "button" : {
+            "confirm" : {
+              "button" : "Use model",
+              "message" : "The comma is using Fairy Tale Model v1.1. Switching drops it to its small model until Los Angeles Model is ready and the comma reconnects.",
+              "title" : "Use Los Angeles Model?"
+            },
+            "help" : "Downloads 766.4 MB, prepares it for this PC and starts using it",
+            "send" : "use ref:5555",
+            "title" : "Use model"
+          },
+          "detail" : "Aug 12, 2026 · 766.4 MB",
+          "id" : "ref:5555",
+          "menu" : [
+
+          ],
+          "name" : "Los Angeles Model",
+          "tags" : [
+
+          ]
+        }
+      ]
+    }
+  ],
+  "summary" : {
+    "text" : "Comma connected",
+    "tone" : "good"
+  },
+  "tray" : [
+    "Comma connected over USB 3, 19.9 frames a second",
+    "In use: Fairy Tale Model v1.1"
+  ]
+}

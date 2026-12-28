@@ -1,25 +1,10 @@
 #if canImport(SwiftUI)
-  import JetlinkKit
   import SwiftUI
 
   /// A coloured dot and a short piece of text in a capsule, used in form rows
   /// wherever a state has to be readable at a glance. The toolbar's summary is
   /// `ToolbarActivityView`, which shares `summary` with the menu bar.
   public struct StatusBadge: View {
-    public enum Tone: Equatable, Sendable {
-      case neutral, info, good, warning, bad
-
-      public var color: Color {
-        switch self {
-        case .neutral: .secondary
-        case .info: .blue
-        case .good: .green
-        case .warning: .orange
-        case .bad: .red
-        }
-      }
-    }
-
     let text: String
     let tone: Tone
     var showsProgress: Bool = false
@@ -62,41 +47,16 @@
         content.background(Capsule().fill(tone.color.opacity(0.14)))
       }
     }
+  }
 
-    /// The one line that describes the whole app: what the server is doing, and
-    /// then what the comma and the engine are doing when it is serving.
-    public static func summary(runState: ServerRunState, link: LinkEvent, engine: EngineEvent) -> (String, Tone) {
-      switch runState {
-      case .stopped:
-        return ("Stopped", .neutral)
-      case .starting:
-        return ("Starting…", .info)
-      case .stopping:
-        return ("Stopping…", .neutral)
-      case .failed:
-        return ("Failed", .bad)
-      case .serving:
-        break
-      }
-
-      switch engine.state {
-      case .building:
-        return ("Preparing model", .info)
-      case .loading:
-        return ("Loading model", .info)
-      case .failed:
-        return ("Model failed", .bad)
-      case .none, .ready:
-        break
-      }
-
-      switch link.state {
-      case .connected:
-        return ("Comma connected", .good)
-      case .waiting:
-        return ("Waiting for comma", .neutral)
-      case .disconnected:
-        return ("Comma disconnected", .warning)
+  extension StatusBadge.Tone {
+    public var color: Color {
+      switch self {
+      case .neutral: .secondary
+      case .info: .blue
+      case .good: .green
+      case .warning: .orange
+      case .bad: .red
       }
     }
   }

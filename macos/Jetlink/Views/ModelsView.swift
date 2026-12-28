@@ -10,25 +10,7 @@ struct ModelsView: View {
   @State private var selection: ModelRow.ID?
   @State private var inspectorPresented = false
   @State private var importing = false
-  @State private var confirmation: Confirmation?
-
-  enum Confirmation: Identifiable {
-    case deleteDownload(ModelRow), deleteEngines(ModelRow), switchModel(ModelRow)
-
-    var row: ModelRow {
-      switch self {
-      case let .deleteDownload(row), let .deleteEngines(row), let .switchModel(row): row
-      }
-    }
-
-    var id: String {
-      switch self {
-      case .deleteDownload: "download-\(row.id)"
-      case .deleteEngines: "engines-\(row.id)"
-      case .switchModel: "use-\(row.id)"
-      }
-    }
-  }
+  @State private var confirmation: ModelConfirmation?
 
   var body: some View {
     content
@@ -71,11 +53,11 @@ struct ModelsView: View {
         case let .failure(error): models.lastError = error.localizedDescription
         }
       }
-      .alert(Text(confirmationTitle), isPresented: confirmationPresented, presenting: confirmation) { item in
+      .alert(Text(confirmation?.title ?? ""), isPresented: confirmationPresented, presenting: confirmation) { item in
         Button(confirmButtonTitle(item), role: isDestructive(item) ? .destructive : nil) { perform(item) }
         Button("Cancel", role: .cancel) {}
       } message: { item in
-        Text(confirmationMessage(item))
+        Text(item.message(rows: models.rows))
       }
   }
 
@@ -159,8 +141,8 @@ struct ModelsView: View {
       Text(diskSummary)
         .foregroundStyle(.secondary)
       Spacer()
-      if let error = models.catalog?.error, !error.isEmpty {
-        Label(catalogErrorTitle, systemImage: "exclamationmark.triangle.fill")
+      if let catalog = models.catalog, let error = catalog.error, !error.isEmpty {
+        Label(ModelFormatting.catalogErrorTitle(catalog), systemImage: "exclamationmark.triangle.fill")
           .foregroundStyle(.orange)
           .lineLimit(1)
           .help(error)
@@ -171,13 +153,6 @@ struct ModelsView: View {
     .padding(.horizontal, 20)
     .padding(.vertical, 8)
     .frame(maxWidth: .infinity)
-  }
-
-  /// The fetch failed. The cached list still drives the table, unless there is
-  /// none. The reason itself is a whole paragraph, so it goes in the tooltip.
-  private var catalogErrorTitle: String {
-    let cached = models.catalog?.models.isEmpty ?? true
-    return cached ? "Model list unavailable" : "Model list not refreshed"
   }
 
   private var diskSummary: String {
@@ -298,7 +273,7 @@ struct ModelsView: View {
     return nil
   }
 
-  private func perform(_ item: Confirmation) {
+  private func perform(_ item: ModelConfirmation) {
     switch item {
     case let .deleteDownload(row): models.forget(row, artifacts: false, model: true)
     case let .deleteEngines(row): models.forget(row, artifacts: true, model: false)
@@ -312,45 +287,17 @@ struct ModelsView: View {
     Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } })
   }
 
-  private var confirmationTitle: String {
-    switch confirmation {
-    case .deleteDownload: "Delete the download?"
-    case .deleteEngines: "Delete the prepared engines?"
-    case let .switchModel(row): "Use \(row.displayName)?"
-    case nil: ""
-    }
-  }
-
-  private func confirmButtonTitle(_ item: Confirmation) -> String {
+  private func confirmButtonTitle(_ item: ModelConfirmation) -> String {
     switch item {
     case .deleteDownload, .deleteEngines: "Delete"
     case .switchModel: "Use Model"
     }
   }
 
-  private func isDestructive(_ item: Confirmation) -> Bool {
+  private func isDestructive(_ item: ModelConfirmation) -> Bool {
     switch item {
     case .deleteDownload, .deleteEngines: true
     case .switchModel: false
-    }
-  }
-
-  private func confirmationMessage(_ item: Confirmation) -> String {
-    switch item {
-    case let .deleteDownload(row):
-      let size = row.bytes.map { "\(ByteCount.string($0)) " } ?? ""
-      return "Deletes the \(size)model file for \(row.displayName). The prepared engine stays, so the comma can still use this model."
-    case let .deleteEngines(row):
-      let bytes = row.preparedFor.reduce(Int64(0)) { $0 + $1.bytes }
-      var text =
-        "Deletes every prepared engine for \(row.displayName), \(ByteCount.string(bytes)) in all. Using it again prepares it again, which takes as long as the first time."
-      if row.isLoaded {
-        text += " Jetlink stops using it first."
-      }
-      return text
-    case let .switchModel(row):
-      let current = models.rows.first { $0.isLoaded }?.displayName ?? "another model"
-      return "The comma is using \(current). Switching drops it to its small model until \(row.displayName) is ready and the comma reconnects."
     }
   }
 

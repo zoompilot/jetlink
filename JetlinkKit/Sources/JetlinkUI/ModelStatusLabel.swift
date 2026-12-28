@@ -69,11 +69,6 @@
         .help(detail)
       }
     }
-
-    /// "Downloading 42%".
-    public static func downloadingText(_ frac: Double) -> String {
-      "Downloading \(Int((min(max(frac, 0), 1) * 100).rounded()))%"
-    }
   }
 
   /// A colour that gives way to the selection's own text colour on a selected

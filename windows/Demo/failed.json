@@ -1,0 +1,16 @@
+{
+  "detail" : "The big model needs an NVIDIA graphics card, its driver, and TensorRT, which Jetlink's installer downloads. (no CUDA driver: nvcuda.dll was not found)",
+  "disk" : "",
+  "keepAwake" : false,
+  "placeholder" : "Start the server to load the model list.",
+  "sections" : [
+
+  ],
+  "summary" : {
+    "text" : "Failed",
+    "tone" : "bad"
+  },
+  "tray" : [
+    "Failed"
+  ]
+}

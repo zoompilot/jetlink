@@ -1,0 +1,153 @@
+{
+  "detail" : "The comma is connected over USB 3 and drives on its small model until this is done.",
+  "disk" : "Downloads 766.3 MB · Prepared engines 731 MB · 412 GB available",
+  "engine" : {
+    "badge" : {
+      "text" : "Preparing model",
+      "tone" : "info"
+    },
+    "buttons" : [
+
+    ],
+    "detail" : "TensorRT is compiling the model, 1 min 20 s elapsed",
+    "progress" : {
+      "frac" : 0.38,
+      "text" : "Compiling · 38%"
+    },
+    "title" : "Fairy Tale Model v1.1"
+  },
+  "keepAwake" : true,
+  "runtime" : "TensorRT 11.3.0 on NVIDIA GeForce RTX 5070",
+  "sections" : [
+    {
+      "models" : [
+        {
+          "button" : {
+            "confirm" : {
+              "button" : "Use model",
+              "message" : "The comma is using another model. Switching drops it to its small model until Impala Model v1.3 is ready and the comma reconnects.",
+              "title" : "Use Impala Model v1.3?"
+            },
+            "help" : "Downloads 766 MB, prepares it for this PC and starts using it",
+            "send" : "use ref:1111",
+            "title" : "Use model"
+          },
+          "detail" : "Dec 17, 2026 · 766 MB",
+          "id" : "ref:1111",
+          "menu" : [
+
+          ],
+          "name" : "Impala Model v1.3",
+          "tags" : [
+
+          ]
+        },
+        {
+          "button" : {
+            "confirm" : {
+              "button" : "Use model",
+              "message" : "The comma is using another model. Switching drops it to its small model until Springbock Model is ready and the comma reconnects.",
+              "title" : "Use Springbock Model?"
+            },
+            "help" : "Downloads 766.1 MB, prepares it for this PC and starts using it",
+            "send" : "use ref:2222",
+            "title" : "Use model"
+          },
+          "detail" : "Dec 8, 2026 · 766.1 MB",
+          "id" : "ref:2222",
+          "menu" : [
+
+          ],
+          "name" : "Springbock Model",
+          "tags" : [
+
+          ]
+        },
+        {
+          "button" : {
+            "confirm" : {
+              "button" : "Use model",
+              "message" : "The comma is using another model. Switching drops it to its small model until Warthog Model is ready and the comma reconnects.",
+              "title" : "Use Warthog Model?"
+            },
+            "help" : "Downloads 766.2 MB, prepares it for this PC and starts using it",
+            "send" : "use ref:3333",
+            "title" : "Use model"
+          },
+          "detail" : "Dec 5, 2026 · 766.2 MB",
+          "id" : "ref:3333",
+          "menu" : [
+
+          ],
+          "name" : "Warthog Model",
+          "tags" : [
+
+          ]
+        },
+        {
+          "detail" : "Nov 21, 2026 · 766.3 MB · Prepared for TensorRT",
+          "id" : "ref:4444",
+          "menu" : [
+            {
+              "confirm" : {
+                "button" : "Delete",
+                "message" : "Deletes the 766.3 MB model file for Fairy Tale Model v1.1. The prepared engine stays, so the comma can still use this model.",
+                "title" : "Delete the download?"
+              },
+              "send" : "delete-download ref:4444",
+              "title" : "Delete download…"
+            },
+            {
+              "confirm" : {
+                "button" : "Delete",
+                "message" : "Deletes every prepared engine for Fairy Tale Model v1.1, 731 MB in all. Using it again prepares it again, which takes as long as the first time.",
+                "title" : "Delete the prepared engines?"
+              },
+              "send" : "delete-engines ref:4444",
+              "title" : "Delete prepared engines…"
+            }
+          ],
+          "name" : "Fairy Tale Model v1.1",
+          "path" : "C:\\Users\\me\\AppData\\Local\\jetlink\\models\\a086d5249fc308bb.onnx",
+          "progress" : {
+            "frac" : 0.38,
+            "text" : "Compiling · 38%"
+          },
+          "tags" : [
+            "Default",
+            "Comma"
+          ]
+        },
+        {
+          "button" : {
+            "confirm" : {
+              "button" : "Use model",
+              "message" : "The comma is using another model. Switching drops it to its small model until Los Angeles Model is ready and the comma reconnects.",
+              "title" : "Use Los Angeles Model?"
+            },
+            "help" : "Downloads 766.4 MB, prepares it for this PC and starts using it",
+            "send" : "use ref:5555",
+            "title" : "Use model"
+          },
+          "detail" : "Aug 12, 2026 · 766.4 MB",
+          "id" : "ref:5555",
+          "menu" : [
+
+          ],
+          "name" : "Los Angeles Model",
+          "tags" : [
+
+          ]
+        }
+      ]
+    }
+  ],
+  "summary" : {
+    "text" : "Preparing model",
+    "tone" : "info"
+  },
+  "tray" : [
+    "Preparing model",
+    "Fairy Tale Model v1.1, Compiling · 38%"
+  ]
+}
