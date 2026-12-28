@@ -144,8 +144,9 @@ enum LiteRtLog {
 enum LiteRtCompileOptions: Sendable {
   /// The GPU alone, in fp16, so an op it cannot run fails the compile
   /// rather than quietly running on the CPU. `cache` is where it keeps the
-  /// programs it compiled, and the key it files them under.
-  case gpu(cache: (directory: URL, key: String)?)
+  /// programs it compiled, and the key it files them under; `name` the GPU
+  /// it runs on where there may be several, nil for LiteRT's choice.
+  case gpu(cache: (directory: URL, key: String)?, name: String? = nil)
   /// The NPU, the model compiled for it on the phone and kept in `compiled`,
   /// an existing directory, for the next load with the same one. Where the
   /// NPU's compiler cannot take the model, the GPU runs it as `.gpu(cache:)`
@@ -167,10 +168,12 @@ final class LiteRtModel: @unchecked Sendable {
     var shim = jl_litert_options()
     var cache: (directory: URL, key: String)?
     var npuCache: URL?
+    var gpu: String?
     switch options {
-    case .gpu(let programs):
+    case .gpu(let programs, let name):
       shim.gpu = 1
       cache = programs
+      gpu = name
     case .npu(let directory, let programs):
       shim.gpu = 1
       cache = programs
@@ -181,14 +184,17 @@ final class LiteRtModel: @unchecked Sendable {
     let cacheDirectory = cache.flatMap { strdup($0.directory.path) }
     let cacheKey = cache.flatMap { strdup($0.key) }
     let npuCacheDirectory = npuCache.flatMap { strdup($0.path) }
+    let gpuName = gpu.flatMap { strdup($0) }
     defer {
       free(cacheDirectory)
       free(cacheKey)
       free(npuCacheDirectory)
+      free(gpuName)
     }
     shim.cache_dir = UnsafePointer(cacheDirectory)
     shim.cache_key = UnsafePointer(cacheKey)
     shim.npu_cache_dir = UnsafePointer(npuCacheDirectory)
+    shim.gpu_name = UnsafePointer(gpuName)
     var compiled: OpaquePointer?
     try model.path.withCString { path in
       try LiteRtError.check(jl_litert_model_create(path, &shim, &compiled))

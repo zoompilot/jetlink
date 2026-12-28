@@ -54,10 +54,10 @@ public enum LiteRtProfile: String, CaseIterable, Sendable {
 
   /// How the profile compiles a model; on the GPU and the NPU, the GPU's
   /// programs cached in `cache` when there is one. The NPU keeps the model
-  /// it compiled in `compiled`, an existing directory.
-  func options(cache: (directory: URL, key: String)? = nil, compiled: URL) -> LiteRtCompileOptions {
+  /// it compiled in `compiled`, an existing directory. `gpu` names the GPU.
+  func options(cache: (directory: URL, key: String)? = nil, compiled: URL, gpu: String? = nil) -> LiteRtCompileOptions {
     switch self {
-    case .gpu: .gpu(cache: cache)
+    case .gpu: .gpu(cache: cache, name: gpu)
     case .cpu: .cpu(threads: HostChip.cpuThreads)
     case .npu: .npu(compiled: compiled, gpu: cache)
     }
@@ -95,6 +95,8 @@ public final class LiteRtBackend: EngineBackend {
   private let log = ServerLog(category: "litert")
   /// The Vulkan GPU LiteRT runs on, on a Linux PC; nil elsewhere.
   public let vulkan: VulkanGPU?
+  /// The GPU LiteRT runs on through Direct3D, on a Windows PC; nil elsewhere.
+  public let directX: DirectXGPU?
 
   /// `libraries` is the directory holding libLiteRt and its GPU
   /// accelerator, the Android app's nativeLibraryDir; nil reads
@@ -106,27 +108,31 @@ public final class LiteRtBackend: EngineBackend {
   ///
   /// `vulkan` is the GPU a Linux PC runs LiteRT's WebGPU accelerator on
   /// (`VulkanGPU.forLiteRT`): the chip, unless one is named, and what the
-  /// server reads the GPU's sensors from.
+  /// server reads the GPU's sensors from. `directX` is a Windows PC's
+  /// (`DirectXGPU.forLiteRT`).
   public init(
     profile: LiteRtProfile, preparer: any ModelPreparer, libraries: URL? = nil, chip: String? = nil, firmware: String? = nil,
-    vulkan: VulkanGPU? = nil
+    vulkan: VulkanGPU? = nil, directX: DirectXGPU? = nil
   ) {
     self.profile = profile
     self.preparer = preparer
     self.libraries = libraries
-    self.chip = HostChip.resolve(chip ?? vulkan?.chip)
+    self.chip = HostChip.resolve(chip ?? vulkan?.chip ?? directX?.chip)
     self.firmware = firmware ?? ""
     self.vulkan = vulkan
+    self.directX = directX
   }
 
   /// The GPU accelerator's library, which LiteRT opens from beside its own:
-  /// Metal's on Apple platforms, OpenCL's on Android, and on Linux WebGPU's,
-  /// which runs on the system's Vulkan.
+  /// Metal's on Apple platforms, OpenCL's on Android, and on Linux and Windows
+  /// WebGPU's, which runs on the system's Vulkan or Direct3D 12.
   static var gpuLibrary: String {
     #if os(macOS) || os(iOS)
       "libLiteRtMetalAccelerator.dylib"
     #elseif os(Android)
       "libLiteRtClGlAccelerator.so"
+    #elseif os(Windows)
+      "libLiteRtWebGpuAccelerator.dll"
     #else
       "libLiteRtWebGpuAccelerator.so"
     #endif
@@ -186,6 +192,17 @@ public final class LiteRtBackend: EngineBackend {
     try preparer.readSpec(model: model, sha256: sha256, nbytes: nbytes, frameSkip: frameSkip)
   }
 
+  /// Direct3D's tanh strays outside -1...1 on a large input, by 0.16 on
+  /// Windows' own renderer, which took a driving model's outputs from 0.99999
+  /// of the reference to 0.92.
+  static var tanhAsSigmoid: Bool {
+    #if os(Windows)
+      true
+    #else
+      false
+    #endif
+  }
+
   /// The model in `directory`, an artifact or its staging, compiled for
   /// `target`: the profile, or for the NPU's the GPU alone. On the GPU or
   /// the NPU every op must be the accelerator's: a model that runs partly on
@@ -197,7 +214,7 @@ public final class LiteRtBackend: EngineBackend {
         model: directory.appending(path: LiteRtArtifact.model),
         options: target.options(
           cache: (directory.appending(path: LiteRtArtifact.cache, directoryHint: .isDirectory), cacheKey),
-          compiled: directory.appending(path: LiteRtArtifact.npuCache, directoryHint: .isDirectory)),
+          compiled: directory.appending(path: LiteRtArtifact.npuCache, directoryHint: .isDirectory), gpu: directX?.name),
         device: deviceTag(), label: { $0.label(chip: chip) })
     } catch let error as LiteRtError where target != .cpu {
       #if os(Android)
@@ -231,7 +248,7 @@ public final class LiteRtBackend: EngineBackend {
       let convertStarted = Date()
       let convertTook = (expect["convert_seconds"] as? NSNumber)?.doubleValue ?? 0
       let converted = try Ticker.during(interval: 1, Ticker.paced("convert", "converting the model for LiteRT", took: convertTook, report: report)) {
-        try LiteRTPreparation.prepare(source: model, into: staged)
+        try LiteRTPreparation.prepare(source: model, into: staged, tanhAsSigmoid: Self.tanhAsSigmoid)
       }
       let convertSeconds = Date().timeIntervalSince(convertStarted)
       log.info("converted \(model.lastPathComponent): \(converted.summary)")

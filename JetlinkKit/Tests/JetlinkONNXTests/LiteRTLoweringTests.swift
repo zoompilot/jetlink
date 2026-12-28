@@ -56,6 +56,25 @@ import Testing
     #expect(maxError(out, want) < 1e-5)
   }
 
+  /// What Windows runs: no TANH nor GELU for Direct3D, and the same values.
+  @Test func tanhIsWrittenAsASigmoid() throws {
+    var g = OnnxGraphBuilder(opset: 20)
+    g.input("x", Self.f32, [81])
+    g.node("Gelu", ["x"], ["gelu"], [.string("approximate", "tanh")])
+    g.node("Tanh", ["x"], ["tanh"])
+    g.output("gelu", Self.f32, [81])
+    g.output("tanh", Self.f32, [81])
+    let x = (0..<81).map { Float($0) / 2 - 20 }
+    let (own, _) = try g.convert()
+    #expect(own.opNames == ["GELU", "TANH"])
+    let (file, report) = try g.convert(tanhAsSigmoid: true)
+    #expect(Set(file.opNames) == ["ADD", "SUB", "MUL", "LOGISTIC"])
+    #expect(report.summary.contains("2 tanhs as sigmoids"))
+    let (want, out) = (try Self.run(own, ["x": x]), try Self.run(file, ["x": x]))
+    #expect(maxError(out["gelu"]!, want["gelu"]!) < 1e-5)
+    #expect(maxError(out["tanh"]!, want["tanh"]!) < 1e-5)
+  }
+
   /// fp16 graph I/O keeps its type behind a CAST at the edge; inside, fp16
   /// and fp32 are both FLOAT32 and the Casts between them go; uint8 stays
   /// uint8 up to the Cast that reads it.

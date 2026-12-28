@@ -4,6 +4,8 @@
 
 #define RTLD_LOCAL 0
 #define RTLD_NOW 2
+// Only a library that is open already, found by its name.
+#define RTLD_NOLOAD 4
 
 typedef struct {
   const char *dli_fname;

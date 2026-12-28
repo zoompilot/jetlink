@@ -60,7 +60,7 @@ From a checkout, LiteRT's libraries come from its wheel:
 `scripts/build-linux.sh linux-x86_64 litert` fetches the installer's pinned one
 and prints the folder to pass as `--litert-libs`.
 
-## Windows (NVIDIA GPU)
+## Windows
 
 Use the [Windows app](windows-app.md). To build it, see
 [its developer page](../windows/README.md).

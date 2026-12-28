@@ -9,10 +9,12 @@
 // libLiteRt, on Android the LiteRT AAR's libLiteRt.so from the app's
 // nativeLibraryDir. LiteRT then opens its GPU accelerator from the same
 // directory (libLiteRtMetalAccelerator.dylib, libLiteRtClGlAccelerator.so,
-// on Linux libLiteRtWebGpuAccelerator.so, which needs the system's Vulkan),
+// on Linux libLiteRtWebGpuAccelerator.so, which needs the system's Vulkan, on
+// Windows its .dll, which needs Direct3D 12 and dxcompiler.dll beside it),
 // and for an NPU the vendor's dispatch library and compiler plugin
 // (libLiteRtDispatch_GoogleTensor.so, libLiteRtCompilerPlugin_google_tensor.so).
-// The build needs only the 2.2.0 headers in vendor/: 2.4.2 only adds to them.
+// The build needs only the 2.2.0 headers in vendor/: 2.4.2 and 2.5.0 only add
+// to them.
 //
 // Every call that can fail returns NULL on success, or a message the caller
 // frees with jl_litert_free.
@@ -27,11 +29,14 @@ extern "C" {
 #endif
 
 // The LiteRT release this platform ships, in every artifact's tag: Android's
-// AAR from Google Maven, and elsewhere the ai-edge-litert wheel, which PyPI has
-// only up to 2.4.1. Not 2.4.1: it renamed the CPU options, so the "xnnpack"
-// thread count jl_litert.c writes went unread; 2.4.2 reverted the rename.
+// AAR from Google Maven, and elsewhere the ai-edge-litert wheel. Not 2.4.1: it
+// renamed the CPU options, so the "xnnpack" thread count jl_litert.c writes
+// went unread; 2.4.2 reverted the rename. On Windows 2.2.0 gives up on a first
+// run of more than 30 s, and says nothing of a GPU out of memory.
 #if defined(__ANDROID__)
 #define JL_LITERT_VERSION "2.4.2"
+#elif defined(_WIN32)
+#define JL_LITERT_VERSION "2.5.0"
 #else
 #define JL_LITERT_VERSION "2.2.0"
 #endif
@@ -56,6 +61,9 @@ typedef struct {
   // naming the model; NULL for no cache.
   const char *cache_dir;
   const char *cache_key;
+  // The GPU to run on, by its name or part of it, where WebGPU chooses among
+  // several; NULL for LiteRT's own choice.
+  const char *gpu_name;
   // The NPU first, when set: an existing directory where LiteRT keeps the
   // model it compiled for the NPU, which the next load with the same
   // directory reads back rather than compile again. LiteRT hands the model

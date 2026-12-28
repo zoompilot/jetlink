@@ -60,7 +60,8 @@ draws both.
 
 CI has no GPU and no comma. What to check on a PC with both:
 
-1. The installer downloads TensorRT, and the app says **Waiting for comma**.
+1. The installer downloads TensorRT for an NVIDIA card, and the app says
+   **Waiting for comma**. **Status** names the card and its runtime.
 2. Plug in a comma that has the Microsoft OS descriptors
    (`_ms_os_descs` in `jetlink/transport/ffs.py`). Device Manager shows it under
    **Universal Serial Bus devices** with the driver `WinUSB`, and the app
@@ -68,3 +69,5 @@ CI has no GPU and no comma. What to check on a PC with both:
    its driver first (**Uninstall device**, with **Delete the driver**).
 3. A model downloads, prepares and serves near 20 frames a second.
 4. `scripts/verify_parity.py`, captured on the comma with `--ffs`, ends with OK.
+   On AMD and Intel this is the check that matters most: Direct3D's math is the
+   driver's own.

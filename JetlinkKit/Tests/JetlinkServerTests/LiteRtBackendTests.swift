@@ -32,17 +32,30 @@ enum LiteRtLibraries {
   }
 }
 
-/// A graph LiteRT's GPU cannot run: y = x + x on a rank-5 float tensor,
-/// which the conversion keeps rank 5 (its rewrites take only the driving
-/// models' rank-5 patterns down to rank 4). A run-time GATHER would not do:
-/// Metal runs it. The protobuf is written here field by field, as
-/// onnx.helper would write it.
-enum RankFiveAdd {
-  static func write(to url: URL) throws {
+/// Models of an op or two, the protobuf written field by field, as onnx.helper
+/// would write it.
+enum SmallModel {
+  /// A graph LiteRT's GPU cannot run: y = x + x on a rank-5 float tensor,
+  /// which the conversion keeps rank 5 (its rewrites take only the driving
+  /// models' rank-5 patterns down to rank 4). A run-time GATHER would not do:
+  /// Metal runs it.
+  static func rankFiveAdd(to url: URL) throws {
     let node = string(1, "x") + string(1, "x") + string(2, "y") + string(3, "add") + string(4, "Add")
-    let graph = message(1, node) + string(2, "add") + value(11, "x", 1, [1, 2, 2, 2, 2]) + value(12, "y", 1, [1, 2, 2, 2, 2])
-    let model = varint(1, 8) + message(7, graph) + message(8, string(1, "") + varint(2, 17))
-    try Data(model).write(to: url)
+    try write([node], x: [1, 2, 2, 2, 2], outputs: ["y"], to: url)
+  }
+
+  /// The tanh form of GELU, and tanh itself, of x.
+  static func tanhs(_ count: Int, to url: URL) throws {
+    let approximate = string(1, "approximate") + string(4, "tanh") + varint(20, 3)
+    let gelu = string(1, "x") + string(2, "gelu") + string(3, "g") + string(4, "Gelu") + message(5, approximate)
+    let tanh = string(1, "x") + string(2, "tanh") + string(3, "t") + string(4, "Tanh")
+    try write([gelu, tanh], x: [1, 1, 1, count], outputs: ["gelu", "tanh"], to: url)
+  }
+
+  /// `nodes` on the float input x, every output of its shape.
+  private static func write(_ nodes: [[UInt8]], x: [Int], outputs: [String], to url: URL) throws {
+    let graph = nodes.flatMap { message(1, $0) } + string(2, "small") + value(11, "x", 1, x) + outputs.flatMap { value(12, $0, 1, x) }
+    try Data(varint(1, 9) + message(7, graph) + message(8, string(1, "") + varint(2, 20))).write(to: url)
   }
 
   /// A ValueInfoProto: a tensor of ONNX element type `type` and a static shape.
@@ -170,7 +183,7 @@ struct LiteRtBackendTests {
   func gpuRunsEveryOpOrNothing() throws {
     let temp = try TemporaryDirectory()
     let model = temp.url.appending(path: "add.onnx")
-    try RankFiveAdd.write(to: model)
+    try SmallModel.rankFiveAdd(to: model)
     let artifact = temp.url.appending(path: "add.litertcache")
     #expect {
       try backend(.gpu).build(model: model, artifact: artifact, report: { _, _, _ in }, metaExtra: [:])
@@ -180,6 +193,29 @@ struct LiteRtBackendTests {
     #expect(!FileManager.default.fileExists(atPath: artifact.path))
     try backend(.cpu).build(model: model, artifact: artifact, report: { _, _, _ in }, metaExtra: [:])
     #expect(FileManager.default.fileExists(atPath: artifact.appending(path: "model.tflite").path))
+  }
+
+  /// Direct3D's own tanh gives -1.16 for a large negative input.
+  @Test("Tanh, and the GELU made of it, hold at large inputs", arguments: LiteRtLibraries.profiles)
+  func tanhs(_ profile: LiteRtProfile) throws {
+    let temp = try TemporaryDirectory()
+    let model = temp.url.appending(path: "tanhs.onnx")
+    let xs = (0..<160).map { Float($0) / 4 - 20 }
+    try SmallModel.tanhs(xs.count, to: model)
+    let backend = try backend(profile)
+    let artifact = temp.url.appending(path: "tanhs.litertcache")
+    try backend.build(model: model, artifact: artifact, report: { _, _, _ in }, metaExtra: [:])
+    let engine = try backend.load(artifact: artifact, report: { _, _, _ in })
+    defer { engine.close() }
+    try #require(engine.hostInput("x")).assumingMemoryBound(to: Float.self).update(from: xs, count: xs.count)
+    try engine.run()
+    let gelu = try #require(engine.output("gelu")).assumingMemoryBound(to: Float.self)
+    let tanh = try #require(engine.output("tanh")).assumingMemoryBound(to: Float.self)
+    for (i, x) in xs.enumerated() {
+      let z = Foundation.tanh(0.7978846 * (Double(x) + 0.044715 * Double(x * x * x)))
+      #expect(abs(gelu[i] - Float(0.5 * Double(x) * (1 + z))) < 0.02, "gelu(\(x))")
+      #expect(abs(tanh[i] - Float(Foundation.tanh(Double(x)))) < 0.005, "tanh(\(x))")
+    }
   }
 
   @Test("An artifact from another conversion is rebuilt")

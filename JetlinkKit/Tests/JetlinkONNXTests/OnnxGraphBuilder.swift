@@ -13,6 +13,14 @@ extension Attribute {
     e.intField(20, 1)
     return Attribute(bytes: .owned(e.tail), name: name, type: 1, i: 0, f: value, ints: [], s: "", floats: [], t: nil)
   }
+
+  static func string(_ name: String, _ value: String) -> Attribute {
+    var e = Encoded()
+    e.stringField(1, name)
+    e.stringField(4, value)
+    e.intField(20, 3)
+    return Attribute(bytes: .owned(e.tail), name: name, type: 3, i: 0, f: 0, ints: [], s: value, floats: [], t: nil)
+  }
 }
 
 /// A small ONNX model written from Swift for the LiteRT lowering tests:
@@ -77,11 +85,11 @@ struct OnnxGraphBuilder {
   }
 
   /// The model converted by LiteRTPreparation, read back.
-  func convert() throws -> (file: TFLiteFile, report: LiteRTPreparation.Report) {
+  func convert(tanhAsSigmoid: Bool = false) throws -> (file: TFLiteFile, report: LiteRTPreparation.Report) {
     let dir = try TemporaryDirectory()
     let source = dir.url.appendingPathComponent("model.onnx")
     try Data(bytes).write(to: source)
-    let report = try LiteRTPreparation.prepare(source: source, into: dir.url.appendingPathComponent("out"))
+    let report = try LiteRTPreparation.prepare(source: source, into: dir.url.appendingPathComponent("out"), tanhAsSigmoid: tanhAsSigmoid)
     return (try TFLiteFile(report.url), report)
   }
 }

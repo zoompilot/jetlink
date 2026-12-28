@@ -278,6 +278,7 @@ public enum ModelFormatting {
     switch backend {
     case "ort": "CoreML"
     case "trt": "TensorRT"
+    case "litert": "LiteRT"
     case "tinygrad": "tinygrad"
     default: backend
     }

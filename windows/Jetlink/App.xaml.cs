@@ -42,7 +42,7 @@ public partial class App : Application
 
     var server = Path.Combine(AppContext.BaseDirectory, "server");
     Server = new(
-      Path.Combine(server, "bin", "jetlink-server.exe"), $"app --backend trt --tensorrt-libs \"{Path.Combine(server, "lib", "tensorrt_libs")}\"", LogFile);
+      Path.Combine(server, "bin", "jetlink-server.exe"), $"app --tensorrt-libs \"{Path.Combine(server, "lib", "tensorrt_libs")}\"", LogFile);
     Tray = new(1, Path.Combine(AppContext.BaseDirectory, "Jetlink.ico"), "Jetlink");
     Window = new(Option("--page") ?? "Status");
     Tray.Selected += (_, _) => Window.Reveal();

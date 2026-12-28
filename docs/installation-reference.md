@@ -374,10 +374,10 @@ stop any server using the same cache first.
 | `--port N` | `5599` | The TCP port. |
 | `--dial HOST[:PORT]` | none | Also dial this address and serve it, as the phone apps dial the comma (`192.168.60.1:5599`) over its USB network interface. |
 | `--cache DIR` | [see below](#cache-folder-and-environment) | Models and prepared engines. |
-| `--backend B` | `auto` | `auto` takes TensorRT where it loads, then on Linux LiteRT on a Vulkan GPU, else ONNX Runtime; `trt`, `litert` or `ort` that cannot run here is an error. The service passes `trt` (`litert` on an AMD or Intel GPU), so a machine without it fails loudly instead of serving from the CPU. |
+| `--backend B` | `auto` | `auto` takes TensorRT where it loads, then on a PC LiteRT on any other GPU, else ONNX Runtime, except on Windows; `trt`, `litert` or `ort` that cannot run here is an error. The service passes `trt` (`litert` on an AMD or Intel GPU), so a machine without it fails loudly instead of serving from the CPU. |
 | `--device D` | per backend | `trt`: the CUDA device index (0). `ort`: `ane` (default), `ane-both`, `ane-whole`, `coreml` or `cpu` on a Mac; `cpu` on Linux. `litert`: `gpu` (default) or `cpu`. |
 | `--tensorrt-libs DIR` | `lib/tensorrt` beside `bin/` if it exists, else the loader path | Where TensorRT's libraries are: a PC's own copy. A Jetson's are JetPack's, on the loader path. |
-| `--litert-libs DIR` | `$JETLINK_LITERT_DIR`, else `lib/litert` beside `bin/` if it exists | Where LiteRT's `libLiteRt.so` and `libLiteRtWebGpuAccelerator.so` are. On Linux, `litert` on the GPU needs them. |
+| `--litert-libs DIR` | `$JETLINK_LITERT_DIR`, else `lib/litert` beside `bin/` if it exists | Where LiteRT's `libLiteRt` and `libLiteRtWebGpuAccelerator` are, on Windows with Microsoft's `dxcompiler.dll` and `dxil.dll`. On a PC, `litert` on the GPU needs them. |
 | `--gpu-timing` | off | TensorRT: time each launch with CUDA events and log their spread every 1,200 frames. |
 | `--sleep-after S` | 0 (never) | Linux, with `--usb` only: suspend after S seconds with no comma on the bus. |
 | `--status-port P` | 0 (off) | Serve the [web page](control-protocol.md#the-web-page) on port P. |
@@ -424,7 +424,7 @@ The cache is `--cache DIR`, else `$JETLINK_CACHE`, else:
 | `JETLINK_USB_LPM=1` | Linux: leaves USB 3 link power management on during a session, for comparing ([why it is off](#custom-usb-integrations)). |
 | `JETLINK_LITERT_DIR` | LiteRT's libraries when `--litert-libs` is not given. |
 | `MESA_VK_DEVICE_SELECT` | Linux LiteRT: the GPU to use, as `vendor:device!` (`1002:747e!`). Without it the server takes a card before an integrated GPU, never Mesa's CPU renderer (llvmpipe), and sets it so. |
-| `JETLINK_LITERT_SOFTWARE_VULKAN=1` | Tests only: lets LiteRT run on llvmpipe, where CI has no GPU. |
+| `JETLINK_LITERT_SOFTWARE_GPU=1` | Tests only: lets LiteRT run on the system's CPU renderer (llvmpipe, WARP), where CI has no GPU. |
 | `JETLINK_FAULT_CUDA_AFTER=N` | Tests only: every frame after the first N fails as a CUDA error the process cannot recover from, to exercise the exit and restart. |
 
 ## Custom USB integrations

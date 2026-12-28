@@ -1,7 +1,8 @@
 ; The installer, for one user and without administrator rights:
 ;   ISCC.exe /DVersion=0.11.2 windows\Jetlink.iss
-; packs build\windows\app, as .github/workflows/windows.yml makes it. NVIDIA's
-; TensorRT, 2 GB, comes straight from NVIDIA while it installs.
+; packs build\windows\app, as .github/workflows/windows.yml makes it, with LiteRT
+; for AMD and Intel graphics cards. NVIDIA's TensorRT, 2 GB, comes straight from
+; NVIDIA while it installs, on a PC with an NVIDIA card.
 #define TensorRT "11.3.0.99"
 
 [Setup]

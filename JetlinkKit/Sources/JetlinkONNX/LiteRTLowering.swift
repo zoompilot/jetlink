@@ -77,15 +77,19 @@ struct LiteRTLowering {
   /// How often each special case fired, for the report: masks, views.
   var counts: [String: Int] = [:]
 
-  private init(_ src: Source, opset: Int64, recorded: [String: [Int64]]) {
+  /// Writes every tanh as a sigmoid (`LiteRTPreparation.prepare`).
+  let tanhAsSigmoid: Bool
+
+  private init(_ src: Source, opset: Int64, recorded: [String: [Int64]], tanhAsSigmoid: Bool) {
     self.src = src
     self.opset = opset
+    self.tanhAsSigmoid = tanhAsSigmoid
     self.recorded = recorded
   }
 
   /// Lowers `g`: its inputs, every node in order, its outputs.
-  static func lower(_ g: Graph, opset: Int64, _ src: Source) throws -> LiteRTLowering {
-    var l = LiteRTLowering(src, opset: opset, recorded: Patches.staticDims(g))
+  static func lower(_ g: Graph, opset: Int64, _ src: Source, tanhAsSigmoid: Bool = false) throws -> LiteRTLowering {
+    var l = LiteRTLowering(src, opset: opset, recorded: Patches.staticDims(g), tanhAsSigmoid: tanhAsSigmoid)
     l.nodes = g.nodes
     for (k, n) in g.nodes.enumerated() {
       for name in n.inputs where !name.isEmpty {

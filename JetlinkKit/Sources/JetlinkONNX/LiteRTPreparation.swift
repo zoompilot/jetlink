@@ -62,21 +62,23 @@ public enum LiteRTPreparation {
   /// Where each buffer after the flatbuffer starts: a multiple of this.
   static let alignment = 64
 
-  public static func prepare(source: URL, into directory: URL) throws -> Report {
+  /// `tanhAsSigmoid` writes tanh, and the GELU made of it, as the sigmoid
+  /// they equal: for a GPU whose own tanh is wrong.
+  public static func prepare(source: URL, into directory: URL, tanhAsSigmoid: Bool = false) throws -> Report {
     let data = try Data(contentsOf: source, options: .alwaysMapped)
     return try data.withUnsafeBytes { buf in
-      try prepare(Source(bytes: buf), into: directory)
+      try prepare(Source(bytes: buf), into: directory, tanhAsSigmoid: tanhAsSigmoid)
     }
   }
 
-  private static func prepare(_ src: Source, into directory: URL) throws -> Report {
+  private static func prepare(_ src: Source, into directory: URL, tanhAsSigmoid: Bool) throws -> Report {
     var (model, g) = try Decode.preparable(src)
     let stripped = try Patches.stripTinygradOps(&g, &model.opsets)
     guard let opset = model.opsets.first(where: { $0.domain.isEmpty || $0.domain == "ai.onnx" })?.version else {
       throw OnnxError("the model imports no default-domain opset")
     }
 
-    var lowered = try LiteRTLowering.lower(g, opset: opset, src)
+    var lowered = try LiteRTLowering.lower(g, opset: opset, src, tanhAsSigmoid: tanhAsSigmoid)
     var removed = 0
     var fused = 0
     var moved = 0

@@ -83,9 +83,11 @@
     private nonisolated func start(_ chosen: BackendArguments, _ root: URL) throws -> EmbeddedServer {
       let backend: any EngineBackend
       do {
-        backend = try chosen.options().pick(chosen.backend)
-      } catch  where chosen.backend == .trt {
-        throw HostError.failed("The big model needs an NVIDIA graphics card, its driver, and TensorRT, which Jetlink's installer downloads. (\(error))")
+        backend = try chosen.options().pick(chosen.backend) { name, why in
+          ServerLog(category: "main").info("not using \(name.rawValue): \(why)")
+        }
+      } catch  where chosen.backend == .auto {
+        throw HostError.failed("The big model needs an NVIDIA, AMD or Intel graphics card and its maker's driver. Logs says what was tried.")
       }
       var gadget: (any GadgetSource)?
       #if os(Windows)
