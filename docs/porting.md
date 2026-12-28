@@ -1,44 +1,74 @@
 # Add Jetlink to an openpilot fork
 
-This page is for whoever keeps an openpilot fork. It lists every line a fork
-adds so the comma can run the large driving model over Jetlink. The snippets
-are for stock openpilot's files (the 0.11 layout); move them to wherever your
-fork keeps the same code.
+This page is for whoever keeps an openpilot fork. It lists the lines a fork
+adds so the comma can run the large driving model on a computer or phone over
+Jetlink. The snippets are for stock openpilot's own files (1.0 and later); if
+your fork keeps the same code somewhere else, put them there.
 
 Jetlink never imports openpilot. Your fork has one adapter module that does,
-and every hook line calls Jetlink through it.
+and every line you add elsewhere calls Jetlink through it.
+
+| Where | What you add |
+| --- | --- |
+| Checkout, launch script | [The code, and a link to it](#get-the-code) |
+| `params_keys.h`, `alerts_offroad.json` | [The setting and Jetlink's records](#params) |
+| `openpilot/jetlink_adapter.py` (new) | [The adapter module](#the-adapter-module) |
+| manager | [The process that holds the USB port](#manager) |
+| modeld | [The large model joins the small one](#modeld) |
+| selfdrived | [Alerts for a model that joins mid-drive](#selfdrived) |
+| hardwared | [Power off the Jetson, and the offroad alert](#hardwared) |
+| UI | [The setting and what it shows](#the-ui) |
+| Tests | [Checks Jetlink gives you](#the-forks-tests) |
+
+Jetlink runs on the comma 3X and the comma 4. With a chestnut (comma's own USB
+GPU) fitted, the chestnut runs the large model and Jetlink stays off.
 
 ## Get the code
 
-Add Jetlink as a submodule at a release tag (replace `vX.Y.Z`), or vendor a
-copy. The comma needs `jetlink/`, `LICENSE`, `pyproject.toml` and `README.md`
-and nothing else; a release build that filters files must keep them.
+Add Jetlink as a submodule at a release tag (replace `vX.Y.Z`), or copy it in:
 
 ```bash
 git submodule add https://github.com/zoompilot/jetlink.git jetlink_repo
 git -C jetlink_repo checkout vX.Y.Z
 ```
 
-Make `import jetlink` work with a link beside the tinygrad and opendbc ones in
-`launch_chffrplus.sh`, and ignore it in `.gitignore` (`/jetlink`):
+On openpilot 1.0 or later, use v0.12.0 or newer. With an older Jetlink, the small
+model can start from old memory when it takes over from the large one.
 
-```bash
-ln -sfn jetlink_repo/jetlink jetlink
+The comma needs `jetlink/`, `LICENSE`, `pyproject.toml` and `README.md`, about
+1 MB. The rest of the repository is the apps and these guides (the pictures
+alone are 20 MB), so leave it out of a release build. For stock openpilot's
+`tools/release/release_files.py`, add to `blacklist`:
+
+```python
+  r"^jetlink_repo/(?!jetlink/|LICENSE$|pyproject\.toml$|README\.md$)",
 ```
 
-Right after it, cut the comma's draw from the USB-C port while the link is on,
-so the comma never runs off the host's port from boot (the owner only starts
-about 20 s later). With the link on, the comma must be powered from its own
-power port (the car harness, or the comma four's power port), never this one:
+Make `import jetlink` work. On the comma, add a link beside the tinygrad and
+opendbc ones in `launch_chffrplus.sh`, and put `/jetlink` in `.gitignore`:
 
 ```bash
-sudo -n bash jetlink/comma/jetlink-root.sh boot /data/params/d/JetlinkLink &   # on AGNOS only
+  ln -sfn jetlink_repo/jetlink jetlink
 ```
+
+On a PC, put `jetlink_repo` on the Python path for your tests (`PYTHONPATH`,
+or an editable entry in `pyproject.toml` like tinygrad's).
+
+In `launch_chffrplus.sh`, also stop the comma drawing power from its USB-C port
+while the link is on. This goes first in the `if [ -f /AGNOS ]` block, before
+`agnos_init`, because the process that holds the port starts about 20 s later:
+
+```bash
+    sudo -n bash jetlink/comma/jetlink-root.sh boot /data/params/d/JetlinkLink &
+```
+
+With the link on, the comma must have its own power: the car harness, or the
+comma 4's power port.
 
 ## Params
 
-Add these to `common/params_keys.h` (`IsOffroad` is already there). A fork
-that ships a prebuilt params library must rebuild it.
+Add these to `common/params_keys.h`. A fork that ships a prebuilt params
+library must rebuild it.
 
 ```cpp
     {"JetlinkLink", {PERSISTENT | BACKUP, INT, "0"}},
@@ -49,38 +79,41 @@ that ships a prebuilt params library must rebuild it.
     {"Offroad_JetlinkUnavailable", {CLEAR_ON_MANAGER_START, JSON}},
 ```
 
-`JetlinkFetch` is the comma's own download of the pick, for the panels:
-`{state, pid, name, got, total, speed, retry_s}`, with `state` one of
-downloading, verifying, retrying, offline or failed. A downloading record
-whose `pid` is gone is stale; `Status.fetch` leaves those out.
+| Param | What it holds |
+| --- | --- |
+| `JetlinkLink` | The setting: 0 off, 1 USB (Jetson, PC, Mac or Android phone), 2 iOS (iPhone or iPad). 3 is an iPhone's Wi-Fi hotspot, for testing: set it over SSH and never offer it. |
+| `JetlinkChargePhone` | Optional setting: ask an iPhone on the cable to charge from the comma. |
+| `JetlinkSpec` | The model that was last prepared. It must survive a reboot, or every drive prepares the model again for minutes. |
+| `JetlinkProgress` | What is being prepared now, for the UI. |
+| `JetlinkFetch` | The comma's own download of the chosen model, for the UI. |
 
-`JetlinkLink` is the setting: 0 off, 1 USB (a Jetson, PC, Mac or Android
-phone), 2 iOS (an iPhone or iPad), 3 Wi-Fi (an iPhone's hotspot, for testing:
-set over SSH, never offered in the panels; modeld dials 172.20.10.1:5599 and
-the USB port is left alone). `JetlinkSpec` must survive a reboot, or
-every drive rebuilds the model for minutes. These names are `Stock.KEYS`; a
-fork that names them differently sets its own `KEYS` in the adapter.
+Jetlink writes the last three itself. The names are `Stock.KEYS`; a fork that
+uses other names sets its own `KEYS` in the adapter.
 
-The offroad alert also needs a line in `selfdrive/selfdrived/alerts_offroad.json`:
+The offroad alert also needs an entry in
+`selfdrive/selfdrived/alerts_offroad.json`:
 
 ```json
-  "Offroad_JetlinkUnavailable": {"text": "Jetlink unavailable: %1", "severity": 0},
+  "Offroad_JetlinkUnavailable": {
+    "text": "Jetlink unavailable: %1",
+    "severity": 0
+  },
 ```
 
 ## The adapter module
 
 Put this in `openpilot/jetlink_adapter.py`. manager imports it to build its
-process list and runs it as the gadget owner, so its top level imports the
-standard library only. `Stock` covers stock openpilot's paths; override only
-what your fork does differently.
+process list and also runs it as a process, so its top level imports the
+standard library only.
 
 ```python
 import functools
 import os
 
-API = 3              # the jetlink.openpilot API this adapter is written to
-OWNER = 'jetlinkd'   # manager's name for the gadget owner
+API = 4              # the version of Jetlink's fork interface this file is written to
+OWNER = 'jetlinkd'   # manager's name for the process that holds the USB port
 
+@functools.cache
 def _adapter_class():
   from jetlink.openpilot.stock import Stock
 
@@ -131,17 +164,9 @@ def should_run(started, params, CP) -> bool:
 ```
 
 When Jetlink fails, every hook answers as if the link were off, so a Jetlink
-bug never takes manager, modeld, hardwared or the UI down. `Hooks` raises for
-an API it does not accept, and `Off` gives the reason as the offroad alert to
-someone who turned the link on. With `link_on()` saying the link is off,
-only the UI's `status()`, hardwared's shutdown hooks and the model manager's
-catalog hooks bind Jetlink to your adapter (`BINDS_WITH_LINK_OFF` in
-`jetlink/openpilot/hooks.py`); every other hook answers as the link off
-without it, modeld's `prepare()` among them.
-The snippets below call the result `HOOKS`:
-`HOOKS = jetlink_adapter.hooks()`. A checkout that is missing or too old has
-no `Off`, so it needs your own fallback. It only answers the hooks a link
-that never runs reaches; `attach()` waits for a yes from `prepare()`:
+bug does not take manager, modeld, hardwared or the UI down with it. If the
+checkout is missing or too old, even that answer is not there, so add your own
+to the same file:
 
 ```python
 class _NoJetlink:
@@ -158,28 +183,62 @@ class _NoJetlink:
   def swap_events(self, tick_s): return None
 ```
 
-A fork with sunnypilot's model manager also sets `KEYS.big_model` and
-`KEYS.catalog` (the model library and the user's choice). Where it fetches the
-big-model library it asks `lists_big_models()`, and when that is true (no
-chestnut fitted) takes `big_catalog(selector)`, with `selector` its
-`REQUIRED_JSON_VERSION`: the model index as a catalog in sunnypilot's shape, in place
-of sunnypilot's own; `None` is a fetch that failed, and it keeps the list it
-has. A pick a new list no longer names carries over to `listed_ref(ref)`, the
-ref the list names the same ONNX under. Without them Jetlink runs the model
-chosen on the Jetson or in an app, else its default big model.
+It has every hook the lines on this page call, except `attach()`, which runs
+only after `prepare()` says yes. If you call another hook, add it here too.
 
-A fork with a model list of its own that knows each model by its ONNX's
-sha256, not by a comma commit, sets only `KEYS.big_model`, a JSON param it
-writes `{"sha256": ..., "displayName": ...}` into when the user chooses (and
-removes for no choice). Jetlink sizes the model from the model index. A newer choice made on the Jetson or in an app is written back into
-that param, with the model's `sha256` and `ref` where it has them, so the
-fork's list can show what drives. The param's write time is when the choice
-was made: write it only when the user chooses.
+In the files below, import the module with
+`from openpilot import jetlink_adapter`. `HOOKS` is `jetlink_adapter.hooks()`.
+
+### What to override
+
+`Stock` covers stock openpilot. Override only what your fork does differently:
+
+| In the adapter class | Override it when |
+| --- | --- |
+| `KEYS` | Your params have other names, or your fork has a list of large models (below). |
+| `IN_CONTROL_SERVICES`, `engaged(sm)` | Your fork can steer without openpilot engaged. Return true for that too: models switch only while this is false. |
+| `warp_path()`, or `WARP_DIR` and `WARP_NAME` | Your modeld loads its driving warp from another file. |
+| `model_constants()`, `action_function()` | Your modeld has its own `ModelConstants` or `get_action_from_model`. |
+| `chestnut_present()` | Your modeld has its own test for a chestnut. |
+| `model_root()` | Downloaded models belong somewhere else. |
+| `small_reset(small)` | Your small model keeps its memory another way than stock's. It is cleared before the small model takes over from the large one. |
+| `model_warp(...)` | Your tinygrad cannot load openpilot's warp file. Return your own warp (`FrameWarp` in `jetlink/openpilot/interface.py`). |
+| `camera_clients()` | You want [the early warp](#the-early-warp). |
+
+`jetlink/openpilot/interface.py` describes every member.
+
+### A list of large models
+
+This is optional. Without it, Jetlink runs the model chosen on the Jetson or in
+its app, or else its default.
+
+**Your fork has sunnypilot's model manager.** Set these in `KEYS`:
+
+- `big_model`: the param with the user's choice.
+- `catalog`: the param with the list of large models.
+- `select`: the param that asks the model manager for a model by its ref
+  (`ModelManager_DownloadRef`). Jetlink writes a newer choice made on the
+  Jetson or in the app there.
+
+Then, where the model manager fetches that list, ask `lists_big_models()`. When
+it is true (no chestnut fitted), use `big_catalog(selector)` in place of
+sunnypilot's list, with `selector` your `REQUIRED_JSON_VERSION`. `None` means
+the fetch failed, so keep the list you have. When a new list no longer has the
+user's choice, `listed_ref(ref)` gives the ref the same model is listed under
+now. For a label beside each model, `model_state(ref)` is `'ready'`,
+`'downloaded'` or `None`.
+
+**Your fork has a list of its own.** Set only `KEYS.big_model`, a JSON param.
+Write `{"sha256": ..., "displayName": ...}` into it when the user chooses, with
+the sha256 of the model's ONNX file, and remove it for no choice. Jetlink
+writes a newer choice made on the Jetson or in the app back into it. The time
+the param was written counts as the time of the choice, so write it only when
+the user chooses.
 
 ## manager
 
-Upstream's `PythonProcess` never starts a process again once it has died. The
-owner needs one that does. In `system/manager/process.py`:
+Stock `PythonProcess` never starts a process again once it has died, and this
+one has to come back. In `system/manager/process.py`:
 
 ```python
 class RestartingPythonProcess(PythonProcess):
@@ -196,9 +255,8 @@ In `system/manager/process_config.py`:
   RestartingPythonProcess(jetlink_adapter.OWNER, "openpilot.jetlink_adapter", jetlink_adapter.should_run),
 ```
 
-A dead owner sends the drive back to the small model; it must not block
-engaging. In `selfdrive/selfdrived/selfdrived.py`, leave it out of
-`processNotRunning`:
+If it dies mid-drive the small model takes over, so it must not block engaging.
+In `selfdrive/selfdrived/selfdrived.py`, leave it out of `processNotRunning`:
 
 ```python
     not_running = {p.name for p in self.sm['managerState'].processes
@@ -207,29 +265,33 @@ engaging. In `selfdrive/selfdrived/selfdrived.py`, leave it out of
 
 ## modeld
 
-In `selfdrive/modeld/modeld.py`'s `main()`, and in every other modeld your
-fork has. First the chestnut test: a Jetson or an iPhone on the USB-C port
-looks like a chestnut to `cable_connected()`, so count the cable only while
-Jetlink is off:
+These go in `main()` of `selfdrive/modeld/modeld.py`, and of every other modeld
+your fork has.
+
+Stock modeld takes a cable on the USB-C port for a chestnut that is still
+starting. With Jetlink on, that cable is the Jetson's or the phone's. Stock
+also asks `usb_host_connected()`, but a Jetson that is still booting is not a
+USB host yet, so ask the setting as well:
 
 ```python
   HOOKS = jetlink_adapter.hooks()
-  CHESTNUT = chestnut_compiled() and (chestnut_present() or (cable_connected() and not jetlink_adapter.link_on()))
+  CHESTNUT = chestnut_compiled() and (chestnut_present() or
+                                      (cable_connected() and not usb_host_connected() and not jetlink_adapter.link_on()))
 ```
 
-Then, once `small_model` is built:
+Join once `small_model` is built, just before modeld goes realtime:
 
 ```python
   # before going realtime: the GPU thread it starts would inherit SCHED_FIFO 54 on core 7
   if HOOKS.prepare(CHESTNUT):
-    # the joining model drives as small_model until the big model is ready
-    model = HOOKS.attach(model, small_model, vipc_client_main.width, vipc_client_main.height)
+    # drives as small_model until the large model is ready and nothing is engaged
+    model = HOOKS.attach(model, small_model, cam_w, cam_h)
   config_realtime_process(7, 54)
 ```
 
-In the frame loop. Upstream never writes `frame_drop_ratio` onto the model,
-and without it a lagging big model is never handed back. A swap or a
-hand-back stalls a frame or two, so those drops restart the filter's warmup:
+In the frame loop, tell the model how many camera frames modeld is dropping, so
+a large model that holds modeld up is handed back. A switch between models
+costs a frame or two, so start the drop filter again after one:
 
 ```python
     frame_drop_ratio = frames_dropped / (1 + frames_dropped)
@@ -239,44 +301,35 @@ hand-back stalls a frame or two, so those drops restart the filter's warmup:
       run_count = 0
 ```
 
+modeld reads the setting once, when it starts. Turning the link on mid-drive
+takes effect on the next drive.
+
+`HOOKS.state(model)` is the large model's state, one of `STATES` in
+`jetlink/openpilot/interface.py`. Publish it if your fork has a message for it.
+Without one you need nothing here: modeld also keeps it in a record, which the
+selfdrived lines below and the UI's status read. `HOOKS.runtime()` gives you
+that record.
+
 ### modeld's warp
 
-Jetlink sends the frame openpilot's own driving warp makes, and reads the file
-modeld's build compiled for the device's camera,
-`selfdrive/modeld/models/driving_warp_{w}x{h}_tinygrad`. It takes either
-format: `.safetensors`, which openpilot has written since December 2026, or
-the older `.pkl`. The checkout's tinygrad must be the one that compiled it.
-`Stock.warp_path()` answers with the `.safetensors` where there is one. If your
-modeld names the file differently, override `WARP_DIR`, `WARP_NAME` or the
-method. A file that is missing, does not load or is not this camera's warp
-leaves the drive on the small model, with the reason in the log.
+Jetlink sends the frame openpilot's own driving warp makes. It reads the file
+your build compiled for the device's camera,
+`selfdrive/modeld/models/driving_warp_{w}x{h}_tinygrad`, as `.safetensors` or
+the older `.pkl`, with the tinygrad in your checkout. If your modeld names the
+file differently, override `warp_path()`.
+
+If the file is missing or does not load, the drive stays on the small model.
+A missing file also shows as the offroad alert **no warp built for this
+camera**; the log has the reason for the rest.
 
 ### The early warp
 
-Optional. A comma's ISP writes a frame into its VisionIPC buffer row by row
-while the sensor reads out, and camerad publishes it a few milliseconds after
-the last row. With VisionIPC clients of its own, Jetlink warps each frame as
-soon as the rows its crop reads are in the buffer, sends the image ahead of
-its request, and a host that runs the model in two halves starts on it then
-([link protocol](link-protocol.md#link-protocol), "Frames ahead of their
-request"). The frame the host runs is the one modeld's warp would have made:
-an early frame is used only when camerad published exactly the buffers it was
-made from under the same transforms, and anything else is warped and sent when
-modeld brings it, as before. It runs over the USB link and over a phone's
-cable (as datagrams); a phone over Wi-Fi sends frames as it always has.
+This is optional, and gives the large model more time for each frame. The
+camera writes a frame into memory row by row, and the crop the model sees ends
+well above the last row. With camera clients of its own, Jetlink warps and
+sends that crop as soon as its rows are in, before modeld gets the frame.
 
-Keep the transforms you pass to `model.run()` the same, bit for bit, from
-frame to frame while calibration is not moving. A frame warped early under
-one transform is not used under another, and the warp is learned again as a
-table for each new one, so every change costs that frame the early warp and
-the few after it most of its gain. A value smoothed on every calibration
-message (sunnypilot's camera offset, filtered towards its setting) changes
-the transform four times a second until it settles, and for that long one
-frame in five goes the old way: snap such a value to its target once it is
-close, and start it there.
-
-The adapter hands over the cameras, since Jetlink imports nothing of
-openpilot's. Add to the adapter class:
+Add this to the adapter class:
 
 ```python
     def camera_clients(self):
@@ -299,65 +352,77 @@ openpilot's. Add to the adapter class:
       return clients[0], clients[-1]
 ```
 
-It returns the clients for the two cameras the model reads, main and extra
-as modeld pairs them (the same one twice on a device with one road camera),
-connected and conflating, or `None`. Without the method, or with `None`,
-nothing changes. `JETLINK_AHEAD=0` in modeld's environment turns it off;
-`JETLINK_AHEAD_VERIFY=1` warps every early frame again when modeld brings it
-and counts the ones that differ, for a bench.
+It returns the main and extra cameras as modeld pairs them, or the same client
+twice with one road camera. `None` turns the early warp off.
 
-`HOOKS.state(model)` is the big model's state, one of `STATES`. Publish it if
-your fork has a message for it (zoompilot: `modelDataV2SP.acceleratorState`);
-without one, `HOOKS.runtime()` carries it.
+An early frame is used only if it is the frame modeld would have made: the same
+camera buffers under the same transforms. Any other is warped and sent again
+when modeld brings it. So **keep the transforms you pass to `model.run()` the
+same, bit for bit, while calibration is not moving.** A value your fork smooths
+on every calibration message changes the transform each time, and those frames
+lose the early start. Set such a value to its target once it is close.
+
+It works over USB and over an iPhone's cable, not over Wi-Fi. In modeld's
+environment, `JETLINK_AHEAD=0` turns it off, and `JETLINK_AHEAD_VERIFY=1` checks
+every early frame against modeld's and logs the count, for a bench.
 
 ## selfdrived
 
-The big model joins mid-drive and can leave again. The swap events tell the
-driver and hold the errors a switch causes. Build the tracker once, link on
-or off; it binds nothing, and your fallback for no jetlink answers `None`:
+The large model can join mid-drive and leave again. This tells you when, and
+which errors to hold back while it happens. In `__init__`, link on or off:
 
 ```python
-    self.jetlink_swaps = HOOKS.swap_events(DT_CTRL)   # in __init__
+    self.jetlink_swaps = jetlink_adapter.hooks().swap_events(DT_CTRL)
 ```
 
+In `update_events()`:
+
 ```python
-    if self.jetlink_swaps is not None:   # in update_events()
+    if self.jetlink_swaps is not None:
       model_ok = self.sm.alive['modelV2'] and self.sm.valid['modelV2']
-      # in control: the same rule as your adapter's engaged() (zoompilot: self.enabled or self.mads.enabled)
       flags = self.jetlink_swaps.update(model_ok, model_ok and self.sm['modelV2'].big, self.enabled)
       if flags.no_entry:
-        self.events.add(EventName.bigModelLoading)   # no engaging for the second after a swap
+        self.events.add(EventName.bigModelLoading)   # no engaging for the second after a switch
 ```
 
-The third argument must be the same rule as your adapter's `engaged()`, the
-one the swap itself waits on: openpilot engaged, or, in a fork with a
-lateral-only mode, that mode armed or paused (zoompilot passes
-`self.enabled or self.mads.enabled`, MADS paused included). The tracker
-reads the big model's state from modeld's runtime record a few times a
-second. A fork that publishes the state on a message of its own passes it as
-`state=`, with the first argument saying both messages are alive and valid.
+The third argument must follow the same rule as your adapter's `engaged()`. A
+fork with a lateral-only mode passes that too, paused included (zoompilot:
+`self.enabled or self.mads.enabled`). A fork that publishes the state in a
+message of its own passes it as `state=`, and makes the first argument cover
+that message as well.
 
-`offer`, `link_lost` and `chime` need events of your own; `jetlink/openpilot/events.py`
-says what each means. `settling` is a switch's dropped camera frame, which
-would raise a comm or localizer error. Hold them as for a native big model's
-load:
+The other flags need events of your own:
+
+| Flag | Tell the driver |
+| --- | --- |
+| `offer` | The large model is ready. Disengage and engage again to switch to it. |
+| `link_lost` | The large model has gone and the small one is driving. openpilot stays engaged. |
+| `chime` | The large model is driving. You can engage now. |
+
+A switch drops a camera frame, which would raise a comm or localizer error.
+`settling` covers that second, so hold those errors as stock does while a large
+model loads:
 
 ```python
     big_model_settling = self.big_model_loading or time.monotonic() < self.big_model_ready_t + warmup_sec \
       or (self.jetlink_swaps is not None and self.jetlink_swaps.settling)
 ```
 
-If your fork chimes on a rising `modelV2.big`, gate that chime on the state
-being `none`, or drop it on `no_entry`.
+If your fork already chimes when `modelV2.big` turns true, skip that chime for
+Jetlink (its state is not `none`), or it says to engage a second too early.
 
 ## hardwared
 
-A Jetson that is always on should power off with the comma. Ask on
-DoShutdown only, never on a reboot: a Jetson powered off at a comma reboot
-does not come back. In `system/hardware/hardwared.py`, with
-`shutdown_since = None` before the loop and `JETLINK_SHUTDOWN_CAP_S = 30.` at
-the top (Jetlink's `SHUTDOWN_TIMEOUT` of 25 s plus 5 s, written out so it holds
-without Jetlink):
+A Jetson that is always on should power off with the comma. Put this at the top
+of `system/hardware/hardwared.py` (Jetlink's own limit of 25 s plus 5 s, written
+out so it holds without Jetlink):
+
+```python
+JETLINK_SHUTDOWN_CAP_S = 30.
+```
+
+Before the loop, set `HOOKS = jetlink_adapter.hooks()` and
+`shutdown_since = None`. Then replace the `DoShutdown` lines:
 
 ```python
     should_shutdown = power_monitor.should_shutdown(onroad_conditions["ignition"], in_car, off_ts, started_seen)
@@ -369,9 +434,13 @@ without Jetlink):
       params.put_bool("DoShutdown", True, block=True)
 ```
 
-`shutdown_step()` says yes on any failure; the cap is your own guarantee on
-top. Block a drive start while it waits:
-`startup_conditions["not_powering_off"] = shutdown_since is None`.
+Do this for a power-off only, never a reboot: a Jetson that powered off does not
+come back with the comma. Do not let a drive start while it waits, beside the
+other startup conditions:
+
+```python
+    startup_conditions["not_powering_off"] = shutdown_since is None
+```
 
 The offroad alert, in the same loop:
 
@@ -382,70 +451,146 @@ The offroad alert, in the same loop:
 
 ## The UI
 
-`HOOKS.status()` is one snapshot, or `None` when Jetlink cannot run at all.
-It is files and params, so the UI can ask five times a second.
+**The setting.** Offer **Off**, **USB** and **iOS** for `JetlinkLink` (0, 1 and
+2). In your settings text:
+
+- USB and iOS take the USB-C port, so ADB cannot use it. Turn ADB off and gray
+  out its switch while `status.holds_port` is true.
+- A change while driving takes effect on the next drive.
+- With USB, the comma can download the chosen model itself (0.8 to 1.8 GB),
+  parked or driving, over cellular when there is no Wi-Fi.
+
+**The status.** `HOOKS.status()` is everything there is to show, or `None` when
+Jetlink cannot run at all. It reads files and params only, so you can ask five
+times a second.
 
 ```python
     status = HOOKS.status()
     if status is not None and status.shown:
       chip = status.phase                          # 'off', 'preparing', 'active', ...
-      line = (status.progress or {}).get('msg')    # the English line
+      line = (status.progress or {}).get('msg')    # one line in English
+      model = status.active_model or status.model  # the model that runs, or will
+      download = status.fetch                      # the comma's own download, or None
       port = status.port_state                     # 'connected', 'empty', 'device' or None
-      adb_allowed = not status.holds_port          # the link holds the USB port
+      adb_allowed = not status.holds_port
 ```
 
-`phase` is one of `PHASES` in `jetlink/openpilot/status.py`, which only grows:
-map one you do not know to your default. The English is in `msg` and
-`reason`; a fork with its own words reads `code`, `args` and
-`status.reason_code` (`PROGRESS_CODES`, `REASON_CODES`).
-`status.icon(started, model_seen, running_big, state)` is the chestnut icon's.
+- `phase` is one of `PHASES` in `jetlink/openpilot/status.py`. New ones may be
+  added, so give one you do not know a default.
+- `fetch` has `state` (`downloading`, `verifying`, `retrying`, `offline` or
+  `failed`), `name`, `got`, `total`, `speed` and `retry_s`.
+- While a new choice is being prepared, the last model still drives, and
+  `status.standin` is its name.
+- To use your own words, read the progress record's `code` and `args`, and
+  `status.reason_code` (`PROGRESS_CODES` and `REASON_CODES` in the same file).
+
+**The chestnut icon.** `status.icon(started, model_seen, running_big, state)`
+answers with stock's `ChestnutState` values, plus `waiting` for a large model
+that is ready while the driver is engaged.
+
+Stock's `ui_state.py` makes the same guess about the cable as modeld, so it
+needs the same test:
+
+```python
+        self.chestnut_present = self.sm["deviceState"].chestnutPresent or \
+          (self.chestnut_compiled and self.usb_connected and not usb_host_connected() and not jetlink_adapter.link_on())
+```
+
+Ten seconds after a cable goes in, stock also sets `usb_unknown` for anything
+that is not a chestnut. Clear it while `status.present` is true, or a connected
+Jetson shows as an unknown USB device.
 
 ## The fork's tests
 
-Jetlink publishes the checks it holds a fork to (`jetlink/openpilot/testing.py`).
-Run `check_seam` on every modeld, and `check_fallback` on your own fallback
-with every hook your lines call, under a params store of the test's own
-(`PARAMS_ROOT` or `OPENPILOT_PREFIX`), since `link_on()` reads the setting.
+Jetlink has checks for a fork to run in its own CI
+(`jetlink/openpilot/testing.py`). Each returns a list of problems. This runs in
+stock openpilot's test runner and in pytest:
 
 ```python
+import os
+import tempfile
+import unittest
+from unittest import mock
+
 from jetlink.openpilot.testing import check_adapter, check_fallback, check_seam
+from openpilot import jetlink_adapter
+from openpilot.common.basedir import BASEDIR
 
-def test_the_adapter():
-  assert check_adapter(jetlink_adapter, heavy=('openpilot.common.params', 'openpilot.common.swaglog', 'openpilot.cereal')) == []
+class TestJetlink(unittest.TestCase):
+  def setUp(self):
+    # a params store of its own, so no test reads the device's settings
+    store = tempfile.TemporaryDirectory()
+    self.addCleanup(store.cleanup)
+    env = mock.patch.dict(os.environ, {'PARAMS_ROOT': store.name})
+    env.start()
+    self.addCleanup(env.stop)
 
-def test_the_modeld_seam():
-  assert check_seam('openpilot/selfdrive/modeld/modeld.py') == []
+  def test_the_adapter(self):
+    heavy = ('openpilot.common.params', 'openpilot.common.swaglog', 'openpilot.cereal')
+    self.assertEqual(check_adapter(jetlink_adapter, heavy=heavy), [])
 
-def test_the_fallback():
-  hooks = ('should_run', 'status', 'reason', 'prepare', 'handed_over', 'state', 'shutdown_step', 'runtime',
-           'swap_events')
-  assert check_fallback(jetlink_adapter._NoJetlink('jetlink is missing'), hooks, link_on=jetlink_adapter.link_on) == []
+  def test_modeld(self):
+    # one for every modeld your fork has
+    self.assertEqual(check_seam(os.path.join(BASEDIR, 'openpilot/selfdrive/modeld/modeld.py')), [])
+
+  def test_the_fallback(self):
+    # every hook your lines call, except attach()
+    hooks = ('should_run', 'status', 'reason', 'prepare', 'handed_over', 'state', 'shutdown_step', 'runtime',
+             'swap_events')
+    fallback = jetlink_adapter._NoJetlink('jetlink is missing')
+    self.assertEqual(check_fallback(fallback, hooks, link_on=jetlink_adapter.link_on), [])
 ```
 
-Install the guard in your `conftest.py`, so no test reaches the device's own
-params, and run every test that touches params under its own `OPENPILOT_PREFIX`:
+For your own tests, the same module has `FakeJoinedModel` (what `attach()`
+returns), `FakeSubMaster` (for `engaged()`), `RecordingLog` (for cloudlog) and
+`install_guard()`, which reports a test that reaches the device's own params.
 
-```python
-from jetlink.openpilot.testing import install_guard
+## Try it
 
-GUARD = install_guard()
+Do this parked, before a drive. Set up a computer or phone with its
+[guide](README.md#set-up), plug it in, and turn the setting on.
 
-@pytest.fixture(autouse=True)
-def no_machine_files():
-  GUARD.start()
-  yield
-  assert GUARD.stop() == []
-```
+1. Follow `/data/log/jetlink-owner.log` on the comma. It says when the host
+   connects and when the model is ready.
+2. Print the status. `phase` goes from `preparing` to `prepared`:
 
-`FakeJoinedModel` and `RecordingLog` in the same module stand in for the
-joining model and cloudlog in your modeld tests, and `FakeSubMaster` for the
-messages your `engaged()` reads.
+   ```bash
+   cd /data/openpilot && PYTHONPATH=$PWD /usr/local/venv/bin/python3 -c \
+     "from openpilot import jetlink_adapter as j; s = j.hooks().status(); print(s and s.phase, s)"
+   ```
+
+3. Turn the ignition on without engaging. `phase` becomes `active` and
+   `modelV2.big` turns true.
+4. Pull the cable. `modelV2` keeps coming, from the small model.
+5. Turn the setting off. ADB works again.
+
+`phase` says `unavailable` when the link cannot run, and `reason` says why.
+[Troubleshooting](troubleshooting.md) has the rest.
 
 ## Versions
 
-Pin a release tag. `API` in `jetlink/openpilot/__init__.py` changes only for a
-breaking change, and keeps the previous one working for one minor release, so
-you can move the pin, then the adapter. A hook added in a minor release is
-not in an older checkout, and calling it there raises: if your lines call
-one, pin that release or newer. Read the **Forks** group of the
-[CHANGELOG](../CHANGELOG.md) before you move the pin.
+Pin a release tag, and read the **Forks** group of the
+[changelog](../CHANGELOG.md) before you move it.
+
+- **The fork interface.** `API` in `jetlink/openpilot/__init__.py` changes only
+  when something in it breaks. Jetlink accepts 4 today. It still accepts 3, and
+  a coming minor release will not. An adapter with any other number leaves the
+  link off, and the offroad alert says so.
+- **New hooks.** One added in a minor release is not in an older checkout, and
+  calling it there raises. Pin the release that has it, or newer.
+- **The link itself.** The comma and the computer or phone must speak the same
+  version, or the comma stays on the small model. When a release changes it, the
+  changelog says to update both.
+
+### Update an older port
+
+If you added Jetlink from an earlier version of this page:
+
+1. Set `API = 4`. In a fork with sunnypilot's model manager, replace
+   `should_extend_catalog()` and `extend_catalog()` with `lists_big_models()`
+   and `big_catalog()`.
+2. Declare `JetlinkFetch`. If your adapter sets its own `KEYS`, set `fetch` too.
+3. If your adapter has a `small_reset()` for openpilot 1.0's buffer swap, remove
+   it. `Stock` does this from v0.12.0.
+4. Add `usb_host_connected()` to the chestnut test in modeld and in the UI.
+5. Add `camera_clients()` for the early warp.

@@ -8,7 +8,8 @@ docs/porting.md, the lines a fork copies, against the code they call. Each
 python snippet parses, and every name it takes from jetlink is there: the
 hooks it calls, what it overrides on Stock, what it reads off the status and
 the swap flags, what it imports, and the keywords it passes. The fork's own
-fallback answers every hook a link that never runs reaches, as Off does.
+fallback answers every hook a link that never runs reaches, as Off does. The
+API it declares is today's, and its links within the page land.
 """
 from __future__ import annotations
 
@@ -22,8 +23,9 @@ import textwrap
 from pathlib import Path
 from unittest import mock
 
-from jetlink.openpilot import SHUTDOWN_TIMEOUT, Flags, Status
-from jetlink.openpilot.hooks import Hooks, Off, SwapTracker
+from jetlink.openpilot import API, SHUTDOWN_TIMEOUT, Flags, Status, fetch
+from jetlink.openpilot.hooks import COMPATIBLE, Hooks, Off, SwapTracker
+from jetlink.openpilot.interface import Keys, Openpilot
 from jetlink.openpilot.stock import Stock
 from jetlink.openpilot.testing import check_fallback
 from tests.test_comma_payload import PAYLOAD
@@ -194,8 +196,43 @@ def test_the_shutdown_cap_is_the_timeout_and_five_seconds():
 def test_its_keys_are_stocks():
   declared = re.findall(r'^\s+\{"(\w+)", \{', TEXT, re.M)
   keys = Stock.KEYS
-  assert {keys.link, keys.progress, keys.spec, keys.charge_phone} <= set(declared)
+  assert {keys.link, keys.progress, keys.spec, keys.charge_phone, keys.fetch} <= set(declared)
   assert keys.offroad not in declared   # openpilot's own
+
+
+def test_its_api_is_todays():
+  # an older one still parses, and still runs until COMPATIBLE drops it
+  assert [int(n) for n in re.findall(r'^API = (\d+)', TEXT, re.M)] == [API]
+  assert {int(n) for n in re.findall(r'\baccepts (\d+)', TEXT)} == COMPATIBLE
+
+
+def test_what_it_says_to_override_is_there():
+  table = TEXT.split('### What to override')[1].split('###')[0]
+  cells = [row.split('|')[1] for row in table.splitlines() if row.startswith('| `')]
+  names = {name for cell in cells for name in re.findall(r'`(\w+)', cell)}
+  assert len(names) >= 10
+  assert [n for n in names if not hasattr(Stock, n) and not hasattr(Openpilot, n)] == []
+
+
+def test_the_model_lists_keys_and_the_fetch_records_states_are_there():
+  listed = re.findall(r'^- `(\w+)`: the param', TEXT, re.M)
+  assert listed
+  assert set(listed) <= set(Keys.__dataclass_fields__)
+  for state in (fetch.DOWNLOADING, fetch.VERIFYING, fetch.RETRYING, fetch.OFFLINE, fetch.FAILED):
+    assert f'`{state}`' in TEXT, state
+
+
+def test_its_links_land():
+  anchors = {re.sub(r'[^\w\- ]', '', h.lower()).replace(' ', '-') for h in re.findall(r'^#+ (.+)$', TEXT, re.M)}
+  # the changelog and the link protocol page link to these
+  assert {'the-adapter-module', 'the-early-warp'} <= anchors
+  for target in re.findall(r'\]\(([^)]+)\)', TEXT):
+    path, _, anchor = target.partition('#')
+    if '://' in target:
+      continue
+    assert not path or (DOC.parent / path).is_file(), target
+    if not path:
+      assert anchor in anchors, target
 
 
 def test_it_names_the_payload():
