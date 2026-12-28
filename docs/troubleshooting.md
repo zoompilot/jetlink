@@ -6,7 +6,7 @@ on the small model. Investigate the connection while offroad.
 | Symptom | First step | If it continues |
 | --- | --- | --- |
 | No **Jetlink** setting | Older builds call it **Accelerator Link**. Check **Settings > Software** for the `main` branch. | Follow your [setup guide](README.md#set-up). |
-| Waiting for comma; icon never pulses | Check Jetlink is running and the comma's **Jetlink** setting is **USB** (**iOS** for iPhone or iPad). | Try another USB 3 data cable. Use a USB-A port on Jetson or Linux PC, and a powered hub for a phone. |
+| Waiting for comma; icon never pulses | Check Jetlink is running and the comma's **Jetlink** setting is **USB** (**iOS** for iPhone or iPad). | Try another USB 3 data cable. Use a USB-A port on a Jetson or PC, and a powered hub for a phone. |
 | Pulsing icon | Wait while the model downloads and prepares. | Check internet access and [logs](#get-help). |
 | Dimmed green icon | Disengage cruise and lateral control fully to let the model switch. | Wait for **Big Model Active**, then engage again. See [daily use](using-jetlink.md#what-to-expect-when-driving). |
 | Orange icon or setup alert | Read the alert and check internet access. | Set **Jetlink** to **Off**, then back to **USB** or **iOS**. |
@@ -16,7 +16,7 @@ on the small model. Investigate the connection while offroad.
 | Small model only after an update | Check the release notes for a protocol change. | [Update both the comma and Jetlink](releasing.md) if required. |
 
 Platform-specific help: [Jetson](jetson.md#troubleshooting),
-[Mac](macos-app.md#troubleshooting), [Linux PC](linux-pc.md#troubleshooting),
+[Mac](macos-app.md#troubleshooting), [Linux PC](linux-pc.md#troubleshooting), [Windows](windows-app.md#troubleshooting),
 [iPhone and iPad](iphone-app.md#troubleshooting), [Android](android-app.md#troubleshooting).
 
 ## Get help
@@ -28,6 +28,7 @@ and when the problem happened.
 | --- | --- |
 | Jetson or Linux PC | Copy `jetlink status` output and relevant lines from `jetlink logs`. Installer log: `/var/log/jetlink-install.log`. |
 | Mac | Open **Logs** in Jetlink. File: `~/Library/Logs/Jetlink/server.log`. |
+| Windows | Open **Logs** in Jetlink. File: `%LOCALAPPDATA%\jetlink\logs\jetlink.log`. |
 | iPhone, iPad, or Android | Open **Settings > Help > Logs** and use the share button. |
 
 <details>

@@ -3,7 +3,7 @@
 ## Start
 
 Keep the computer powered, awake, and connected to the comma over USB.
-On Mac, open Jetlink; closing its window keeps it running, quitting stops it.
+On Mac or Windows, open Jetlink; closing its window keeps it running, quitting stops it.
 On iPhone or iPad, keep Jetlink on screen and the device unlocked.
 On Android, Jetlink keeps running while its notification shows.
 

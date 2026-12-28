@@ -4,6 +4,8 @@ __pycache__/
 .pytest_cache/
 build/
 dist/
+/windows/*/bin/
+/windows/*/obj/
 *.plan
 *.onnx
 

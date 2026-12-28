@@ -123,8 +123,8 @@ bench tools). There is one version: update the comma and Jetlink together.
   pad byte when a message's length is an exact multiple of 512 bytes (the
   USB 2 packet, which divides USB 3's), so a client speaks to every transport
   the same way and a link that fell back to USB 2 still ends every message.
-- **Host reads.** Every USB host (usbfs on Linux and Android, IOKit on a Mac)
-  keeps 32 reads of 16 KB posted on the comma's pipe, so a whole request
+- **Host reads.** Every USB host (usbfs on Linux and Android, IOKit on a Mac,
+  WinUSB on Windows) keeps 32 reads of 16 KB posted on the comma's pipe, so a whole request
   streams without the server asking for the next piece, and hands the bytes
   over in the order the reads were posted. Since each message ends on the
   16 KB grid, a read never holds the end of one message while it waits for
@@ -143,7 +143,7 @@ settings):
 
 | Setting | For | Gadget |
 | --- | --- | --- |
-| **USB** | Jetson, Mac, Linux PC, Android | Plain: one vendor-specific interface, one bulk endpoint pair, opened through usbfs on Linux (IOKit on the Mac; usbfs on the descriptor Android's USB host API hands the app). No network interface. |
+| **USB** | Jetson, Mac, PC, Android | Plain: one vendor-specific interface, one bulk endpoint pair, opened through usbfs on Linux (IOKit on the Mac; WinUSB on Windows, bound by the gadget's Microsoft OS descriptors; usbfs on the descriptor Android's USB host API hands the app). No network interface. |
 | **iOS** | iPhone | Composite: interface 0 is the same vendor interface (never used on iOS), then a CDC-NCM network interface, since iOS gives apps no vendor USB access but drives USB network adapters itself. |
 
 - iOS network: the comma is `192.168.60.1` and runs DHCP; the phone gets a

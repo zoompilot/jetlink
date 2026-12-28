@@ -348,7 +348,7 @@ same network as the Jetson or PC: the status, the setup and the models.
 
 `jetlink-server` is the one server on every platform: the service on a Jetson
 or PC, a Mac's server in a terminal ([from a terminal](platforms.md#from-a-terminal)),
-and the server inside the Mac, iPhone and Android apps.
+and the server inside the Mac, iPhone, Android and Windows apps.
 `jetlink-server <command> --help` lists each command's options.
 
 | Command | Does |

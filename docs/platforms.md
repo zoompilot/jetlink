@@ -62,7 +62,10 @@ and prints the folder to pass as `--litert-libs`.
 
 ## Windows (NVIDIA GPU)
 
-Untested. Run the Linux installer in Ubuntu 22.04 or 24.04 on WSL2:
+Use the [Windows app](windows-app.md). To build it, see
+[its developer page](../windows/README.md).
+
+Or, untested, run the Linux installer in Ubuntu 22.04 or 24.04 on WSL2:
 
 1. Update the NVIDIA driver in Windows to 580 or newer. Never install one
    inside WSL.
