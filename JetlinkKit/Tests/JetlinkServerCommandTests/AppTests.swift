@@ -17,7 +17,12 @@
       process.arguments = ["app"] + arguments
       process.standardInput = input
       process.standardOutput = output
-      process.standardError = FileHandle.nullDevice
+      // Not FileHandle.nullDevice, which Foundation does not let a Windows process inherit.
+      #if os(Windows)
+        process.standardError = FileHandle(forWritingAtPath: "NUL")
+      #else
+        process.standardError = FileHandle.nullDevice
+      #endif
       try process.run()
       return (process, input.fileHandleForWriting, output)
     }
@@ -49,6 +54,8 @@
       input.write(Data("clear-error\n".utf8))
       _ = try window { $0["error"] == nil }
       try input.close()
+      // The last window is more than a Windows pipe holds: unread, it would keep the server.
+      _ = output.fileHandleForReading.readDataToEndOfFile()
       process.waitUntilExit()
       #expect(process.terminationReason == .exit && process.terminationStatus == 0)
     }
