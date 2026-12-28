@@ -14,5 +14,8 @@ public sealed partial class ToneIcon : UserControl
     Disc.Visibility = Ring.IsActive ? Visibility.Collapsed : Visibility.Visible;
     var kind = tone switch { "good" => "Success", "warning" => "Caution", "bad" => "Critical", _ => "Informational" };
     Disc.Style = (Style)Application.Current.Resources[$"{kind}IconInfoBadgeStyle"];
+    // Three dots for the neutral tone: Windows' "i" is lost in a disc this size.
+    if (kind == "Informational") { Disc.IconSource = new FontIconSource { Glyph = "\uE712" }; }
+    else { Disc.ClearValue(InfoBadge.IconSourceProperty); }
   }
 }
