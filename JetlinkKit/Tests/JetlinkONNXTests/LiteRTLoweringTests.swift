@@ -456,11 +456,12 @@ import Testing
   /// Where(Not(mask), -inf, scores) before a Softmax, an attention mask: a
   /// multiply and an add with a finite fill, no BOOL tensor left, and the
   /// masked probabilities still exactly 0.
-  @Test func attentionMasksBecomeArithmetic() throws {
+  @Test(arguments: [[Int64(1), 1, 3, 3], [3, 3]])
+  func attentionMasksBecomeArithmetic(_ mask: [Int64]) throws {
     let causal = (0..<9).map { $0 / 3 >= $0 % 3 }
     var g = OnnxGraphBuilder()
     g.input("scores", Self.f32, [1, 2, 3, 3])
-    g.bool("mask", [1, 1, 3, 3], causal)
+    g.bool("mask", mask, causal)
     g.fp16("ninf", [], [-.infinity])
     g.node("Not", ["mask"], ["masked"])
     g.node("Where", ["masked", "ninf", "scores"], ["filled"])
