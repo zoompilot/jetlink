@@ -17,7 +17,7 @@ public sealed partial class ModelCard : UserControl
     this.model = model;
     SectionTitle.Show(title);
     Title.Text = model.Name;
-    Tags.Text = string.Concat(model.Tags.Select(tag => "   " + tag));
+    Tags.Text = "  " + string.Join("   ", model.Tags);  // after the space the line break gives
     Facts.Text = model.Detail;
     WorkBar.Show(WorkText, model.Progress);
     State.Show(model.Badge);

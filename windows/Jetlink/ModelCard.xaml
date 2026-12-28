@@ -11,10 +11,8 @@
       <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="12">
         <StackPanel VerticalAlignment="Center" Spacing="2">
           <TextBlock Style="{StaticResource BodyTextBlockStyle}">
-            <Run x:Name="Title" /><Run
-                x:Name="Tags"
-                FontSize="12"
-                Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+            <Run x:Name="Title" />
+            <Run x:Name="Tags" FontSize="12" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
           </TextBlock>
           <TextBlock x:Name="Facts" Style="{StaticResource Caption}" />
           <ProgressBar x:Name="WorkBar" Margin="0,6,0,2" Maximum="1" AutomationProperties.LabeledBy="{x:Bind WorkText}" />
