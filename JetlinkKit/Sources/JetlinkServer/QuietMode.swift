@@ -128,10 +128,23 @@ final class QuietRun {
     guard frames > QuietRun.settling else { return }
     recent = (recent << 1 | (Double(totalUs) / 1000 > QuietTuner.slowest ? 1 : 0)) & (1 << QuietRun.window - 1)
     guard recent.nonzeroBitCount >= QuietRun.late else { return }
+    endForDrive("\(QuietRun.late) late frames in 2 s")
+  }
+
+  /// The comma stopped using the model because it was behind. It times the
+  /// whole frame, link and all, and in a client's first second hands back on
+  /// one late frame, which `served` does not count: a join that failed so
+  /// would fail the same way again.
+  func handedBack() {
+    guard tune != .fullSpeed, !fellBehind else { return }
+    endForDrive("the comma fell behind")
+  }
+
+  private func endForDrive(_ why: String) {
     fellBehind = true
     // not waited for: a frame is
     apply(.fullSpeed, wait: false)
-    log.warning("quiet: \(QuietRun.late) late frames in 2 s, so the GPU is at full speed for the rest of this drive")
+    log.warning("quiet: \(why), so the GPU is at full speed for the rest of this drive")
   }
 
   /// The model is gone: its clock is not the next one's.

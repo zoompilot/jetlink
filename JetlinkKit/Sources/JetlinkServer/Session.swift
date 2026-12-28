@@ -649,7 +649,8 @@ final class Session: @unchecked Sendable {
 
   /// The comma says why it stops using the link, and what it measured over
   /// it: the whole frame as modeld waited on it, which this end never sees.
-  /// Logged next to this session's own numbers; nothing is sent back.
+  /// Logged next to this session's own numbers; nothing is sent back. One that
+  /// was behind ends Quiet Mode's part in the drive.
   private func onLeave(_ message: Message) {
     let d = JSONLine.decode(message.payload) ?? [:]
     let reason: String
@@ -680,6 +681,11 @@ final class Session: @unchecked Sendable {
     }
     log.warning(line)
     if let summary { log.info("this session served \(summary)") }
+    if d["reason"] as? String == LeaveReason.behind.rawValue {
+      host.lock.lock()
+      host.loaded?.quiet?.handedBack()
+      host.lock.unlock()
+    }
   }
 
   private func onState(_ message: Message) throws {
