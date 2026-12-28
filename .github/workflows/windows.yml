@@ -103,6 +103,13 @@ jobs:
           cp "$bin/jetlink-server.exe" "$(cygpath -u "$LOCALAPPDATA")/Programs/Swift/Runtimes/$SWIFT_VERSION/usr/bin"/*.dll server/bin/
           sed -n "s/^__version__ = '\(.*\)'$/\1/p" jetlink/__init__.py > server/VERSION
 
+      - name: Have it open paths as UTF-8
+        shell: pwsh
+        run: |
+          $mt = Get-Item "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\mt.exe" | Select-Object -Last 1
+          & $mt -nologo -manifest windows\jetlink-server.manifest '-outputresource:server\bin\jetlink-server.exe;#1'
+          if ($LASTEXITCODE -ne 0) { throw "mt.exe ended with $LASTEXITCODE" }
+
       - name: Try it with nothing but Windows on the path
         run: |
           export PATH=/c/Windows/System32:/usr/bin
@@ -114,6 +121,15 @@ jobs:
           # LiteRT from the folder the installer packs, and never the renderer unasked
           if server/bin/jetlink-server.exe backends --backend litert; then exit 1; fi
           JETLINK_LITERT_SOFTWARE_GPU=1 server/bin/jetlink-server.exe backends --backend litert
+
+      - name: Prepare a model for a user whose name is not in English
+        run: |
+          home="$RUNNER_TEMP/José Зоя"
+          mkdir -p "$home"
+          cp -r server "$home/server"
+          JETLINK_LITERT_SOFTWARE_GPU=1 "$home/server/bin/jetlink-server.exe" backends --backend litert
+          "$home/server/bin/jetlink-server.exe" build JetlinkKit/Tests/JetlinkONNXTests/Fixtures/stateful.onnx --backend litert --device cpu --cache "$home/cache"
+          rm -r "$home"
 
       - name: Upload the server
         uses: actions/upload-artifact@v7
