@@ -1,6 +1,7 @@
 # The Windows app: its server, the app around it and their tests, pictures of
 # it in every state, and the installer. ci.yml and release.yml call it. The
-# runners have no GPU, so TensorRT is only compiled and asked to say so.
+# runners have no GPU, so TensorRT is only compiled and asked to say so, and
+# LiteRT runs on Windows' own Direct3D renderer.
 name: Windows app
 
 on:
@@ -13,6 +14,15 @@ env:
   # Pinned's onnxruntime, which the tests run on, from Microsoft's NuGet package
   ORT_VERSION: "1.29.0"
   ORT_SHA256: 4557021fec4da3924e2e12ff44b1cc50b176de0d2c5c7daa89ab11c208b3a454
+  # LiteRT for AMD and Intel graphics cards, from Google's wheel
+  LITERT_WHEEL: https://files.pythonhosted.org/packages/56/96/1d853fcc648fe2fbcd83b4cd9ba7bb69adc5adfc886f2515bb79a4126e7f/ai_edge_litert-2.5.0-cp314-cp314-win_amd64.whl
+  LITERT_SHA256: 5f10bf78e3f8e66bc5302e8d904e2328910c4736b07cc1e09caca884b6e31aba
+  # Microsoft's shader compiler, which it needs for fp16
+  DXC_ZIP: https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.10.2611/dxc_2026_11_26.zip
+  DXC_SHA256: c3a3a2ae487b80907671eb2b141749a875fe316f50de228d1bf20eb96374f113
+  # Windows' Direct3D renderer, for the tests: Server 2022's own gets fp16 wrong
+  WARP_VERSION: 1.0.23
+  WARP_SHA256: 700769c2beeea43561f0a0e4337532fbd712be37db8a005ab72f17823f34f3f5
 
 defaults:
   run:
@@ -61,6 +71,22 @@ jobs:
           echo "ORT=$(cygpath -m "$ort")" >> "$GITHUB_ENV"
           echo "TRT_HEADERS=$(cygpath -m "$trt")" >> "$GITHUB_ENV"
 
+      - name: Fetch LiteRT and its shader compiler
+        run: |
+          litert=server/lib/litert
+          mkdir -p "$litert" fetched
+          curl -fsSL --retry 3 -o fetched/litert.zip "$LITERT_WHEEL"
+          curl -fsSL --retry 3 -o fetched/dxc.zip "$DXC_ZIP"
+          printf '%s\n' "$LITERT_SHA256  fetched/litert.zip" "$DXC_SHA256  fetched/dxc.zip" | sha256sum -c -
+          for zip in litert dxc; do
+            mkdir "fetched/$zip"
+            /c/Windows/System32/tar.exe -xf "fetched/$zip.zip" -C "fetched/$zip"
+          done
+          cp fetched/litert/ai_edge_litert/{libLiteRt,libLiteRtWebGpuAccelerator}.dll fetched/dxc/bin/x64/{dxcompiler,dxil}.dll "$litert/"
+          cp JetlinkKit/Sources/CLiteRt/vendor/LICENSE "$litert/LICENSE-LiteRT.txt"
+          for licence in fetched/dxc/LICEN[CS]E*; do cp "$licence" "$litert/$(basename "$licence" .txt)-DXC.txt"; done
+          ls -l "$litert"
+
       - name: Cache the tests' build
         uses: actions/cache@v6
         with:
@@ -85,6 +111,9 @@ jobs:
           if server/bin/jetlink-server.exe backends --backend trt > trt.txt; then exit 1; fi
           cat trt.txt
           grep -F 'no CUDA driver: nvcuda.dll' trt.txt
+          # LiteRT from the folder the installer packs, and never the renderer unasked
+          if server/bin/jetlink-server.exe backends --backend litert; then exit 1; fi
+          JETLINK_LITERT_SOFTWARE_GPU=1 server/bin/jetlink-server.exe backends --backend litert
 
       - name: Upload the server
         uses: actions/upload-artifact@v7
@@ -102,6 +131,10 @@ jobs:
           bin="$(swift build --package-path JetlinkKit --show-bin-path | tr '\\' /)"
           # beside the program: System32 has an older one of Windows' own
           cp "$ORT/onnxruntime.dll" "$bin/"
+          curl -fsSL --retry 3 -o fetched/warp.zip "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/$WARP_VERSION/microsoft.direct3d.warp.$WARP_VERSION.nupkg"
+          echo "$WARP_SHA256  fetched/warp.zip" | sha256sum -c -
+          /c/Windows/System32/tar.exe -xOf fetched/warp.zip build/native/bin/x64/d3d10warp.dll > "$bin/d3d10warp.dll"
+          export JETLINK_LITERT_DIR="$(cygpath -m "$PWD/server/lib/litert")" JETLINK_LITERT_SOFTWARE_GPU=1
           JETLINK_SERVER_BIN="$bin/jetlink-server.exe" swift test --package-path JetlinkKit --skip-build -Xcc -I"$ORT/include"
 
   app:
@@ -185,7 +218,9 @@ jobs:
           windows\screenshots.ps1 "$app\Jetlink.exe" pictures -Installed
           $log = Get-Content "$env:LOCALAPPDATA\jetlink\logs\jetlink.log"
           $log
-          if (-not ($log -match 'cannot serve: .*nvcuda.dll')) { throw 'the app did not run its server' }
+          foreach ($line in 'not using trt: .*nvcuda.dll', 'cannot serve: ', 'LiteRT''s GPU: ') {
+            if (-not ($log -match $line)) { throw "the log does not say $line" }
+          }
           $jetlink = Start-Process "$app\Jetlink.exe" -PassThru
           Start-Sleep 5
           Start-Process "$app\unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait

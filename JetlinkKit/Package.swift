@@ -95,7 +95,7 @@ let package = Package(
         .linkedLibrary("c++", .when(platforms: apple)),
         .linkedLibrary("dl", .when(platforms: linux)),
       ]),
-    // LiteRT's C API, its 2.2.0 headers in vendor/, which 2.4.2 only adds to.
+    // LiteRT's C API, its 2.2.0 headers in vendor/, which later ones only add to.
     // Its GL types stay opaque:
     // nothing here touches OpenGL, and Android's EGL headers are not needed.
     .target(
@@ -103,7 +103,7 @@ let package = Package(
       dependencies: [cwin32],
       exclude: ["vendor/LICENSE", "vendor/SOURCE.txt"],
       cSettings: [.headerSearchPath("vendor"), .define("LITERT_DISABLE_OPENGL_SUPPORT")],
-      linkerSettings: [.linkedLibrary("dl", .when(platforms: linux))]),
+      linkerSettings: [.linkedLibrary("dl", .when(platforms: linux)), .linkedLibrary("dxgi", .when(platforms: windows))]),
     // usbdevfs's ioctls, which are macros Swift cannot import.
     .target(name: "CUsbfs"),
     // Windows' USB; it compiles to nothing elsewhere.

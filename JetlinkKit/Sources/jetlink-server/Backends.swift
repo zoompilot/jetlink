@@ -22,7 +22,7 @@
   struct BackendArguments: ParsableArguments {
     @Option(
       help:
-        "auto, trt, ort or litert. auto takes TensorRT where it loads, then on Linux LiteRT on a Vulkan GPU, else onnxruntime; a named one that cannot run here is an error."
+        "auto, trt, ort or litert. auto takes TensorRT where it loads, then on a PC LiteRT on any other GPU, else onnxruntime, which Windows leaves out; a named one that cannot run here is an error."
     )
     var backend = BackendName.auto
     @Option(
@@ -43,7 +43,7 @@
     var noNativeCoreML = false
     @Option(
       help: ArgumentHelp(
-        "LiteRT's libraries, libLiteRt and its GPU accelerator (the ai-edge-litert 2.2.0 wheel's). Default: $JETLINK_LITERT_DIR, else lib/litert beside bin/ when it is there.",
+        "LiteRT's libraries, libLiteRt and its GPU accelerator (the ai-edge-litert wheel's). Default: $JETLINK_LITERT_DIR, else lib/litert beside bin/ when it is there.",
         valueName: "dir"))
     var litertLibs: String?
 
@@ -127,16 +127,24 @@
     }
 
     /// LiteRT on the GPU or the CPU, its libraries in `litertLibs` (the
-    /// ai-edge-litert wheel's). On a Linux PC the GPU is Vulkan's, through
-    /// WebGPU: an AMD or Intel GPU's way to drive. On a Mac, a way to try what
-    /// the Android app runs on a phone without a Snapdragon.
+    /// ai-edge-litert wheel's). On a PC the GPU is WebGPU's, through Vulkan
+    /// on Linux and Direct3D on Windows: an AMD or Intel GPU's way to drive.
+    /// On a Mac, a way to try what the Android app runs on a phone without a
+    /// Snapdragon.
     func litert() throws -> any EngineBackend {
       let name = device ?? LiteRtProfile.gpu.rawValue
       guard let profile = LiteRtProfile(rawValue: name) else {
         throw HostError.invalid("LiteRT has no device \(name): \(LiteRtProfile.allCases.map(\.rawValue).joined(separator: " or "))")
       }
       var vulkan: VulkanGPU?
-      #if os(Linux)
+      var directX: DirectXGPU?
+      #if os(Windows)
+        if profile == .gpu {
+          let gpu = try DirectXGPU.forLiteRT()
+          ServerLog(category: "litert").info("LiteRT's GPU: \(gpu.summary)")
+          directX = gpu
+        }
+      #elseif os(Linux)
         if profile == .gpu {
           // Checked before Vulkan is asked, so `auto` on a Jetson or an
           // NVIDIA PC without LiteRT loads no Vulkan driver.
@@ -151,7 +159,8 @@
         }
       #endif
       let backend = LiteRtBackend(
-        profile: profile, preparer: ONNXPreparer(), libraries: litertLibs.map { URL(fileURLWithPath: $0, isDirectory: true) }, vulkan: vulkan)
+        profile: profile, preparer: ONNXPreparer(), libraries: litertLibs.map { URL(fileURLWithPath: $0, isDirectory: true) }, vulkan: vulkan,
+        directX: directX)
       try backend.open()
       return backend
     }
@@ -170,8 +179,11 @@
     /// What `auto` tries, in order: TensorRT; on Linux LiteRT on a Vulkan
     /// GPU, an AMD or Intel PC's; then onnxruntime, the CPU on Linux. LiteRT
     /// only on its default device, the GPU: a --device names one backend's.
+    /// On Windows LiteRT is last: the CPU is too slow to drive on.
     var autoOrder: [BackendName] {
-      #if os(Linux)
+      #if os(Windows)
+        [.trt, .litert]
+      #elseif os(Linux)
         device == nil ? [.trt, .litert, .ort] : [.trt, .ort]
       #else
         [.trt, .ort]
@@ -243,8 +255,8 @@
               line += ", libraries in \(URL(fileURLWithPath: trt.library).deletingLastPathComponent().path)"
             }
           #endif
-          if let gpu = (backend as? LiteRtBackend)?.vulkan {
-            line += " (\(gpu.summary))"
+          if let litert = backend as? LiteRtBackend, let gpu = litert.vulkan?.summary ?? litert.directX?.summary {
+            line += " (\(gpu))"
           }
           print(line)
           usable = true

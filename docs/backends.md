@@ -11,18 +11,22 @@ GPU, ONNX Runtime everywhere else. Setup:
 | Backend | Where | Prepared files | Runtime |
 | --- | --- | --- | --- |
 | `trt` | Jetson, NVIDIA PC | `.plan` | TensorRT 10 on a Jetson (10.16 on JetPack 7.2, 10.3 on 6.2), JetPack's own; 11.3.0.99 on a PC, the installer's copy in `/opt/jetlink/tensorrt`, or in the app's folder on Windows (`--tensorrt-libs`). Loaded at run time |
-| `litert` | Linux PC with an AMD or Intel GPU (Vulkan); Android phones without a Snapdragon | `.litertcache/` | LiteRT 2.2.0 on Linux, 2.4.2 on Android: on Linux the `ai-edge-litert` wheel's libraries, the installer's copy in `/opt/jetlink/litert/2.2.0` (`--litert-libs`); the whole graph on the GPU in fp16 through its WebGPU accelerator (Dawn) on Vulkan |
+| `litert` | Linux or Windows PC with an AMD or Intel GPU; Android phones without a Snapdragon | `.litertcache/` | LiteRT 2.2.0 on Linux, 2.5.0 on Windows, 2.4.2 on Android: on a PC the `ai-edge-litert` wheel's libraries, the installer's copy in `/opt/jetlink/litert/2.2.0`, or in the app's folder on Windows (`--litert-libs`); the whole graph on the GPU in fp16 through its WebGPU accelerator (Dawn), on Vulkan or Direct3D 12 |
 | `ort` | Mac, iPhone and iPad (CoreML); Android (QNN); Linux without a GPU (CPU) | `.ortcache/` | ONNX Runtime 1.29.0 |
 
-- `--backend auto`: TensorRT if it loads; on Linux then LiteRT on a Vulkan
-  GPU; else ONNX Runtime. The installed service asks for `trt` (`litert` on
-  an AMD or Intel GPU), so a computer without it fails loudly instead of
-  serving from the CPU.
+- `--backend auto`: TensorRT if it loads; on a PC then LiteRT on any other
+  GPU; else ONNX Runtime, except on Windows. The installed service asks for
+  `trt` (`litert` on an AMD or Intel GPU), so a computer without it fails
+  loudly instead of serving from the CPU.
 - LiteRT on Linux picks its GPU from what Vulkan lists: a card before an
   integrated GPU, never Mesa's CPU renderer (llvmpipe), unless
   `MESA_VK_DEVICE_SELECT` already names one. Its prepared files are named for
   the GPU and its driver's pipeline cache, so another card or a driver update
   prepares the model again.
+- LiteRT on Windows takes the first GPU of Windows' own ranking, never its CPU
+  renderer (WARP). The files are named for the GPU and its driver. Direct3D's
+  `tanh` can stray outside -1...1 for a large input, so there the conversion
+  writes tanh, and the GELU made of it, with a sigmoid.
 - Prepared files are cached per runtime version and device. A TensorRT plan
   that no longer loads (after a TensorRT update) is prepared again, once.
 - Options: [the server command](installation-reference.md#the-server-command).
@@ -91,6 +95,7 @@ The NPU compiles with QNN's advanced activation fusion off, through a small wrap
 | Linux with NVIDIA GPU | TensorRT 11.3 | usbfs; `scripts/99-jetlink-host.rules` without root | NVML | `--sleep-after` needs `/sys/power`; USB wake depends on hardware |
 | Linux with AMD or Intel GPU (new) | LiteRT 2.2.0 on Vulkan (Mesa's RADV, ANV) | usbfs; `scripts/99-jetlink-host.rules` without root | sysfs of amdgpu, xe or i915 | As NVIDIA |
 | Windows with NVIDIA GPU (experimental) | TensorRT 11.3 | WinUSB, which Windows binds from the comma's descriptors | Not available | The app keeps the PC awake while a comma is connected |
+| Windows with AMD or Intel GPU (experimental) | LiteRT 2.5.0 on Direct3D 12 | As NVIDIA | Not available | As NVIDIA |
 | macOS with Apple silicon | ONNX Runtime with CoreML on the Neural Engine and GPU | IOKit; a USB 3 USB-C cable | Not available | The app prevents idle sleep on power |
 | iPhone and iPad | ONNX Runtime with CoreML | TCP over the comma's USB network interface | Not available | Keep the app on screen |
 | Android with Snapdragon | ONNX Runtime with QNN on the NPU and GPU | USB host through a hub; usbfs on the app's descriptor | Not available | A foreground service keeps it serving |
@@ -122,7 +127,7 @@ reliability. [Full measurements and test conditions](mac-performance.md).
 
 ## Hardware limitations
 
-- Windows on Arm, and AMD and Intel GPUs on Windows, are unsupported.
+- Windows on Arm is unsupported.
 - Mac: a USB 3 USB-C cable; the comma holds its port as the device, so the
   Mac is the USB host.
 - Keep laptops powered and awake. Sustained GPU use can throttle thermally;

@@ -82,10 +82,7 @@
       "stopped": { window(.stopped, events: []) },
       "failed": {
         window(
-          .failed(
-            "The big model needs an NVIDIA graphics card, its driver, and TensorRT, which Jetlink's installer downloads. (no CUDA driver: "
-              + "nvcuda.dll was not found)"
-          ),
+          .failed("The big model needs an NVIDIA, AMD or Intel graphics card and its maker's driver. Logs says what was tried."),
           events: [])
       },
       "waiting": { window(events: [.catalog(catalog()), .inventory(PreviewData.emptyInventory)]) },
@@ -113,6 +110,16 @@
       let url = SourceTree.root().appending(path: "windows/Demo/\(name).json")
       if ProcessInfo.processInfo.environment["JETLINK_WRITE_FIXTURES"] == "1" { try data.write(to: url) }
       #expect(String(decoding: data, as: UTF8.self) == (try String(contentsOf: url, encoding: .utf8)))
+    }
+
+    @Test(arguments: [
+      ("trt", "11.3.0", "NVIDIA_GeForce_RTX_5070-sm120", "TensorRT 11.3.0 on NVIDIA GeForce RTX 5070"),
+      ("litert", "2.5.0", "gpu-AMD_Radeon_RX_7800_XT_32.0.12033.1030", "LiteRT 2.5.0 on AMD Radeon RX 7800 XT"),
+    ])
+    func theRuntimeNamesTheCard(_ backend: String, _ version: String, _ device: String, _ line: String) {
+      let state = ServerViewState()
+      state.apply(.server(ServerEvent(state: "serving", detail: "", backend: backend, runtimeVersion: version, device: device)))
+      #expect(WindowState(run: .serving, trouble: nil, state: state, models: Self.models()).runtime == line)
     }
 
     @Test func takingTheModelFromAConnectedCommaIsAskedFirst() throws {

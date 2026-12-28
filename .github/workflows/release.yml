@@ -557,7 +557,7 @@ jobs:
             printf 'Mac (Apple silicon): [%s](https://github.com/%s/releases/download/%s/%s)\n\n' "$MAC" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$MAC"
             printf 'iPhone and iPad:\n\n[![Available on TestFlight](https://zoompilot.ai/jetlink/assets/testflight-badge.svg)](https://testflight.apple.com/join/DAsYk5sP)\n\n'
             printf 'Android 12 or later: [%s](https://github.com/%s/releases/download/%s/%s) ([how to install](https://github.com/%s/blob/%s/docs/android-app.md#install))\n\n' "$APK" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$APK" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
-            printf 'Windows 11 with an NVIDIA GPU: [%s](https://github.com/%s/releases/download/%s/%s) ([how to install](https://github.com/%s/blob/%s/docs/windows-app.md#1-install-jetlink))\n\n' "$EXE" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$EXE" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
+            printf 'Windows 11 with an NVIDIA, AMD or Intel GPU: [%s](https://github.com/%s/releases/download/%s/%s) ([how to install](https://github.com/%s/blob/%s/docs/windows-app.md#1-install-jetlink))\n\n' "$EXE" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$EXE" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
             printf 'Jetson or Linux PC:\n\n'
             printf '```bash\ncurl -fsSL https://raw.githubusercontent.com/zoompilot/jetlink/main/install.sh | bash\n```\n\n'
             printf 'It picks the server build: `jetlink-server-%s-linux-aarch64` for a Jetson (`-linux-aarch64-trt11` on JetPack 7.2.2), `-linux-x86_64` for a PC.\n\n' "$VERSION"

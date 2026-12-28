@@ -69,7 +69,7 @@ struct VulkanGPUTests {
     #expect(set.isEmpty, "the user's choice stands")
 
     set = [:]
-    let software = try VulkanGPU.forLiteRT(list: { [Self.llvmpipe] }, environment: ["JETLINK_LITERT_SOFTWARE_VULKAN": "1"]) { set[$0] = $1 }
+    let software = try VulkanGPU.forLiteRT(list: { [Self.llvmpipe] }, environment: ["JETLINK_LITERT_SOFTWARE_GPU": "1"]) { set[$0] = $1 }
     #expect(software == Self.llvmpipe && set.isEmpty, "llvmpipe for the tests, and nothing to pin")
   }
 
@@ -94,7 +94,7 @@ struct VulkanGPUTests {
 
   #if os(Linux)
     /// The probe against a real Vulkan: CI's Mesa llvmpipe, where the job
-    /// sets JETLINK_LITERT_SOFTWARE_VULKAN. Reads what the struct layout
+    /// sets JETLINK_LITERT_SOFTWARE_GPU. Reads what the struct layout
     /// gets right: a name, Mesa's vendor ID, the CPU type.
     @Test("The probe lists Mesa's llvmpipe as a CPU renderer", .enabled(if: !(ProcessInfo.processInfo.environment[VulkanGPU.softwareVariable] ?? "").isEmpty))
     func realVulkan() throws {

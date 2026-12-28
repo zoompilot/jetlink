@@ -163,8 +163,9 @@ extension WindowState {
 
     runtime = state.server.flatMap { server in
       guard let backend = server.backend, let version = server.runtimeVersion, let device = server.device else { return nil }
-      // the tag's compute capability is for file names
-      let gpu = device.replacingOccurrences(of: #"-sm\d+$"#, with: "", options: .regularExpression).replacingOccurrences(of: "_", with: " ")
+      // the tag's profile, compute capability and driver are for file names
+      let extras = #"^gpu-|-sm\d+$|_\d+(\.\d+){3}$"#
+      let gpu = device.replacingOccurrences(of: extras, with: "", options: .regularExpression).replacingOccurrences(of: "_", with: " ")
       return "\(ModelFormatting.backendName(backend)) \(version) on \(gpu)"
     }
     frames = connected ? state.stats.map(Frames.init) : nil

@@ -58,11 +58,18 @@ static void dl_fail(const char *what, DWORD code) {
 }
 
 void *dlopen(const char *path, int mode) {
-  (void)mode;
   wchar_t *wide = library_path(path);
   if (wide == NULL) {
     dl_fail(path, ERROR_NO_UNICODE_TRANSLATION);
     return NULL;
+  }
+  if (mode & RTLD_NOLOAD) {
+    HMODULE open = NULL;
+    if (!GetModuleHandleExW(0, wide, &open)) {
+      dl_fail(path, GetLastError());
+    }
+    free(wide);
+    return (void *)open;
   }
   DWORD flags = LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
   wchar_t full[4096];

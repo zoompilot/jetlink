@@ -22,6 +22,9 @@
 
 #ifdef __APPLE__
 #define JL_LITERT_LIBRARY "libLiteRt.dylib"
+#elif defined(_WIN32)
+#include "CWindows.h"
+#define JL_LITERT_LIBRARY "libLiteRt.dll"
 #else
 #define JL_LITERT_LIBRARY "libLiteRt.so"
 #endif
@@ -32,10 +35,6 @@
 #define JL_LITERT_FUNCTIONS(X)                                \
   X(LiteRtCreateEnvironment)                                  \
   X(LiteRtDestroyEnvironment)                                 \
-  X(LiteRtGetNumAccelerators)                                 \
-  X(LiteRtGetAccelerator)                                     \
-  X(LiteRtGetAcceleratorName)                                 \
-  X(LiteRtGetAcceleratorHardwareSupport)                      \
   X(LiteRtCreateModelFromFile)                                \
   X(LiteRtDestroyModel)                                       \
   X(LiteRtGetNumModelSignatures)                              \
@@ -73,11 +72,16 @@
 // build keeps these to itself (export_litert_runtime_only_linux.lds lists
 // them as local), where the Mac's and Android's export them. Without them a
 // failure is named by its status code, and LiteRT's log stays at its default
-// level.
-#define JL_LITERT_OPTIONAL(X)   \
-  X(LiteRtGetStatusString)      \
-  X(LiteRtGetDefaultLogger)     \
-  X(LiteRtSetMinLoggerSeverity)
+// level. Windows' build keeps the accelerators' list to itself as well
+// (jl_litert_accelerators).
+#define JL_LITERT_OPTIONAL(X)            \
+  X(LiteRtGetStatusString)               \
+  X(LiteRtGetDefaultLogger)              \
+  X(LiteRtSetMinLoggerSeverity)          \
+  X(LiteRtGetNumAccelerators)            \
+  X(LiteRtGetAccelerator)                \
+  X(LiteRtGetAcceleratorName)            \
+  X(LiteRtGetAcceleratorHardwareSupport)
 
 static struct {
 #define JL_FIELD(name) __typeof__(&name) name;
@@ -174,6 +178,12 @@ char *jl_litert_open(const char *directory) {
     return NULL;
   }
   bool named = directory != NULL && directory[0] != '\0';
+#ifdef _WIN32
+  // Dawn opens Microsoft's shader compiler, which half precision needs, by name.
+  if (named) {
+    jl_library_directory(directory);
+  }
+#endif
   char *path = named ? jl_format("%s/%s", directory, JL_LITERT_LIBRARY) : jl_copy(JL_LITERT_LIBRARY);
   void *library = path != NULL ? dlopen(path, RTLD_NOW | RTLD_LOCAL) : NULL;
   if (library == NULL) {
@@ -212,8 +222,12 @@ char *jl_litert_open(const char *directory) {
   // The GPU accelerator is a library of its own, which LiteRT opens from the
   // runtime library directory. The CPU and the GPU only: a model for an NPU
   // gets an environment of its own (npu_environment).
-  LiteRtEnvOption options[2];
+  LiteRtEnvOption options[3];
   int n_options = 0;
+  options[n_options].tag = kLiteRtEnvOptionTagMinLoggerSeverity;
+  options[n_options].value.type = kLiteRtAnyTypeInt;
+  options[n_options].value.int_value = kLiteRtLogSeverityWarning;
+  n_options++;
   options[n_options].tag = kLiteRtEnvOptionTagAutoRegisterAccelerators;
   options[n_options].value.type = kLiteRtAnyTypeInt;
   options[n_options].value.int_value = kLiteRtHwAcceleratorCpu | kLiteRtHwAcceleratorGpu;
@@ -241,6 +255,14 @@ char *jl_litert_accelerators(int *hardware, char *names, size_t names_cap) {
   if (environment == NULL) {
     return jl_copy("LiteRT is not open");
   }
+#ifdef _WIN32
+  // The library does not say; the environment has opened the GPU's, or failed to.
+  if (lrt.LiteRtGetNumAccelerators == NULL) {
+    void *gpu = dlopen("libLiteRtWebGpuAccelerator.dll", RTLD_NOW | RTLD_NOLOAD);
+    *hardware = JL_LITERT_CPU | (gpu != NULL ? JL_LITERT_GPU : 0);
+    return NULL;
+  }
+#endif
   LiteRtParamIndex count = 0;
   TRY(LiteRtGetNumAccelerators, environment, &count);
   for (LiteRtParamIndex i = 0; i < count; i++) {
@@ -312,18 +334,23 @@ static const char gpu_backend[] = "";
 // load against a 7 s compile). The programs are what an OpenCL GPU compiles
 // slowly; Metal writes no such cache.
 static char *gpu_toml(const jl_litert_options *o) {
-  if (o->cache_dir == NULL || o->cache_key == NULL) {
-    return jl_format("precision = %d\n%s", kLiteRtDelegatePrecisionFp16, gpu_backend);
+  // LiteRT's own choice of GPU for an empty name
+  char *name = escaped(o->gpu_name != NULL ? o->gpu_name : "");
+  char *gpu = name == NULL ? NULL : jl_format("precision = %d\n%spreferred_device_substr = \"%s\"\n", kLiteRtDelegatePrecisionFp16, gpu_backend, name);
+  free(name);
+  if (gpu == NULL || o->cache_dir == NULL || o->cache_key == NULL) {
+    return gpu;
   }
   char *dir = escaped(o->cache_dir);
   char *key = escaped(o->cache_key);
   char *toml = NULL;
   if (dir != NULL && key != NULL) {
     toml = jl_format(
-        "precision = %d\n%sserialization_dir = \"%s\"\nmodel_cache_key = \"%s\"\nserialize_program_cache = true\n"
+        "%sserialization_dir = \"%s\"\nmodel_cache_key = \"%s\"\nserialize_program_cache = true\n"
         "cache_only_compiled_programs = true\n",
-        kLiteRtDelegatePrecisionFp16, gpu_backend, dir, key);
+        gpu, dir, key);
   }
+  free(gpu);
   free(dir);
   free(key);
   return toml;

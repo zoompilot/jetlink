@@ -109,7 +109,7 @@ public struct VulkanGPU: Sendable, Equatable {
 
   /// Lets the tests run LiteRT's GPU path on Mesa's llvmpipe, where a CI
   /// runner has no GPU.
-  public static let softwareVariable = "JETLINK_LITERT_SOFTWARE_VULKAN"
+  public static let softwareVariable = "JETLINK_LITERT_SOFTWARE_GPU"
 
   /// The GPU LiteRT's WebGPU accelerator will run on, pinned for Dawn unless
   /// $MESA_VK_DEVICE_SELECT already names one, or why there is none. Called

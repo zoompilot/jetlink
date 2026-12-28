@@ -52,10 +52,14 @@ function Save-Window([string]$Name, [string[]]$Arguments, [int]$Width = 1000, [s
   "saved $Name"
 }
 
-# The app with its own server, which has no GPU on a runner and says so.
+# The app with its own server, which has no GPU on a runner and says so, then
+# with Windows' own renderer for LiteRT.
 if ($Installed) {
   Save-Window 'installed-status' '--page', 'Status'
   Save-Window 'installed-logs' '--page', 'Logs'
+  $env:JETLINK_LITERT_SOFTWARE_GPU = 1
+  Save-Window 'installed-litert' '--page', 'Status'
+  $env:JETLINK_LITERT_SOFTWARE_GPU = $null
   return
 }
 foreach ($theme in 'light', 'dark') {

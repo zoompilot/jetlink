@@ -55,8 +55,10 @@
       #expect(bundled("lib/litert", executable: binary) == tmp.url.appending(path: "lib/litert").path)
     }
 
-    @Test func autoTriesLiteRTsGpuBetweenTensorRTAndOnnxruntimeOnLinux() {
-      #if os(Linux)
+    @Test func autoTriesLiteRTsGpuAfterTensorRTOnAPC() {
+      #if os(Windows)
+        #expect(BackendOptions().autoOrder == [.trt, .litert], "never the CPU, which is too slow to drive on")
+      #elseif os(Linux)
         #expect(BackendOptions().autoOrder == [.trt, .litert, .ort])
         // a --device is one backend's: LiteRT's GPU is not what "cpu" asks for
         #expect(BackendOptions(device: "cpu").autoOrder == [.trt, .ort])
