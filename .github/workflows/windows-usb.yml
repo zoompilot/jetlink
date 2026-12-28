@@ -4,7 +4,7 @@ name: Windows USB
 
 on:
   push:
-    branches: [windows-usb, windows-all, windows-winusb]
+    branches: [windows]
     paths:
       - JetlinkKit/Sources/CWinusb/**
       - windows/usb-check/**

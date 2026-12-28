@@ -3,7 +3,7 @@ name: Windows tray
 
 on:
   push:
-    branches: [windows-tray, windows-all, windows-setup-firstrun, windows-winusb]
+    branches: [windows]
     paths: ["windows/**", ".github/workflows/windows-tray.yml"]
 
 concurrency:
