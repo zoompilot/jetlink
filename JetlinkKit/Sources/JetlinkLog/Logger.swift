@@ -31,7 +31,8 @@
     private func write(_ level: Level, _ name: String, _ message: LogMessage) {
       guard level >= Logger.threshold else { return }
       let line = "\(name) \(label): \(message.text)"
-      FileHandle.standardError.write(Data((line + "\n").utf8))
+      // write(_:) traps when it fails, and nobody may be reading
+      try? FileHandle.standardError.write(contentsOf: Data((line + "\n").utf8))
     }
   }
 

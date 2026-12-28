@@ -123,7 +123,8 @@
       }
       guard let line = try? encoder.encode(window), line != written else { return }
       written = line
-      FileHandle.standardOutput.write(line + Data("\n".utf8))
+      // write(_:) traps when it fails, as it does once the app is gone: stop() still has to run
+      try? FileHandle.standardOutput.write(contentsOf: line + Data("\n".utf8))
     }
 
     func send(_ command: ControlCommand) async throws -> ReplyEvent {
