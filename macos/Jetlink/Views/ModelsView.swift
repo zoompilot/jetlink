@@ -175,7 +175,7 @@ struct ModelsView: View {
       Divider()
       finderAction(for: row)
     }
-    if hasDeletable(row) {
+    if row.hasFiles(in: models.inventory) {
       Divider()
       deleteActions(for: row)
     }
@@ -186,7 +186,7 @@ struct ModelsView: View {
   @ViewBuilder
   private func inspectorActions(for row: ModelRow) -> some View {
     let hasMain = ModelStore.canUse(row) || isDownloading(row) || row.status == .loaded || revealURL(row) != nil
-    if hasMain || hasDeletable(row) {
+    if hasMain || row.hasFiles(in: models.inventory) {
       Section("Actions") {
         if hasMain {
           HStack(spacing: 8) {
@@ -196,7 +196,7 @@ struct ModelsView: View {
             Spacer(minLength: 0)
           }
         }
-        if hasDeletable(row) {
+        if row.hasFiles(in: models.inventory) {
           // Side by side when the inspector is wide enough, stacked when not.
           ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
@@ -233,7 +233,7 @@ struct ModelsView: View {
 
   @ViewBuilder
   private func deleteActions(for row: ModelRow) -> some View {
-    if hasModelFile(row) {
+    if row.modelFile(in: models.inventory) != nil {
       Button("Delete Download…", role: .destructive) { confirmation = .deleteDownload(row) }
     }
     if !row.preparedFor.isEmpty {
@@ -246,10 +246,6 @@ struct ModelsView: View {
     return false
   }
 
-  private func hasDeletable(_ row: ModelRow) -> Bool {
-    hasModelFile(row) || !row.preparedFor.isEmpty
-  }
-
   private func startUse(_ row: ModelRow) {
     if models.useNeedsConfirmation(row) {
       confirmation = .switchModel(row)
@@ -258,19 +254,8 @@ struct ModelsView: View {
     }
   }
 
-  private func hasModelFile(_ row: ModelRow) -> Bool {
-    guard let sha = row.sha256 else { return false }
-    return models.inventory?.models.contains { $0.sha256 == sha } ?? false
-  }
-
   private func revealURL(_ row: ModelRow) -> URL? {
-    if let sha = row.sha256, let model = models.inventory?.models.first(where: { $0.sha256 == sha }) {
-      return URL(fileURLWithPath: model.path)
-    }
-    if let artifact = row.preparedFor.first {
-      return URL(fileURLWithPath: artifact.path)
-    }
-    return nil
+    (row.modelFile(in: models.inventory) ?? row.preparedFor.first?.path).map { URL(fileURLWithPath: $0) }
   }
 
   private func perform(_ item: ModelConfirmation) {

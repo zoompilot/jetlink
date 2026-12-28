@@ -238,7 +238,7 @@ extension WindowState.Model {
   fileprivate init(_ row: ModelRow, _ models: ModelStore) {
     typealias Badge = WindowState.Badge
     typealias Progress = WindowState.Progress
-    let file = models.inventory?.models.first { $0.sha256 == row.sha256 }?.path
+    let file = row.modelFile(in: models.inventory)
     id = row.id
     name = row.displayName
     tags = (row.isDefault ? ["Default"] : []) + (row.isRequestedByComma ? ["Comma"] : [])
