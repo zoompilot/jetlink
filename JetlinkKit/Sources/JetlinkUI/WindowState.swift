@@ -43,7 +43,7 @@ public struct WindowState: Encodable, Sendable {
     var detail: String?
     var badge: Badge?
     var progress: Progress?
-    var buttons: [Button] = []
+    var button: Button?
   }
 
   struct Frames: Encodable, Sendable {
@@ -56,13 +56,12 @@ public struct WindowState: Encodable, Sendable {
 
     let headroom: String
     let badge: Badge
-    let figures: [String]
+    let figures: String
     let budgetMs: Double
     let stages: [Stage]
   }
 
   struct Model: Encodable, Sendable {
-    let id: String
     let name: String
     let tags: [String]
     let detail: String
@@ -143,7 +142,7 @@ extension WindowState {
         if case .downloading(let frac, let rate) = row.status {
           (card.title, card.progress) = (row.displayName, Progress(frac, ModelFormatting.downloadCaption(frac: frac, rateBps: rate)))
         } else if ModelStore.canUse(row) {
-          card.buttons = [WindowState.use(row, "Use \(row.displayName)", models)]
+          card.button = WindowState.use(row, "Use \(row.displayName)", models)
         }
       }
     case .building, .loading:
@@ -152,11 +151,11 @@ extension WindowState {
         title: name, detail: engine.msg.isEmpty ? nil : engine.msg, badge: Badge(text: headline, tone: .info), progress: Progress(engine.frac, text))
       line = "\(name), \(text)"
     case .ready:
-      card = Engine(title: name, detail: used.map(ModelFormatting.detailLine), badge: Badge(text: "In use", tone: .good), buttons: [WindowState.unload])
+      card = Engine(title: name, detail: used.map(ModelFormatting.detailLine), badge: Badge(text: "In use", tone: .good), button: WindowState.unload)
       line = "In use: \(name)"
     case .failed:
-      card = Engine(title: name, detail: engine.detail, badge: Badge(text: "Failed", tone: .bad))
-      card.buttons = used.map { [WindowState.use($0, "Try again", models)] } ?? []
+      card = Engine(
+        title: name, detail: engine.detail, badge: Badge(text: "Failed", tone: .bad), button: used.map { WindowState.use($0, "Try again", models) })
       line = headline
     }
     self.engine = run == .serving ? card : nil
@@ -223,9 +222,7 @@ extension WindowState.Frames {
     budgetMs = FrameBudgetView.budgetMs
     headroom = FrameBudgetView.headroomText(p99: served.p99)
     badge = WindowState.Badge(text: room.title, tone: room.tone)
-    figures = [
-      "Average \(FrameBudgetView.ms(served.mean))", "P99 \(FrameBudgetView.ms(served.p99))", "Max \(FrameBudgetView.ms(served.max))",
-    ]
+    figures = "Average \(FrameBudgetView.ms(served.mean)) · P99 \(FrameBudgetView.ms(served.p99)) · Max \(FrameBudgetView.ms(served.max))"
     stages = FrameStage.allCases.map {
       let ms = $0.value(stats.stagesMs)
       return Stage(title: $0.title, detail: $0.detail, ms: ms, text: FrameBudgetView.ms(ms))
@@ -239,7 +236,6 @@ extension WindowState.Model {
     typealias Badge = WindowState.Badge
     typealias Progress = WindowState.Progress
     let file = row.modelFile(in: models.inventory)
-    id = row.id
     name = row.displayName
     tags = (row.isDefault ? ["Default"] : []) + (row.isRequestedByComma ? ["Comma"] : [])
     detail = ModelFormatting.detailLine(row)

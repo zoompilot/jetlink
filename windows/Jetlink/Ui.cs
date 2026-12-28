@@ -26,18 +26,6 @@ internal static class Ui
     bar.IsOpen = message != null;
   }
 
-  /// <summary>One child for each item, keeping those there are, so that focus
-  /// and open menus outlive an update.</summary>
-  public static void Show<TView, TItem>(this Panel panel, IReadOnlyList<TItem> items, Action<TView, TItem> show) where TView : UIElement, new()
-  {
-    while (panel.Children.Count > items.Count) panel.Children.RemoveAt(panel.Children.Count - 1);
-    for (var i = 0; i < items.Count; i++)
-    {
-      if (i == panel.Children.Count) panel.Children.Add(new TView());
-      show((TView)panel.Children[i], items[i]);
-    }
-  }
-
   /// <summary>Asks what the command asks, then sends it.</summary>
   public static async void Perform(this Command command, XamlRoot root)
   {

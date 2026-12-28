@@ -6,17 +6,15 @@
       "text" : "In use",
       "tone" : "good"
     },
-    "buttons" : [
-      {
-        "confirm" : {
-          "button" : "Stop using model",
-          "message" : "The comma drives on its small model until a model is in use again.",
-          "title" : "Stop using the model?"
-        },
-        "send" : "unload",
-        "title" : "Stop using model"
-      }
-    ],
+    "button" : {
+      "confirm" : {
+        "button" : "Stop using model",
+        "message" : "The comma drives on its small model until a model is in use again.",
+        "title" : "Stop using the model?"
+      },
+      "send" : "unload",
+      "title" : "Stop using model"
+    },
     "detail" : "Nov 21, 2026 · 766.3 MB · Prepared for TensorRT",
     "title" : "Fairy Tale Model v1.1"
   },
@@ -26,11 +24,7 @@
       "tone" : "good"
     },
     "budgetMs" : 50,
-    "figures" : [
-      "Average 31.6 ms",
-      "P99 38.4 ms",
-      "Max 41.9 ms"
-    ],
+    "figures" : "Average 31.6 ms · P99 38.4 ms · Max 41.9 ms",
     "headroom" : "11.6 ms headroom",
     "stages" : [
       {
@@ -71,7 +65,6 @@
             "title" : "Cancel"
           },
           "detail" : "Dec 17, 2026 · 766 MB",
-          "id" : "ref:1111",
           "menu" : [
 
           ],
@@ -96,7 +89,6 @@
             "title" : "Use model"
           },
           "detail" : "Dec 8, 2026 · 766.1 MB",
-          "id" : "ref:2222",
           "menu" : [
 
           ],
@@ -117,7 +109,6 @@
             "title" : "Use model"
           },
           "detail" : "Dec 5, 2026 · 766.2 MB",
-          "id" : "ref:3333",
           "menu" : [
 
           ],
@@ -132,7 +123,6 @@
             "tone" : "good"
           },
           "detail" : "Nov 21, 2026 · 766.3 MB · Prepared for TensorRT",
-          "id" : "ref:4444",
           "menu" : [
             {
               "confirm" : {
@@ -181,7 +171,6 @@
             "title" : "Use model"
           },
           "detail" : "Aug 12, 2026 · 766.4 MB",
-          "id" : "ref:5555",
           "menu" : [
 
           ],

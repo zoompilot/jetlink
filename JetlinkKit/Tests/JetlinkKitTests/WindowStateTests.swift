@@ -13,18 +13,22 @@
   struct WindowStateTests {
     private static let impala = "3f0c5d1e7a92b4c86d10e2f3948576a1b0c9d8e7f6a5b4c3d2e1f00918273645"
 
-    private static let catalog = CatalogEvent(
-      fetchedAt: 1_798_000_000, url: "https://example.invalid/index.json", defaultRef: "4444", error: nil,
-      models: [
-        ("Impala Model v1.3 (December 17, 2026)", "1111", "2026-12-17T18:00:00Z", impala),
-        ("Springbock Model (December 08, 2026)", "2222", "2026-12-08T18:00:00Z", String(repeating: "2", count: 64)),
-        ("Warthog Model (December 05, 2026)", "3333", "2026-12-05T18:00:00Z", String(repeating: "3", count: 64)),
-        ("Fairy Tale Model v1.1 (November 21, 2026)", "4444", "2026-11-21T18:00:00Z", PreviewData.bigModelSHA),
-        ("Los Angeles Model (August 12, 2026)", "5555", "2026-08-12T18:00:00Z", String(repeating: "5", count: 64)),
-      ].enumerated().map { index, model in
-        CatalogModel(
-          name: model.0, shortName: "", ref: model.1, buildTime: model.2, index: 20 - index, sha256: model.3, bytes: 766_000_000 + Int64(index) * 100_000)
-      })
+    /// `all` for the Models page, which `driving` shows; the rest have the
+    /// default model alone.
+    private static func catalog(all: Bool = false) -> CatalogEvent {
+      CatalogEvent(
+        fetchedAt: 1_798_000_000, url: "https://example.invalid/index.json", defaultRef: "4444", error: nil,
+        models: [
+          ("Impala Model v1.3 (December 17, 2026)", "1111", "2026-12-17T18:00:00Z", impala),
+          ("Springbock Model (December 08, 2026)", "2222", "2026-12-08T18:00:00Z", String(repeating: "2", count: 64)),
+          ("Warthog Model (December 05, 2026)", "3333", "2026-12-05T18:00:00Z", String(repeating: "3", count: 64)),
+          ("Fairy Tale Model v1.1 (November 21, 2026)", "4444", "2026-11-21T18:00:00Z", PreviewData.bigModelSHA),
+          ("Los Angeles Model (August 12, 2026)", "5555", "2026-08-12T18:00:00Z", String(repeating: "5", count: 64)),
+        ].enumerated().filter { all || $0.element.1 == "4444" }.map { index, model in
+          CatalogModel(
+            name: model.0, shortName: "", ref: model.1, buildTime: model.2, index: 20 - index, sha256: model.3, bytes: 766_000_000 + Int64(index) * 100_000)
+        })
+    }
 
     private static let inventory = InventoryEvent(
       loaded: PreviewData.bigModelSHA, lastLoaded: PreviewData.bigModelSHA,
@@ -60,7 +64,7 @@
 
     private static func window(
       _ run: ServerRunState = .serving, trouble: String? = nil, link: LinkEvent = .waiting, engine: EngineEvent = .none, stats: StatsEvent? = nil,
-      events: [ControlEvent] = [.catalog(catalog), .inventory(inventory)]
+      events: [ControlEvent] = [.catalog(catalog()), .inventory(inventory)]
     ) -> WindowState {
       let state = ServerViewState()
       if run == .serving {
@@ -84,12 +88,13 @@
           ),
           events: [])
       },
-      "waiting": { window(events: [.catalog(catalog), .inventory(PreviewData.emptyInventory)]) },
+      "waiting": { window(events: [.catalog(catalog()), .inventory(PreviewData.emptyInventory)]) },
       "unreachable": { window(trouble: "The comma is plugged in, but it does not offer this PC a link yet.", engine: PreviewData.engineReady) },
       "preparing": { window(link: link(.usb3), engine: building) },
       "driving": {
         window(
-          link: link(.usb3), engine: PreviewData.engineReady, stats: PreviewData.stats, events: [.catalog(catalog), .inventory(inventory), .download(download)])
+          link: link(.usb3), engine: PreviewData.engineReady, stats: PreviewData.stats,
+          events: [.catalog(catalog(all: true)), .inventory(inventory), .download(download)])
       },
       "slow": {
         window(
@@ -114,8 +119,9 @@
       func uses(_ window: WindowState) -> [WindowState.Button] {
         window.sections.flatMap(\.models).compactMap(\.button).filter { $0.send.hasPrefix("use ") }
       }
-      let parked = uses(Self.window(engine: PreviewData.engineReady))
-      let driving = uses(Self.window(link: Self.link(.usb3), engine: PreviewData.engineReady))
+      let events: [ControlEvent] = [.catalog(Self.catalog(all: true)), .inventory(Self.inventory)]
+      let parked = uses(Self.window(engine: PreviewData.engineReady, events: events))
+      let driving = uses(Self.window(link: Self.link(.usb3), engine: PreviewData.engineReady, events: events))
       #expect(parked.count == 4 && parked.allSatisfy { $0.confirm == nil })
       #expect(driving.count == 4 && driving.allSatisfy { $0.confirm?.message.contains("Fairy Tale Model v1.1") == true })
     }

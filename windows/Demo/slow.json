@@ -6,17 +6,15 @@
       "text" : "In use",
       "tone" : "good"
     },
-    "buttons" : [
-      {
-        "confirm" : {
-          "button" : "Stop using model",
-          "message" : "The comma drives on its small model until a model is in use again.",
-          "title" : "Stop using the model?"
-        },
-        "send" : "unload",
-        "title" : "Stop using model"
-      }
-    ],
+    "button" : {
+      "confirm" : {
+        "button" : "Stop using model",
+        "message" : "The comma drives on its small model until a model is in use again.",
+        "title" : "Stop using the model?"
+      },
+      "send" : "unload",
+      "title" : "Stop using model"
+    },
     "detail" : "Nov 21, 2026 · 766.3 MB · Prepared for TensorRT",
     "title" : "Fairy Tale Model v1.1"
   },
@@ -26,11 +24,7 @@
       "tone" : "bad"
     },
     "budgetMs" : 50,
-    "figures" : [
-      "Average 44.8 ms",
-      "P99 53.1 ms",
-      "Max 61.4 ms"
-    ],
+    "figures" : "Average 44.8 ms · P99 53.1 ms · Max 61.4 ms",
     "headroom" : "3.1 ms over",
     "stages" : [
       {
@@ -65,75 +59,11 @@
     {
       "models" : [
         {
-          "button" : {
-            "confirm" : {
-              "button" : "Use model",
-              "message" : "The comma is using Fairy Tale Model v1.1. Switching drops it to its small model until Impala Model v1.3 is ready and the comma reconnects.",
-              "title" : "Use Impala Model v1.3?"
-            },
-            "help" : "Downloads 766 MB, prepares it for this PC and starts using it",
-            "send" : "use ref:1111",
-            "title" : "Use model"
-          },
-          "detail" : "Dec 17, 2026 · 766 MB",
-          "id" : "ref:1111",
-          "menu" : [
-
-          ],
-          "name" : "Impala Model v1.3",
-          "tags" : [
-
-          ]
-        },
-        {
-          "button" : {
-            "confirm" : {
-              "button" : "Use model",
-              "message" : "The comma is using Fairy Tale Model v1.1. Switching drops it to its small model until Springbock Model is ready and the comma reconnects.",
-              "title" : "Use Springbock Model?"
-            },
-            "help" : "Downloads 766.1 MB, prepares it for this PC and starts using it",
-            "send" : "use ref:2222",
-            "title" : "Use model"
-          },
-          "detail" : "Dec 8, 2026 · 766.1 MB",
-          "id" : "ref:2222",
-          "menu" : [
-
-          ],
-          "name" : "Springbock Model",
-          "tags" : [
-
-          ]
-        },
-        {
-          "button" : {
-            "confirm" : {
-              "button" : "Use model",
-              "message" : "The comma is using Fairy Tale Model v1.1. Switching drops it to its small model until Warthog Model is ready and the comma reconnects.",
-              "title" : "Use Warthog Model?"
-            },
-            "help" : "Downloads 766.2 MB, prepares it for this PC and starts using it",
-            "send" : "use ref:3333",
-            "title" : "Use model"
-          },
-          "detail" : "Dec 5, 2026 · 766.2 MB",
-          "id" : "ref:3333",
-          "menu" : [
-
-          ],
-          "name" : "Warthog Model",
-          "tags" : [
-
-          ]
-        },
-        {
           "badge" : {
             "text" : "In use",
             "tone" : "good"
           },
           "detail" : "Nov 21, 2026 · 766.3 MB · Prepared for TensorRT",
-          "id" : "ref:4444",
           "menu" : [
             {
               "confirm" : {
@@ -168,27 +98,6 @@
           "tags" : [
             "Default",
             "Comma"
-          ]
-        },
-        {
-          "button" : {
-            "confirm" : {
-              "button" : "Use model",
-              "message" : "The comma is using Fairy Tale Model v1.1. Switching drops it to its small model until Los Angeles Model is ready and the comma reconnects.",
-              "title" : "Use Los Angeles Model?"
-            },
-            "help" : "Downloads 766.4 MB, prepares it for this PC and starts using it",
-            "send" : "use ref:5555",
-            "title" : "Use model"
-          },
-          "detail" : "Aug 12, 2026 · 766.4 MB",
-          "id" : "ref:5555",
-          "menu" : [
-
-          ],
-          "name" : "Los Angeles Model",
-          "tags" : [
-
           ]
         }
       ]

@@ -37,7 +37,7 @@ public sealed partial class StatusPage : Page
     FrameSection.Visibility = frames == null ? Visibility.Collapsed : Visibility.Visible;
     if (frames == null) return;
     Headroom.Text = frames.Headroom;
-    Figures.Text = string.Join(" · ", frames.Figures);
+    Figures.Text = frames.Figures;
     Room.Show(frames.Badge);
     for (var i = 0; i < Legend.Children.Count; i++)
     {
@@ -56,8 +56,7 @@ public sealed partial class StatusPage : Page
     ModelBadge.Show(engine.Badge);
     Working.Visibility = engine.Progress == null ? Visibility.Collapsed : Visibility.Visible;
     WorkBar.Show(WorkText, engine.Progress);
-    Buttons.Visibility = engine.Buttons.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-    Buttons.Show<CommandButton, Command>(engine.Buttons, (button, command) => button.Show(command));
+    ModelButton.Show(engine.Button);
   }
 
   private void TogglePower(object sender, RoutedEventArgs e) => App.ToggleServer();

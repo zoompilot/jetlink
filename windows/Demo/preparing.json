@@ -6,9 +6,6 @@
       "text" : "Preparing model",
       "tone" : "info"
     },
-    "buttons" : [
-
-    ],
     "detail" : "TensorRT is compiling the model, 1 min 20 s elapsed",
     "progress" : {
       "frac" : 0.38,
@@ -22,71 +19,7 @@
     {
       "models" : [
         {
-          "button" : {
-            "confirm" : {
-              "button" : "Use model",
-              "message" : "The comma is using another model. Switching drops it to its small model until Impala Model v1.3 is ready and the comma reconnects.",
-              "title" : "Use Impala Model v1.3?"
-            },
-            "help" : "Downloads 766 MB, prepares it for this PC and starts using it",
-            "send" : "use ref:1111",
-            "title" : "Use model"
-          },
-          "detail" : "Dec 17, 2026 · 766 MB",
-          "id" : "ref:1111",
-          "menu" : [
-
-          ],
-          "name" : "Impala Model v1.3",
-          "tags" : [
-
-          ]
-        },
-        {
-          "button" : {
-            "confirm" : {
-              "button" : "Use model",
-              "message" : "The comma is using another model. Switching drops it to its small model until Springbock Model is ready and the comma reconnects.",
-              "title" : "Use Springbock Model?"
-            },
-            "help" : "Downloads 766.1 MB, prepares it for this PC and starts using it",
-            "send" : "use ref:2222",
-            "title" : "Use model"
-          },
-          "detail" : "Dec 8, 2026 · 766.1 MB",
-          "id" : "ref:2222",
-          "menu" : [
-
-          ],
-          "name" : "Springbock Model",
-          "tags" : [
-
-          ]
-        },
-        {
-          "button" : {
-            "confirm" : {
-              "button" : "Use model",
-              "message" : "The comma is using another model. Switching drops it to its small model until Warthog Model is ready and the comma reconnects.",
-              "title" : "Use Warthog Model?"
-            },
-            "help" : "Downloads 766.2 MB, prepares it for this PC and starts using it",
-            "send" : "use ref:3333",
-            "title" : "Use model"
-          },
-          "detail" : "Dec 5, 2026 · 766.2 MB",
-          "id" : "ref:3333",
-          "menu" : [
-
-          ],
-          "name" : "Warthog Model",
-          "tags" : [
-
-          ]
-        },
-        {
           "detail" : "Nov 21, 2026 · 766.3 MB · Prepared for TensorRT",
-          "id" : "ref:4444",
           "menu" : [
             {
               "confirm" : {
@@ -116,27 +49,6 @@
           "tags" : [
             "Default",
             "Comma"
-          ]
-        },
-        {
-          "button" : {
-            "confirm" : {
-              "button" : "Use model",
-              "message" : "The comma is using another model. Switching drops it to its small model until Los Angeles Model is ready and the comma reconnects.",
-              "title" : "Use Los Angeles Model?"
-            },
-            "help" : "Downloads 766.4 MB, prepares it for this PC and starts using it",
-            "send" : "use ref:5555",
-            "title" : "Use model"
-          },
-          "detail" : "Aug 12, 2026 · 766.4 MB",
-          "id" : "ref:5555",
-          "menu" : [
-
-          ],
-          "name" : "Los Angeles Model",
-          "tags" : [
-
           ]
         }
       ]

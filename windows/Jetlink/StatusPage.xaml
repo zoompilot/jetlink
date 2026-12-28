@@ -98,7 +98,7 @@
               <ProgressBar x:Name="WorkBar" Maximum="1" AutomationProperties.LabeledBy="{x:Bind WorkText}" />
               <TextBlock x:Name="WorkText" Style="{StaticResource Caption}" />
             </StackPanel>
-            <StackPanel x:Name="Buttons" Orientation="Horizontal" Spacing="8" />
+            <local:CommandButton x:Name="ModelButton" />
           </StackPanel>
         </Border>
       </StackPanel>

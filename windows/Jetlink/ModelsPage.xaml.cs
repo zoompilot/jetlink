@@ -22,8 +22,11 @@ public sealed partial class ModelsPage : Page
     Warning.Title = state.ListWarning?.Text;
     Warning.Show(state.ListWarning?.Help);
     Placeholder.Show(state.Placeholder);
-    var rows = state.Sections.SelectMany(section => section.Models.Select((model, at) => (model, title: at == 0 ? section.Title : null)));
-    List.Show<ModelCard, (Model model, string? title)>(rows.ToList(), (card, row) => card.Show(row.model, row.title));
+    var rows = state.Sections.SelectMany(section => section.Models.Select((model, at) => (model, title: at == 0 ? section.Title : null))).ToList();
+    // The cards there are stay, so that focus and open menus outlive an update.
+    while (List.Children.Count > rows.Count) List.Children.RemoveAt(List.Children.Count - 1);
+    while (List.Children.Count < rows.Count) List.Children.Add(new ModelCard());
+    for (var i = 0; i < rows.Count; i++) ((ModelCard)List.Children[i]).Show(rows[i].model, rows[i].title);
   }
 
   private void RefreshList(object sender, RoutedEventArgs e) => App.Server.Send("refresh");

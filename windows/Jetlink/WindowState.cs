@@ -29,14 +29,14 @@ public sealed record Question(string Title, string Message, string Button);
 /// <summary>Frac is null while there is nothing to go by.</summary>
 public sealed record Progress(string Text, double? Frac = null);
 
-public sealed record Engine(string Title, Command[] Buttons, string? Detail = null, Mark? Badge = null, Progress? Progress = null);
+public sealed record Engine(string Title, string? Detail = null, Mark? Badge = null, Progress? Progress = null, Command? Button = null);
 
-public sealed record Frames(string Headroom, Mark Badge, string[] Figures, double BudgetMs, Stage[] Stages);
+public sealed record Frames(string Headroom, Mark Badge, string Figures, double BudgetMs, Stage[] Stages);
 
 public sealed record Stage(string Title, string Detail, double Ms, string Text);
 
 public sealed record Section(Model[] Models, string? Title = null);
 
 public sealed record Model(
-  string Id, string Name, string[] Tags, string Detail, Command[] Menu,
+  string Name, string[] Tags, string Detail, Command[] Menu,
   Mark? Badge = null, Progress? Progress = null, Command? Button = null, string? Path = null);
