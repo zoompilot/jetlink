@@ -520,8 +520,15 @@ def reset_for_stock(state, prev_desire=None):
   zeroes it: the recurrent state on the GPU (input_queues named by
   state_pairs) and the one packed host buffer (packed_input), and the desire
   edge. `state` is the ModelState, or a modeld_v2 native bundle's adapter,
-  which keeps the same layout."""
-  return reset_queues([state.input_queues[name] for name in state.state_pairs], (state.packed_input,), prev_desire)
+  which keeps the same layout.
+
+  Since openpilot 1.0 (commaai/openpilot#39534) each state trades buffers with
+  its next_ output after every frame, so the one the next frame reads may be
+  either: both are zeroed. Before it, the output is a view of the state."""
+  outputs = getattr(state, 'outputs', {})
+  queues = [q for name, next_name in state.state_pairs.items() for q in (state.input_queues[name], outputs.get(next_name))
+            if q is not None]
+  return reset_queues(queues, (state.packed_input,), prev_desire)
 
 
 def prepare_reset(model):

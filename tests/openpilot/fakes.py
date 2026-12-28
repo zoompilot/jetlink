@@ -270,25 +270,35 @@ def starpilot():
 
 
 def stock():
-  """Upstream modeld's ModelState: recurrent state and one packed upload, no lat_delay."""
+  """Upstream modeld's ModelState: recurrent state, the outputs it trades
+  buffers with (swap_states) and one packed upload, no lat_delay."""
   packed = ones(16)
   m = SmallModel(input_queues={'state_img_q': queue(), 'state_feat_q': queue(), 'desire': queue()},
                  state_pairs={'state_img_q': 'next_state_img_q', 'state_feat_q': 'next_state_feat_q'},
+                 outputs={'outputs': queue(), 'next_state_img_q': queue(), 'next_state_feat_q': queue()},
                  packed_input=packed, npy={'desire': packed[:8], 'traffic_convention': packed[8:10]},
                  prev_desire=ones(8))
-  q = m.input_queues
-  return m, [q['state_img_q'].array, q['state_feat_q'].array, packed, m.prev_desire], [q['desire'].array]
+  q, out = m.input_queues, m.outputs
+  return m, [q['state_img_q'].array, q['state_feat_q'].array, out['next_state_img_q'].array, out['next_state_feat_q'].array,
+             packed, m.prev_desire], [q['desire'].array, out['outputs'].array]
 
 
 def v2_native():
   """A modeld_v2 native bundle: its adapter keeps stock modeld's layout."""
   packed = ones(16)
   adapter = SimpleNamespace(is_native=True, input_queues={'state_img_q': queue(), 'desire': queue()},
-                            state_pairs={'state_img_q': 'next_state_img_q'}, packed_input=packed)
+                            state_pairs={'state_img_q': 'next_state_img_q'}, packed_input=packed,
+                            outputs={'outputs': queue(), 'next_state_img_q': queue()})
   m = SmallModel(adapter=adapter, prev_desire=ones(8), desire_key='desire', numpy_inputs={},
                  lat_delay=0.1, PLANPLUS_CONTROL=1.0)
-  q = adapter.input_queues
-  return m, [q['state_img_q'].array, packed, m.prev_desire], [q['desire'].array]
+  q, out = adapter.input_queues, adapter.outputs
+  return m, [q['state_img_q'].array, out['next_state_img_q'].array, packed, m.prev_desire], [q['desire'].array, out['outputs'].array]
+
+
+def swap_states(keeper):
+  """The end of a frame in openpilot since 1.0: each state trades buffers with its next_ output."""
+  for name, next_name in keeper.state_pairs.items():
+    keeper.input_queues[name], keeper.outputs[next_name] = keeper.outputs[next_name], keeper.input_queues[name]
 
 
 def v2_legacy():

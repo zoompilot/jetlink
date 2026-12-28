@@ -712,6 +712,33 @@ class TestPrepareReset(unittest.TestCase):
         for b in kept:
           np.testing.assert_array_equal(b, 1)
 
+  def test_a_state_that_trades_buffers_is_zeroed_after_any_number_of_frames(self):
+    # captured once before the first frame; an odd count has the other buffer of each pair in input_queues
+    for shape in (fakes.stock, fakes.v2_native):
+      for frames in range(4):
+        with self.subTest(shape.__name__, frames=frames):
+          model, zeroed, _ = shape()
+          keeper = getattr(model, 'adapter', model)
+          reset = warp.prepare_reset(model)
+          for _ in range(frames):
+            fakes.swap_states(keeper)
+          for b in zeroed:
+            b[...] = 1
+          reset()
+          for name, next_name in keeper.state_pairs.items():
+            np.testing.assert_array_equal(keeper.input_queues[name].array, 0)
+            np.testing.assert_array_equal(keeper.outputs[next_name].array, 0)
+
+  def test_a_state_keeper_without_outputs_is_zeroed(self):
+    for shape in (fakes.stock, fakes.v2_native):
+      with self.subTest(shape.__name__):
+        model, _, _ = shape()
+        keeper = getattr(model, 'adapter', model)
+        del keeper.outputs
+        warp.prepare_reset(model)()
+        for name in keeper.state_pairs:
+          np.testing.assert_array_equal(keeper.input_queues[name].array, 0)
+
   def test_the_reset_an_adapter_builds_is_captured_ahead_and_zeroes_in_place(self):
     # TinyJit captures on its second call: three ahead, then one per reset
     calls = []
