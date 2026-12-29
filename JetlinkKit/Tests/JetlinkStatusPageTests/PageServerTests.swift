@@ -163,6 +163,8 @@
       #expect(option(tcp, TCP_NODELAY) != 0)
       #if canImport(Glibc)
         #expect(option(tcp, TCP_USER_TIMEOUT) == 30_000)
+      #elseif os(Windows)
+        #expect(option(tcp, TCP_MAXRT) == 30)
       #endif
     }
 

@@ -31,7 +31,7 @@ static class Tests {
     Log.File = Path.Combine(folder, "tests.log");
     UsedBefore(folder);
     try {
-      foreach (Action test in args.Length == 2 && args[1] == "real" ? new Action[] { RealServer } : new Action[] { Colours, StaleData, BadEvents, Delays, LogLimit, CopyPassword, Names, NeedsModel, Computer, Download, DownloadFails, CopyOld, Window, DriverOffer, DriverFiles, ServeCrashStop, ModelChanges, Freeze, Unplug, Deaf, WrongPassword, FirstStart, FirstStartFails, CannotStart, App, AskedToQuit }) {
+      foreach (Action test in args.Length == 2 && args[1] == "real" ? new Action[] { RealServer } : new Action[] { Colours, StaleData, BadEvents, Delays, LogLimit, CopyPassword, Names, NeedsModel, Computer, Download, DownloadFails, CopyOld, Window, DriverOffer, DriverFiles, ServeCrashStop, ModelChanges, Freeze, Unplug, Network, Deaf, WrongPassword, FirstStart, FirstStartFails, CannotStart, App, AskedToQuit }) {
         Console.WriteLine(test.Method.Name);
         test();
       }
@@ -87,6 +87,14 @@ static class Tests {
     Shows("no frame time", Light.Yellow, "unknown", Fed(Connected, Ready, Stats("20", "0", "null")));
     Shows("no slow count", Light.Yellow, "unknown", Fed(Connected, Ready, Stats("20", "null", "18")));
     Shows("no frame rate", Light.Yellow, "unknown fps", Fed(Connected, Ready, Stats("null", "0", "18")));
+    const string network = "{'event':'link','state':'connected','peer':'169.254.60.1:5599','medium':'tcp'}";
+    Shows("network cable, parked", Light.Yellow, "Comma connected over network cable, no frames now", Fed(network, Ready));
+    Shows("network cable, slow", Light.Red, "Slow frames over network cable", Fed(network, Ready, Stats("20", "1", "18")));
+    Shows("network cable, after no USB driver", Light.Green, "Serving over network cable, frames on time",
+      Fed("{'event':'link','state':'waiting','detail':'could not open the gadget: Windows has no driver'}", network, Ready, Stats("20", "0", "18")));
+    Shows("USB names no cable", Light.Green, "Serving, frames on time", Fed("{'event':'link','state':'connected','peer':'usb','medium':'usb3'}", Ready, Stats("20", "0", "18")));
+    string tooltip = Fed(network, Ready, Stats("20", "0", "18")).Judge(100).Tooltip;
+    Check("in the tooltip: " + tooltip, tooltip.StartsWith("Jetlink: Serving over network cable, frames on time") && tooltip.Length <= 63);
     Status refused = Fed(Connected, Ready, Stats("20", "0", "18"));
     refused.Refused = true;
     Shows("sign-in refused", Light.Red, "Status unknown", refused);
@@ -577,6 +585,13 @@ static class Tests {
       Check("installed in another way", Says(driver, "is installed"));
       driver.Window.Close();
 
+      driver = NewDriver(UsbDriver.NoDriver);
+      driver.Quiet = true;
+      Check("a comma on the network cable: no window", !Sees(driver, () => driver.Window != null, 1.5));
+      driver.Ask();
+      Check("the menu item still works", Says(driver, "is not installed"));
+      driver.Window.Close();
+
       driver = NewDriver(UsbDriver.NoDriver, false);
       Check("a silent setup: looks, no window", Quiet(driver) && looks == 1 && prompts == 0);
       driver.Ask();
@@ -768,6 +783,16 @@ static class Tests {
     s.StopAndWait();
   }
 
+  static void Network() {
+    Supervisor s = Run("network");
+    Check("green, and says how", Becomes(s, Light.Green, "Serving over network cable, frames on time", 20) && s.OnNetwork && s.CommaConnected);
+    s.StopAndWait();
+    Check("not when stopped", !s.OnNetwork);
+    s = Run("serve");
+    Check("nor over USB", Becomes(s, Light.Green, "Serving, frames on time", 20) && !s.OnNetwork);
+    s.StopAndWait();
+  }
+
   static void Deaf() {
     Supervisor s = Run("deaf");
     Check("green first", Becomes(s, Light.Green, "on time", 20));
@@ -861,6 +886,8 @@ static class Tests {
       Check("yellow, waiting for the comma", Until(() => File.Exists(log) && Count("state: Yellow, Waiting for the comma", log) == 1, 60));
       Thread.Sleep(5000);
       Check("the server says it waits, once", Count("waiting for a jetlink gadget at 1209:0001", log) == 1);
+      int refused = Count("cannot reach 169.254.60.1:5599 yet", log);
+      Check("and tries the network cable, with few lines: " + refused, refused >= 1 && refused <= 3);
       Check("the server is up", Count("jetlink-server is serving", log) == 1 && Fakes().Length == 1);
       Check("the app signed in", Count("web page on port 5600, with sign-in", log) == 1 && Count("status: ", log) == 0);
       Check("never red", Count("state: Red", log) == 0);

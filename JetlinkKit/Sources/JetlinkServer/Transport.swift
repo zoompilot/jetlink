@@ -82,6 +82,11 @@ public final class TCPTransport: @unchecked Sendable {
     address.sin_family = sa_family_t(AF_INET)
     address.sin_port = port.bigEndian
     address.sin_addr.s_addr = inet_addr(host)
+    if host.hasPrefix("169.254.") {
+      // Link-local is this cable's network. With no such cable the system
+      // sends to its gateway, and the first router there drops it.
+      Sys.set(fd, Int32(IPPROTO_IP), IP_TTL, 1)
+    }
     let flags = fcntl(fd, F_GETFL)
     if timeout != nil {
       _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
@@ -205,6 +210,16 @@ public final class TCPTransport: @unchecked Sendable {
         throw LinkError.closed("recv failed: \(String(cString: strerror(errno)))")
       }
     }
+  }
+
+  /// Has the peer sent anything yet? Waits up to `seconds` for it and leaves
+  /// it for `recv()`. Throws when the peer is gone.
+  func hasInput(within seconds: TimeInterval) throws -> Bool {
+    var poller = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+    let ready = poll(&poller, 1, Int32(seconds * 1000))
+    if ready == 0 || (ready < 0 && errno == EINTR) { return false }
+    guard Sys.peek(fd) > 0 else { throw LinkError.closed("the other end closed the connection and sent nothing") }
+    return true
   }
 
   // MARK: sending
@@ -500,6 +515,11 @@ package enum Sys {
     set(fd, Int32(IPPROTO_TCP), keepIdle, keepalive.idle)
     set(fd, Int32(IPPROTO_TCP), TCP_KEEPINTVL, keepalive.interval)
     set(fd, Int32(IPPROTO_TCP), TCP_KEEPCNT, keepalive.count)
+    #if os(Windows)
+      // Keepalive waits while sent data is unanswered, and Windows then tries
+      // for about 20 s. A pulled cable is noticed as fast either way.
+      set(fd, Int32(IPPROTO_TCP), TCP_MAXRT, keepalive.idle + keepalive.interval * keepalive.count)
+    #endif
     var timeout = timeval(tv_sec: .init(sendTimeout), tv_usec: .init((sendTimeout - sendTimeout.rounded(.down)) * 1_000_000))
     _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
   }
@@ -552,6 +572,12 @@ package enum Sys {
     #else
       Android.read(fd, buffer, count)
     #endif
+  }
+
+  /// Waits for a byte and leaves it in the socket: 1, 0 at the end, -1 for an error.
+  static func peek(_ fd: Int32) -> Int {
+    var byte: UInt8 = 0
+    return recv(fd, &byte, 1, Int32(MSG_PEEK))
   }
 
   /// A vectored write that is an error, never SIGPIPE, on a closed socket.

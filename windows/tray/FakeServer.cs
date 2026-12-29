@@ -4,6 +4,7 @@
 //   serve    frames on time        freeze   frames stop after 2 s
 //   deaf     serve, but ignores Ctrl+C
 //   unplug   serve, and the comma goes after 3 s
+//   network  serve, with the comma on the network cable
 //   models   serve, and the model changes after 8 s and 16 s; the list does not have the last
 //   first    no model until it is asked to prepare one: downloads it, prepares it, then serve
 //   nomodel  first, but it knows no model; broken: first, but the download fails
@@ -33,7 +34,7 @@ static class FakeServer {
       Console.WriteLine(made);
       return 0;
     }
-    if (args[0] != "serve" || Array.IndexOf(args, "--usb") < 0) {
+    if (args[0] != "serve" || Array.IndexOf(args, "--usb") < 0 || Option(args, "--dial") != "169.254.60.1") {
       Console.Error.WriteLine("unexpected arguments: " + string.Join(" ", args));
       return 1;
     }
@@ -168,11 +169,11 @@ static class FakeServer {
           + "{\"sha256\":\"abcdef0123456789\",\"name\":\"Fake Model v1.1 (November 20, 2026)\"}]");
       }
       if (link + engine + sha != before || engine == "building") {
-        Event(stream, "link", "\"state\":\"" + link + "\"");
+        Event(stream, "link", "\"state\":\"" + link + "\",\"medium\":\"" + (mode == "network" ? "tcp" : "usb3") + "\"");
         Event(stream, "engine", "\"state\":\"" + engine + "\",\"sha256\":\"" + sha + "\",\"frac\":" + ((s - 8) / 10).ToString("0.00", CultureInfo.InvariantCulture));
       }
       before = link + engine + sha;
-      if (mode == "serve" || mode == "models" || mode == "deaf" || mode == "unplug" && s < 3 || mode == "freeze" && s < 2 || tour && s >= 18 && s < 36) Stats(stream, "17.4", 0);
+      if (mode == "serve" || mode == "network" || mode == "models" || mode == "deaf" || mode == "unplug" && s < 3 || mode == "freeze" && s < 2 || tour && s >= 18 && s < 36) Stats(stream, "17.4", 0);
       if (tour && s >= 36 && s < 43) Stats(stream, "71.0", 9);
       Thread.Sleep(1000);
     }

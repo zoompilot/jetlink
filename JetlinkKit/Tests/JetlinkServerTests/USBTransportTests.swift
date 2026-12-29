@@ -1,5 +1,6 @@
 import Foundation
 import JetlinkKit
+import JetlinkLog
 import JetlinkTestSupport
 import Testing
 
@@ -234,9 +235,10 @@ final class GadgetClient: CommaClient {
 
 @Suite("Server over USB", .serialized)
 struct ServerUSBTests {
-  func makeServer(_ cache: TemporaryDirectory, gadget: any GadgetSource) throws -> Server {
+  func makeServer(_ cache: TemporaryDirectory, gadget: any GadgetSource, dial: DialTarget? = nil) throws -> Server {
     let server = try Server(
-      configuration: Server.Configuration(host: "127.0.0.1", port: 0, cacheRoot: cache.url, preload: false, listen: false, usb: true),
+      configuration: Server.Configuration(
+        host: "127.0.0.1", port: 0, cacheRoot: cache.url, preload: false, dial: dial, listen: false, usb: true),
       backend: cpuBackend())
     server.gadget = gadget
     return server
@@ -301,6 +303,70 @@ struct ServerUSBTests {
       let connected = links.all.filter { $0.state == .connected }
       #expect(connected.map(\.linkMedium) == [expected], "\(link)")
     }
+  }
+
+  @Test("Beside USB a dial waits while a comma is served, and USB waits while a dialed comma is")
+  func firstCommaKeepsTheServer() throws {
+    let cache = try TemporaryDirectory()
+    let network = try TCPListener(host: "127.0.0.1", port: 0)
+    let usb = FakeUsbfs()
+    let gadget = FakeGadget([usb])
+    let server = try makeServer(cache, gadget: gadget, dial: DialTarget(host: "127.0.0.1", port: network.port))
+    let links = Recorded<LinkEvent>()
+    server.host.subscribe { if case .link(let link) = $0 { links.append(link) } }
+    try server.start()
+    defer { server.shutdown(); network.close() }
+
+    // A dial that has said nothing yet when USB does is dropped, and not made again.
+    let early = try #require(network.accept())
+    early.setReceiveTimeout(10)
+    let client = GadgetClient(usb)
+    _ = try client.hello(name: "modeld")
+    #expect(throws: LinkError.self) { try early.recv() }
+    let next = Background { network.accept() }
+    Thread.sleep(forTimeInterval: Server.dialInterval * 3)
+    #expect(next.join(timeout: 0) == nil, "dialed while USB serves")
+    try client.send(.ping)
+    _ = try client.recv(.pong)
+    #expect(links.all.filter { $0.state != .waiting }.map(\.linkMedium) == [.usb3])
+
+    usb.unplug()
+    let dialed = try #require(try #require(next.join(timeout: 10)).get())
+    dialed.setReceiveTimeout(10)
+    try dialed.sendJSON(.helloReq, seq: 1, ["client": ["name": "modeld", "link": ["kind": "tcp"]]])
+    #expect(try dialed.recv().msgType == Wire.Msg.helloResp.rawValue)
+    let opens = gadget.opens
+    Thread.sleep(forTimeInterval: Server.usbPoll * 3)
+    #expect(gadget.opens <= opens + 1, "opened the gadget while the dialed comma is served")
+    try dialed.send(.ping, seq: 2)
+    #expect(try dialed.recv().msgType == Wire.Msg.pong.rawValue)
+    #expect(links.all.last?.state == .connected && links.all.last?.linkMedium == .tcp)
+
+    // It goes, and USB is tried again.
+    dialed.close()
+    #expect(eventually(timeout: 10) { gadget.opens > opens + 1 })
+  }
+
+  @Test("Beside USB a dialed connection that says nothing is no comma, and the log says so once")
+  func silentDial() throws {
+    let cache = try TemporaryDirectory()
+    let network = try TCPListener(host: "127.0.0.1", port: 0)
+    let server = try makeServer(cache, gadget: FakeGadget(), dial: DialTarget(host: "127.0.0.1", port: network.port))
+    let links = Recorded<LinkEvent>()
+    server.host.subscribe { if case .link(let link) = $0 { links.append(link) } }
+    try server.start()
+    defer { server.shutdown(); network.close() }
+    for _ in 0..<3 {
+      try #require(network.accept()).close()
+    }
+    let silent = try #require(network.accept())
+    let start = Date()
+    try #require(network.accept()).close()
+    #expect(Date().timeIntervalSince(start) > Server.dialSilence - 1, "dialed again too soon")
+    silent.close()
+    #expect(links.all.allSatisfy { $0.state == .waiting }, "\(links.all)")
+    let lines = LogRing.shared.lines().filter { $0.contains("cannot reach 127.0.0.1:\(network.port)") }
+    #expect(lines.count == 2, "\(lines)")
   }
 
   /// Linux keeps USB 3 link power management off only while the comma talks.

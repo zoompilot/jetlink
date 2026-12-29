@@ -372,7 +372,7 @@ stop any server using the same cache first.
 | `--listen` | on without `--usb` | Listen on TCP for bench tools. No authentication: trusted networks only. |
 | `--host ADDR` | `0.0.0.0` | The address to listen on. |
 | `--port N` | `5599` | The TCP port. |
-| `--dial HOST[:PORT]` | none | Also dial this address and serve it, as the phone apps dial the comma (`192.168.60.1:5599`) over its USB network interface. |
+| `--dial HOST[:PORT]` | none | Also dial this address and serve it, as the phone apps dial the comma (`192.168.60.1:5599`) over its USB network interface. With `--usb` too, the first comma heard from keeps the server until its session ends. |
 | `--cache DIR` | [see below](#cache-folder-and-environment) | Models and prepared engines. |
 | `--backend B` | `auto` | `auto` takes TensorRT where it loads, then on Linux LiteRT on a Vulkan GPU, else ONNX Runtime; `trt`, `litert` or `ort` that cannot run here is an error. The service passes `trt` (`litert` on an AMD or Intel GPU), so a machine without it fails loudly instead of serving from the CPU. |
 | `--device D` | per backend | `trt`: the CUDA device index (0). `ort`: `ane` (default), `ane-both`, `ane-whole`, `coreml` or `cpu` on a Mac; `cpu` on Linux. `litert`: `gpu` (default) or `cpu`. |

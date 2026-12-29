@@ -47,7 +47,22 @@ stop and ask who manages the PC.
    works too and stays.
    To undo it: Device Manager, the jetlink device, Uninstall device.
 
-3. USE
+3. A NETWORK CABLE INSTEAD OF USB
+
+   For a comma whose USB port is taken. It needs a USB hub with an Ethernet port
+   at the comma, a network port or a USB Ethernet adapter at the PC (both 1 Gbit/s
+   or faster), a network cable between the two, and software on the comma that
+   takes Jetlink over a network cable.
+      - Plug it in. There is nothing to set, no USB driver and no administrator.
+      - The PC gives itself an address on that cable. The first time this can take
+        a minute. Leave the adapter's address on automatic (DHCP).
+      - Jetlink looks for the comma at 169.254.60.1, port 5599, all the time. The PC
+        makes the connection, so Windows' firewall needs no rule for it.
+      - The icon then says "over network cable".
+   Use the cable or USB, not both. With both, the first one keeps the link.
+   With a Wi-Fi network at the same time, the internet stays on the Wi-Fi.
+
+4. USE
 
    The icon is in the taskbar's corner:
       yellow   starting, loading the model, or waiting for the comma
@@ -57,13 +72,14 @@ stop and ask who manages the PC.
    opened". For any other problem, Open log in the menu says more.
 
    Windows' firewall may ask about jetlink-server the first time. Cancel is
-   right: the status page then opens on this PC only, and USB does not need it.
+   right: the status page then opens on this PC only, and the comma does not need
+   it, over USB or a network cable.
 
    Use the charger and leave the lid open. Quit from the menu.
    The log is %LOCALAPPDATA%\Jetlink\tray.log. With the older part, tray.old.log,
    it never needs more than 1 MB.
 
-4. UPDATE OR REMOVE
+5. UPDATE OR REMOVE
 
    Update: open the newer Jetlink-Setup.exe and click Install. It quits
    Jetlink first, so do it parked. Your models and settings stay.

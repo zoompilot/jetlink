@@ -49,9 +49,23 @@ life of the app; the menu item **Install USB driver...** opens it at any time. O
   it does not start the app.
 - `JetlinkTray.exe --no-offer` opens that window only from the menu: a silent setup.
 
+## The network cable
+
+The comma can also be on a network cable. The server then dials it at
+`169.254.60.1:5599`, a link-local address, beside looking for it on USB:
+
+- It dials about every 1.5 seconds for as long as it runs. Each reason why the
+  comma cannot be reached is in the log once until the next session. The
+  packets have a TTL of 1, so without such a cable they end at the first router.
+- A connection counts as a comma when the comma has sent something.
+- The first comma heard from, on USB or on the cable, keeps the server until its
+  session ends. A pulled cable ends a session after about 11 seconds at most.
+- The menu and the tooltip then say "over network cable", and the app does not
+  offer the USB driver.
+
 ## The server
 
-The app runs `jetlink-server serve --usb --status-port 5600 --web-auth <file> --tensorrt-libs <folder>`
+The app runs `jetlink-server serve --usb --dial 169.254.60.1 --status-port 5600 --web-auth <file> --tensorrt-libs <folder>`
 and reads `/events` on 127.0.0.1 ([protocol](../../docs/control-protocol.md)).
 The server makes the page's password at the first start; **Show status page
 password** shows it, with a button to copy it. If you change it on the page, the app cannot sign in any

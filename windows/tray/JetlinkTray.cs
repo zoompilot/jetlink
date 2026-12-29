@@ -58,6 +58,7 @@ sealed class Status {
   public bool Open, Refused;
   public double LastContact = double.NegativeInfinity;
   public string Link, LinkDetail, CatalogError;
+  string medium;
   string server, engine, engineDetail, sha;
   string download, downloadDetail;
   double downloaded, downloadSize;
@@ -77,7 +78,7 @@ sealed class Status {
     if (e == null) throw new ArgumentException("not a JSON object");
     switch (Str(e, "event")) {
       case "server": server = Str(e, "state"); break;
-      case "link": Link = Str(e, "state"); LinkDetail = Str(e, "detail"); break;
+      case "link": Link = Str(e, "state"); LinkDetail = Str(e, "detail"); medium = Str(e, "medium"); break;
       case "engine":
         engine = Str(e, "state");
         engineDetail = Str(e, "detail");
@@ -128,6 +129,9 @@ sealed class Status {
   /// The loaded model's sha256 while the model index has not named it.
   public string Unlisted { get { return engine == "ready" && sha != null && !listed.ContainsKey(sha) ? sha : null; } }
 
+  /// The comma is connected over the network cable. The server dials no other address than the comma's on it.
+  public bool OnNetwork { get { return Link == "connected" && medium == "tcp"; } }
+
   /// 0 to 1 for the window's bar, NaN when not known.
   public double Progress { get { return engine == "building" || engine == "loading" ? frac : download == "progress" ? downloaded / downloadSize : double.NaN; } }
 
@@ -155,14 +159,15 @@ sealed class Status {
     if (Link == "waiting" && LinkDetail != null && LinkDetail.StartsWith("could not open the gadget: "))
       return new State(Light.Red, "The comma cannot be opened", LinkDetail.Substring(27));
     if (Link != "connected") return new State(Light.Yellow, "Waiting for the comma", Model);
-    if (now - statsAt > Fresh) return new State(Light.Yellow, "Comma connected, no frames now", Model);
+    string cable = OnNetwork ? " over network cable" : "";
+    if (now - statsAt > Fresh) return new State(Light.Yellow, "Comma connected" + cable + ", no frames now", Model);
     string detail = Model + ", " + Show(mean, " ms a frame") + ", " + Show(fps, " fps");
-    if (slow > 0 || p99 > BudgetMs) return new State(Light.Red, "Slow frames", detail);
+    if (slow > 0 || p99 > BudgetMs) return new State(Light.Red, "Slow frames" + cable, detail);
     // The comma sends 20 a second; under 18 some are missing or it just began.
-    if (fps < 18) return new State(Light.Yellow, "Comma connected, some frames missing", detail);
+    if (fps < 18) return new State(Light.Yellow, "Comma connected" + cable + ", some frames missing", detail);
     // Green only for numbers that are there and good: NaN fails here.
-    if (slow == 0 && p99 <= BudgetMs && fps >= 18) return new State(Light.Green, "Serving, frames on time", detail);
-    return new State(Light.Yellow, "Comma connected, frame times unknown", detail);
+    if (slow == 0 && p99 <= BudgetMs && fps >= 18) return new State(Light.Green, "Serving" + cable + ", frames on time", detail);
+    return new State(Light.Yellow, "Comma connected" + cable + ", frame times unknown", detail);
   }
 
   string Model {
@@ -347,6 +352,8 @@ sealed class StatusReader {
 /// Runs the server. Every call comes from one thread; Tick does the waiting.
 sealed class Supervisor {
   public const string ServerName = "jetlink-server.exe";
+  /// The comma's own address on a network cable between it and this computer.
+  const string CommaAddress = "169.254.60.1";
   const double StopSeconds = 10;
 
   readonly string exe, folder;
@@ -383,6 +390,14 @@ sealed class Supervisor {
   /// The last the server said; kept over a crash until it says otherwise, but
   /// not for a server that crashed six times in a row, about a minute.
   public bool CommaConnected { get { return wanted && wasConnected && failures < 6; } }
+
+  /// The comma uses the network cable, so nothing is missing on USB.
+  public bool OnNetwork {
+    get {
+      if (process == null || stopping) return false;
+      lock (reader.Status) return reader.Status.OnNetwork;
+    }
+  }
 
   /// 1, 2, 4 ... 60 seconds.
   public static double RestartDelay(int failures) { return Math.Min(60, Math.Pow(2, failures - 1)); }
@@ -492,7 +507,7 @@ sealed class Supervisor {
       if (IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(l => l.Port == port))
         throw new InvalidOperationException("Another program uses port " + port);
       string password = PagePassword();
-      Process p = Spawn("serve --usb --status-port " + port + " --web-auth \"" + AuthFile + "\" --tensorrt-libs \"" + setup.Libraries + "\"");
+      Process p = Spawn("serve --usb --dial " + CommaAddress + " --status-port " + port + " --web-auth \"" + AuthFile + "\" --tensorrt-libs \"" + setup.Libraries + "\"");
       p.OutputDataReceived += (s, e) => { if (e.Data != null) Log.Write("server: " + e.Data); };
       p.BeginOutputReadLine();
       process = p;
@@ -967,6 +982,8 @@ sealed class UsbDriver {
   public Func<int> Look, Install;
   /// Windows binds the driver by itself to a comma that has the descriptors for it. How long that may take, and how often to look.
   public double Patience = 10, Again = 2;
+  /// No window by itself now: a comma is connected without USB.
+  public bool Quiet;
 
   readonly string exe;
   readonly bool offers;
@@ -1015,7 +1032,7 @@ sealed class UsbDriver {
     if (code != NoDriver) since = double.NaN;
     else if (double.IsNaN(since)) since = Clock.Now;
     if (Window == null && !asked) {
-      if (code != NoDriver || offered || !offers) return;
+      if (code != NoDriver || offered || !offers || Quiet) return;
       if (Clock.Now - since < Patience) {
         lookAt = Clock.Now + Again;
         return;
@@ -1541,6 +1558,7 @@ sealed class TrayApp : ApplicationContext {
     line.Text = (state.Line + (Log.Problem == null ? "" : ". The log cannot be written: " + Log.Problem)).Replace("&", "&&");
     startStop.Text = supervisor.Wanted ? "Stop" : "Start";
     ShowSetup(state);
+    driver.Quiet = supervisor.OnNetwork;
     driver.Tick();
   }
 

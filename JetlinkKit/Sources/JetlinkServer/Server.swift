@@ -48,7 +48,9 @@ public struct DialTarget: Sendable, Equatable, CustomStringConvertible {
 /// dialed connection is served the same way, and the listener stays open
 /// beside it for test tools and a Mac on the LAN. The server can be the USB host
 /// instead, as the Python server is with `--transport usb`: it opens the
-/// gadget's vendor interface whenever the comma is on the bus.
+/// gadget's vendor interface whenever the comma is on the bus. With USB and
+/// a dial target both, the first comma heard from keeps the server until its
+/// session ends, on either link.
 ///
 /// The host builds the backend and the gadget and passes them in, so nothing
 /// here knows which runtime runs the model or how a platform reaches USB.
@@ -90,6 +92,9 @@ public final class Server: @unchecked Sendable {
   /// A dial that takes longer has no comma behind it.
   public static let dialTimeout: TimeInterval = 1.0
   public static let dialInterval: TimeInterval = 0.5
+  /// Beside USB: a dialed connection that says nothing for longer is dropped
+  /// and dialed again.
+  static let dialSilence: TimeInterval = 5.0
   /// Between attempts to listen again after the socket went away.
   static let relistenBackoff: ClosedRange<TimeInterval> = 0.5...5.0
   /// How often to look for the gadget, and to retry one that is on the bus but
@@ -412,10 +417,29 @@ public final class Server: @unchecked Sendable {
     thread.start()
   }
 
+  /// With USB and a dial target both: is a comma connected on one of them?
+  /// The other then waits for that session's end.
+  private var isTaken: Bool { configuration.usb && dialTarget != nil && currentLink.state == .connected }
+
+  /// Whether to serve a dialed connection. Beside USB only once the comma has
+  /// sent something: a proxy or a firewall can accept any connection, and one
+  /// such must not end a USB session or count as a comma.
+  private func isComma(_ transport: TCPTransport, _ target: DialTarget) throws -> Bool {
+    guard configuration.usb else { return true }
+    let end = ProcessInfo.processInfo.systemUptime + Server.dialSilence
+    while !isStopped, !isTaken, dialTarget == target {
+      if try transport.hasInput(within: Server.dialInterval) { return !isTaken }
+      if ProcessInfo.processInfo.systemUptime > end {
+        throw LinkError.timedOut("something accepts the connection, but no comma speaks on it")
+      }
+    }
+    return false
+  }
+
   /// Connects, serves, and dials again when the session ends; retries
   /// every `dialInterval` while the target stands and the server runs.
   private func dialLoop() {
-    var failed: DialTarget?
+    var said: Set<String> = []
     while true {
       lock.lock()
       guard !stopped, let target = dial else {
@@ -424,16 +448,23 @@ public final class Server: @unchecked Sendable {
         return
       }
       lock.unlock()
+      if isTaken {
+        Thread.sleep(forTimeInterval: Server.dialInterval)
+        continue
+      }
       do {
         let transport = try TCPTransport.connect(host: target.host, port: target.port, timeout: Server.dialTimeout)
-        failed = nil
-        log.info("dialed \(transport.peer)")
-        takeover(transport).done.wait()
+        defer { transport.close() }
+        if try isComma(transport, target) {
+          said = []
+          log.info("dialed \(transport.peer)")
+          takeover(transport).done.wait()
+        }
       } catch {
-        // Once per outage, not twice a second.
-        if failed != target {
-          failed = target
-          log.info("cannot reach \(target.description) yet: \(String(describing: error))")
+        // Each reason once per outage, not twice a second.
+        let why = "cannot reach \(target.description) yet: \(String(describing: error))"
+        if said.insert(why).inserted {
+          log.info(why)
         }
       }
       Thread.sleep(forTimeInterval: Server.dialInterval)
@@ -478,6 +509,10 @@ public final class Server: @unchecked Sendable {
         if currentLink.state != .connected, hooks.gadgetIdle?(.absent) == true {
           continue
         }
+        Thread.sleep(forTimeInterval: Server.usbPoll)
+        continue
+      }
+      if isTaken {
         Thread.sleep(forTimeInterval: Server.usbPoll)
         continue
       }
