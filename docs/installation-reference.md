@@ -498,7 +498,9 @@ Custom distributions need their own USB product ID.
 
 - The installer installs the newest release; `jetlink update` moves to the
   next. `jetlink update --ref main` switches to development builds (the `edge`
-  prerelease).
+  prerelease). `--ref BRANCH` installs another branch's, from its
+  `edge-BRANCH` prerelease (a `/` in the name becomes `-`), once the
+  [Release workflow has built it](publishing.md).
 - A fork pins the Jetlink it was tested with as its `jetlink_repo`. zoompilot's
   is a submodule: `develop` and `danger-unstable` pin a commit on `main`, and
   the `main` release carries develop's, which may lie between releases.
@@ -512,6 +514,23 @@ To pin a release, pass it to the installer (replace `v0.7.0`);
 ```bash
 curl -fsSL https://raw.githubusercontent.com/zoompilot/jetlink/v0.7.0/install.sh | bash -s -- --ref v0.7.0
 ```
+
+Installs and updates come from `zoompilot/jetlink`. To follow another GitHub
+repository's source and releases, such as a fork's, name it as `owner/name`:
+
+```bash
+jetlink update --repo example/jetlink
+```
+
+Later updates stay on that repository until `--repo` names another. It goes
+with `--ref`. For a first install, set `JETLINK_GITHUB_REPO` for the installer:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/example/jetlink/main/install.sh | JETLINK_GITHUB_REPO=example/jetlink bash
+```
+
+A repository's releases run as root on your computer, so name only one you
+trust.
 
 <a id="restore-a-docker-image"></a>
 

@@ -1,4 +1,10 @@
 <!-- Each release: a "Jetlink vX.Y.Z" heading underlined with =, newest first. A release that changes the fork contract ends with a **Forks** group (docs/publishing.md). -->
+Jetlink v0.11.3
+===============
+**Jetson & Linux PC**
+* **Install from a fork.** `jetlink update --repo OWNER/NAME` moves an install to another GitHub repository's releases, and later updates stay on it.
+* `--ref BRANCH` installs a branch's development build, where one has been built.
+
 Jetlink v0.11.2
 ===============
 **Jetson**

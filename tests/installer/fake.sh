@@ -395,12 +395,12 @@ case "$name" in
     done
     case "$url" in
       https://github.com) ;;
-      https://api.github.com/repos/zoompilot/jetlink/releases/latest)
+      https://api.github.com/repos/zoompilot/jetlink/releases/latest|https://api.github.com/repos/example/jetlink/releases/latest)
         # the newest release, FAKE_LATEST; without one, GitHub's rate limit
         [ -n "${FAKE_LATEST:-}" ] || { echo "curl: (22) The requested URL returned error: 403" >&2; exit 22; }
         printf '{\n  "html_url": "https://github.com/zoompilot/jetlink/releases/tag/%s",\n  "tag_name": "%s",\n  "prerelease": false\n}\n' \
           "$FAKE_LATEST" "$FAKE_LATEST" ;;
-      https://github.com/zoompilot/jetlink/releases/download/*)
+      https://github.com/zoompilot/jetlink/releases/download/*|https://github.com/example/jetlink/releases/download/*)
         # the assets scenarios.sh made; the first FAKE_DOWNLOAD_FAILS server
         # downloads are cut off part way
         file="/tmp/releases/${url#*/releases/download/}"
