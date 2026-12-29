@@ -1229,6 +1229,85 @@ class ModeldV2FaceTest(JoiningBase):
     self.assertIs(self.small.seen_inputs, inputs)
 
 
+class LegacyNamesTest(JoiningBase):
+  """A small model from sunnypilot's legacy bundles, whose camera inputs are
+  input_imgs and big_input_imgs, beside the real large model state."""
+
+  LEGACY = ('input_imgs', 'big_input_imgs')
+
+  def setUp(self):
+    super().setUp()
+    self.events = []   # ModelStateTest.make's
+    self.road, self.wide = (SimpleNamespace(data=np.zeros(8, np.uint8)) for _ in range(2))
+    client = FakeClient()
+    client.leave, client.close = mock.Mock(), mock.Mock()
+    self.big = ModelStateTest.make(self, spec_for(STATEFUL), client)
+    self.ahead = self.big.ahead = mock.Mock(**{'take.return_value': None, 'off.return_value': None})
+    self.small.run = mock.Mock(return_value={'from': 'small'})
+
+  def drive(self, s):
+    """One frame, keyed as modeld_v2 keys it: by the names it reads off the
+    model, with a transform beside them that is no camera's."""
+    bufs = {name: self.wide if 'big' in name else self.road for name in s.vision_input_names}
+    transforms = {name: np.eye(3) * (3 if 'big' in name else 2) for name in s.vision_input_names}
+    transforms['light'] = np.eye(3) * 9
+    s.run(bufs, transforms, {'desire': np.zeros(8, np.float32), 'traffic_convention': np.zeros(2, np.float32),
+                             'action_t': np.zeros(2, np.float32)})
+    return bufs, transforms
+
+  def swapped(self, names):
+    self.small.vision_input_names = list(names)
+    s = self._state()
+    self._wait_joined(s)
+    s.in_control = False
+    return s
+
+  def test_the_large_model_gets_each_camera_whatever_the_small_one_calls_it(self):
+    for names in (self.LEGACY, self.LEGACY[::-1], ('img', 'big_img')):
+      with self.subTest(names=names):
+        self.setUp()
+        s = self.swapped(names)
+        for _ in range(3):   # the swap frame, and those keyed after it
+          self.drive(s)
+          self.assertIs(s._active, self.big)
+        self.assertEqual(len(self.big.warp.started), 3)
+        for frame, big_frame, tfm, big_tfm in self.big.warp.started:
+          self.assertEqual((frame, big_frame), (self.road.data.ctypes.data, self.wide.data.ctypes.data))
+          self.assertEqual((tfm[0, 0], big_tfm[0, 0]), (2, 3))
+        # and the early warp, which goes by the same names
+        for call in self.ahead.take.call_args_list:
+          bufs, transforms, _ = call.args
+          self.assertIs(bufs['img'], self.road)
+          self.assertIs(bufs['big_img'], self.wide)
+          self.assertEqual((transforms['img'][0, 0], transforms['big_img'][0, 0]), (2, 3))
+        for call in self.ahead.plan.call_args_list:
+          self.assertEqual((call.args[0]['img'][0, 0], call.args[0]['big_img'][0, 0]), (2, 3))
+
+  def test_a_hand_back_gives_the_small_model_its_own_names(self):
+    # modeld reads the names before run(), which may hand the frame back
+    s = self.swapped(self.LEGACY)
+    self.drive(s)
+    self.assertIs(s._active, self.big)
+    self.big.client.infer_begin = mock.Mock(side_effect=RuntimeError('link gone'))
+    bufs, transforms = self.drive(s)
+    self.assertIs(s._active, self.small)
+    self.assertEqual(sorted(bufs), sorted(self.LEGACY))
+    self.assertIs(self.small.run.call_args.args[0], bufs)
+    self.assertIs(self.small.run.call_args.args[1], transforms)
+
+  def test_names_that_do_not_tell_the_cameras_apart_stay_small_and_say_so(self):
+    for names in (('input_imgs',), ('imgs_a', 'imgs_b'), ('imgs', 'big_imgs', 'big_imgs_b')):
+      with self.subTest(names=names):
+        self.setUp()
+        self.log.exception = lambda *a: self.events.append(str(sys.exc_info()[1]))
+        s = self.swapped(names)
+        self.drive(s)
+        self.assertIs(s._active, self.small)
+        self.assertEqual(self.big.warp.started, [])
+        self.small.run.assert_called_once()
+        self.assertEqual(self.events, [f"the small model's camera inputs {list(names)} are not one road and one wide camera"])
+
+
 class ProtocolTest(JoiningBase):
   """The models either side of attach, as interface pins them."""
 
