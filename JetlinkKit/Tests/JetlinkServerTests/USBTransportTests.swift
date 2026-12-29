@@ -331,7 +331,8 @@ struct ServerUSBTests {
     #expect(links.all.filter { $0.state != .waiting }.map(\.linkMedium) == [.usb3])
 
     usb.unplug()
-    let dialed = try #require(try #require(next.join(timeout: 10)).get())
+    let accepted = try #require(next.join(timeout: 10))
+    let dialed = try #require(try accepted.get())
     dialed.setReceiveTimeout(10)
     try dialed.sendJSON(.helloReq, seq: 1, ["client": ["name": "modeld", "link": ["kind": "tcp"]]])
     #expect(try dialed.recv().msgType == Wire.Msg.helloResp.rawValue)
