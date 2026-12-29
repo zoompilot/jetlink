@@ -362,7 +362,9 @@ struct ServerUSBTests {
     }
     let silent = try #require(network.accept())
     let start = Date()
-    try #require(network.accept()).close()
+    let again = Background { network.accept() }
+    let accepted = try #require(again.join(timeout: 15), "never dialed again")
+    try accepted.get()?.close()
     #expect(Date().timeIntervalSince(start) > Server.dialSilence - 1, "dialed again too soon")
     silent.close()
     #expect(links.all.allSatisfy { $0.state == .waiting }, "\(links.all)")
