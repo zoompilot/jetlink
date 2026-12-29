@@ -5,6 +5,8 @@
 # prerelease under fixed names, which is what `install.sh --ref main` installs,
 # unless the push changed only the comma's side (ci.yml's filter, repeated
 # here): the server is the same, so edge keeps the build it has.
+# Run by hand on a branch (Run workflow), here or in a fork, it does the same
+# for that branch: `install.sh --ref BRANCH` installs its edge-BRANCH.
 #
 # Signing and notarizing need six secrets (docs/publishing.md lists them). With
 # none of them the build still runs and produces an ad hoc signed zip labelled
@@ -19,6 +21,7 @@ on:
   push:
     tags: ["v*"]
     branches: [main]
+  workflow_dispatch:
 
 concurrency:
   group: release-${{ github.ref }}
@@ -36,17 +39,20 @@ env:
 jobs:
   changes:
     name: What changed
+    # by hand it builds a branch, never a release again
+    if: github.event_name == 'push' || github.ref_type == 'branch'
     runs-on: ubuntu-24.04
     outputs:
-      # a tag builds everything; main only what the server is built from
-      server: ${{ github.ref_type == 'tag' || steps.filter.outputs.apps == 'true' }}
+      # a tag builds everything, and so does a run by hand; main only what the
+      # server is built from
+      server: ${{ github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.apps == 'true' }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@v7
 
       - name: Sort the changed files
         id: filter
-        if: github.ref_type == 'branch'
+        if: github.ref_type == 'branch' && github.event_name == 'push'
         uses: dorny/paths-filter@v4
         with:
           # every: a file counts only if it matches every line below, so the
@@ -78,7 +84,7 @@ jobs:
     name: Check the tag
     # everything but the Linux server hangs off this, so a push to main builds
     # only that
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' && github.event_name == 'push'
     runs-on: ubuntu-24.04
     outputs:
       prerelease: ${{ steps.kind.outputs.prerelease }}
@@ -336,8 +342,8 @@ jobs:
   linux-server:
     name: Linux server (${{ matrix.flavor }})
     needs: changes
-    # a fork's main has no edge prerelease to fill
-    if: needs.changes.outputs.server == 'true' && (github.ref_type == 'tag' || github.repository == 'zoompilot/jetlink')
+    # a push to a fork's main has no edge prerelease to fill
+    if: needs.changes.outputs.server == 'true' && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || github.repository == 'zoompilot/jetlink')
     strategy:
       fail-fast: false
       matrix:
@@ -422,7 +428,7 @@ jobs:
   edge:
     name: Edge prerelease
     needs: linux-server
-    if: github.ref == 'refs/heads/main' && github.repository == 'zoompilot/jetlink'
+    if: github.ref_type == 'branch' && (github.event_name == 'workflow_dispatch' || (github.ref == 'refs/heads/main' && github.repository == 'zoompilot/jetlink'))
     runs-on: ubuntu-24.04
     steps:
       - name: Download the Linux server
@@ -439,7 +445,7 @@ jobs:
         working-directory: dist
         run: |
           set -euo pipefail
-          # Fixed names: the installer finds main's build without knowing its
+          # Fixed names: the installer finds a branch's build without knowing its
           # version.
           for arch in aarch64 aarch64-trt11 x86_64; do
             found=(jetlink-server-*-linux-"$arch".tar.gz)
@@ -451,15 +457,19 @@ jobs:
             mv "${found[0]}" "$name"
             sha256sum "$name" > "$name.sha256"
           done
-          NOTES="Builds of main at ${GITHUB_SHA::7}, for testing. install.sh --ref main installs them."
-          if gh release view edge >/dev/null 2>&1; then
-            # the tag follows main
-            gh api --method PATCH "repos/$GH_REPO/git/refs/tags/edge" -f sha="$GITHUB_SHA" -F force=true >/dev/null
-            gh release edit edge --prerelease --notes "$NOTES"
+          # main's is edge, any other branch's edge-BRANCH, as install.sh's
+          # edge_tag names it
+          BRANCH="$GITHUB_REF_NAME" TAG=edge TITLE=Edge
+          if [ "$BRANCH" != main ]; then TAG="edge-${BRANCH//[^A-Za-z0-9._-]/-}" TITLE="Edge ($BRANCH)"; fi
+          NOTES="Builds of $BRANCH at ${GITHUB_SHA::7}, for testing. install.sh --ref $BRANCH installs them."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # the tag follows the branch
+            gh api --method PATCH "repos/$GH_REPO/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+            gh release edit "$TAG" --prerelease --notes "$NOTES"
           else
-            gh release create edge --prerelease --title "Edge" --notes "$NOTES" --target "$GITHUB_SHA"
+            gh release create "$TAG" --prerelease --title "$TITLE" --notes "$NOTES" --target "$GITHUB_SHA"
           fi
-          gh release upload edge --clobber jetlink-server-edge-linux-*
+          gh release upload "$TAG" --clobber jetlink-server-edge-linux-*
 
   release:
     name: GitHub release

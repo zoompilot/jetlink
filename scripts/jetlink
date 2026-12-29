@@ -19,6 +19,8 @@ AWAKE_LOCK="${JETLINK_TEST_AWAKE_LOCK:-/run/jetlink-awake.lock}"
 # or the one `update --repo` moves to
 GITHUB_REPO=zoompilot/jetlink
 NEW_REPO=''
+# the branch development builds come from, as in install.sh
+EDGE_BRANCH=main
 INSTALLER_URL_BASE="https://raw.githubusercontent.com/$GITHUB_REPO"
 # the last release that ran the server in Docker
 DOCKER_LAST=v0.6.0
@@ -53,7 +55,7 @@ EOF
 load() {
   if [ ! -r "$CONF" ] || [ ! -r "$ENV_FILE" ]; then
     echo "${R}Jetlink is not installed here.${N} Install it with:"
-    echo "  curl -fsSL $INSTALLER_URL_BASE/main/install.sh | bash"
+    echo "  curl -fsSL $INSTALLER_URL_BASE/$EDGE_BRANCH/install.sh | bash"
     exit 1
   fi
   # local, so the installer sees it only from `update --repo`
@@ -410,7 +412,7 @@ run_installer() {
     export JETLINK_GITHUB_REPO=$NEW_REPO
     INSTALLER_URL_BASE="https://raw.githubusercontent.com/$NEW_REPO"
   fi
-  local src="${JETLINK_SOURCE_DIR:-}" ref="${JETLINK_REF:-main}"
+  local src="${JETLINK_SOURCE_DIR:-}" ref="${JETLINK_REF:-$EDGE_BRANCH}"
   if [ "${JETLINK_SOURCE:-git}" = git ] && [ -d "$src/.git" ]; then
     if [ "$1" = --update ] && [ -z "$NEW_REPO" ] && ! has_option --binary "$@"; then
       # with no answer the installer looks again, and says what it found
@@ -432,9 +434,9 @@ run_installer() {
     fi
     exec bash "$src/install.sh" "$@"
   fi
-  # The source copy is gone: fetch the installer again. main's installs the
+  # The source copy is gone: fetch the installer again. EDGE_BRANCH's installs the
   # newest release.
-  if [ "$ref" = latest ]; then ref=main; fi
+  if [ "$ref" = latest ]; then ref=$EDGE_BRANCH; fi
   curl -fsSL "$INSTALLER_URL_BASE/$ref/install.sh" | bash -s -- "$@"
 }
 

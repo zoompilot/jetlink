@@ -498,7 +498,9 @@ Custom distributions need their own USB product ID.
 
 - The installer installs the newest release; `jetlink update` moves to the
   next. `jetlink update --ref main` switches to development builds (the `edge`
-  prerelease).
+  prerelease). `--ref BRANCH` installs another branch's, from its
+  `edge-BRANCH` prerelease (a `/` in the name becomes `-`), once the
+  [Release workflow has built it](publishing.md).
 - A fork pins the Jetlink it was tested with as its `jetlink_repo`. zoompilot's
   is a submodule: `develop` and `danger-unstable` pin a commit on `main`, and
   the `main` release carries develop's, which may lie between releases.

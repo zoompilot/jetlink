@@ -36,6 +36,9 @@ set -Eeuo pipefail
 # (load_previous), else this one. The name goes into URLs and git commands, so
 # set_repo takes an owner/name and nothing else (scripts/jetlink has the same).
 DEFAULT_GITHUB_REPO=zoompilot/jetlink
+# the branch development builds come from, and curl | bash's installer
+# (scripts/jetlink has it too)
+EDGE_BRANCH=main
 # 1 when JETLINK_GITHUB_REPO named it
 REPO_GIVEN=0
 set_repo() {
@@ -317,7 +320,7 @@ open_input() {
   else
     die "There is no terminal to ask questions in." \
       "Run this in a terminal, or add --yes to take the recommended answers:" \
-      "  curl -fsSL $RAW_URL/main/install.sh | $RUN_WITH -s -- --yes"
+      "  curl -fsSL $RAW_URL/$EDGE_BRANCH/install.sh | $RUN_WITH -s -- --yes"
   fi
 }
 
@@ -930,9 +933,9 @@ choose_ref() {
   if [ -n "$OPT_REF" ]; then
     REF="$OPT_REF"
   elif [ "$REF" = main ] && [ -z "$RESOLVED" ]; then
-    REF=latest RESOLVED=main
+    REF=latest RESOLVED=$EDGE_BRANCH
     if [ "$SOURCE" != local ]; then
-      note "Jetlink now follows releases; for development builds, use --ref main."
+      note "Jetlink now follows releases; for development builds, use --ref $EDGE_BRANCH."
     fi
   elif [ -n "$OPT_BINARY" ] && docker_release "$REF"; then
     note "Jetlink follows releases again: it was pinned to $REF, which runs the server in Docker."
@@ -1028,7 +1031,7 @@ check_set() {
   [ "$DOCKER_ERA" = 0 ] || die "This install runs the server in Docker, and --set changes only a native one." \
     "Move it out of Docker first: jetlink update"
   { [ "$HAD_INSTALL" = 1 ] && [ -L "$SRC_ROOT/current" ]; } || die "Jetlink is not installed here, so --set has nothing to change." \
-    "Install it first: curl -fsSL $RAW_URL/main/install.sh | $RUN_WITH"
+    "Install it first: curl -fsSL $RAW_URL/$EDGE_BRANCH/install.sh | $RUN_WITH"
   [ -f "$SOURCE_DIR/scripts/jetlink" ] || die "--set keeps the Jetlink files in $SOURCE_DIR, and they are missing." \
     "Get them back with: jetlink update"
   local kv key value
@@ -1363,7 +1366,7 @@ restart_and_rerun() {
   heading "$1"
   say "  Restart the computer, then run the installer again:"
   if [ "$REF" = latest ]; then
-    say "    curl -fsSL $RAW_URL/main/install.sh | $RUN_WITH"
+    say "    curl -fsSL $RAW_URL/$EDGE_BRANCH/install.sh | $RUN_WITH"
   else
     say "    curl -fsSL $RAW_URL/$REF/install.sh | $RUN_WITH -s -- --ref $REF"
   fi
@@ -1656,8 +1659,9 @@ latest_release() {
     | sort -t. -k1.2,1n -k2,2n -k3,3n | tail -n 1
 }
 
-# Where the server for RESOLVED is: a release's own assets, or for main the
-# edge prerelease, which CI refreshes on every push under fixed names.
+# Where the server for RESOLVED is: a release's own assets, or for a branch its
+# edge prerelease, under fixed names: CI refreshes EDGE_BRANCH's on every push.
+# A branch without one stops here, before anything changes.
 # GOING_BACK: a release from before the native server, which only its own
 # installer can put back (the switch itself is decided on its source).
 ASSET_URL='' GOING_BACK=0 REUSE_SERVER=0
@@ -1673,21 +1677,38 @@ choose_server() {
       "  ./install.sh --binary dist/jetlink-server-<version>-$FLAVOR.tar.gz"
   fi
   case "$RESOLVED" in
-    main) ASSET_URL="$RELEASES_URL/edge/jetlink-server-edge-$FLAVOR.tar.gz" ;;
     v[0-9]*)
       ASSET_URL="$RELEASES_URL/$RESOLVED/jetlink-server-${RESOLVED#v}-$FLAVOR.tar.gz"
       if docker_release "$RESOLVED"; then GOING_BACK=1; fi ;;
-    *) no_server ;;
+    local) no_server ;;
+    *)
+      ASSET_URL="$RELEASES_URL/$(edge_tag "$RESOLVED")/jetlink-server-edge-$FLAVOR.tar.gz"
+      [ "$RESOLVED" != "$EDGE_BRANCH" ] || return 0
+      local rc=0
+      curl -fsSL --max-time 20 -o /dev/null "$ASSET_URL.sha256" >>"$LOG" 2>&1 || rc=$?
+      # with no answer at all, the download tries again and says so
+      if [ "$rc" = 22 ]; then no_server; fi ;;
   esac
+}
+
+# The prerelease with a branch's server: edge for EDGE_BRANCH, else edge-BRANCH
+# with - for a / or the like, as release.yml names it.
+edge_tag() {
+  if [ "$1" = "$EDGE_BRANCH" ]; then echo edge; else echo "edge-${1//[^A-Za-z0-9._-]/-}"; fi
+}
+
+# a tag or branch name, which goes into URLs and git commands, and nothing else
+valid_ref() {
+  [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] && [[ $1 != *..* ]] && [[ $1 != *.lock ]] && [[ $1 != */ ]]
 }
 
 no_server() {
   # A release from before this system's build existed: a new JetPack's server
-  # reaches main, and so the edge prerelease, before a release carries it.
+  # reaches EDGE_BRANCH, and so the edge prerelease, before a release carries it.
   if [[ $RESOLVED =~ ^v[0-9] ]]; then
     die "Jetlink $RESOLVED has no server for this system yet ($FLAVOR)." \
       "The build for it is newer than that release. Until a release has it, install the development build:" \
-      "  curl -fsSL $RAW_URL/main/install.sh | $RUN_WITH -s -- --ref main"
+      "  curl -fsSL $RAW_URL/$EDGE_BRANCH/install.sh | $RUN_WITH -s -- --ref $EDGE_BRANCH"
   fi
   die "There is no ready-made Jetlink server for $RESOLVED." \
     "Build one with scripts/build-linux.sh $FLAVOR and install it with --binary."
@@ -1728,7 +1749,7 @@ hand_over() {
   [ -f "$SOURCE_DIR/scripts/jetlink-run-server" ] || return 0
   [ -z "$OPT_BINARY" ] || die "$RESOLVED runs Jetlink in Docker, so --binary does not apply to it."
   note "$RESOLVED runs Jetlink in Docker; its own installer takes over from here."
-  note "To come back later: curl -fsSL $RAW_URL/main/install.sh | $RUN_WITH -s -- --update --ref latest"
+  note "To come back later: curl -fsSL $RAW_URL/$EDGE_BRANCH/install.sh | $RUN_WITH -s -- --update --ref latest"
   save_log >/dev/null
   exec bash "$SOURCE_DIR/install.sh" "${ARGS[@]}"
 }
@@ -2248,7 +2269,7 @@ check_gpu() {
     # a server from before LiteRT ran on Linux GPUs has no --litert-libs
     grep -qs 'JETLINK_LITERT' "$NEW_DIR/$SHARE/systemd/$UNIT.service" \
       || die "The Jetlink server $SERVER_VERSION runs on NVIDIA GPUs only." \
-        "AMD and Intel GPUs need a newer one: run the installer without --ref, or with --ref main."
+        "AMD and Intel GPUs need a newer one: run the installer without --ref, or with --ref $EDGE_BRANCH."
   fi
   printf '\n==> %s/bin/jetlink-server backends --backend %s %s\n' "$NEW_DIR" "$BACKEND" "${args[*]}" >>"$LOG"
   out="$(as_root "$NEW_DIR/bin/jetlink-server" backends --backend "$BACKEND" "${args[@]}" 2>&1)" || rc=$?
@@ -2957,6 +2978,7 @@ parse_args() {
     set_repo "$JETLINK_GITHUB_REPO" || die "Not a GitHub repository (owner/name): $JETLINK_GITHUB_REPO"
     REPO_GIVEN=1
   fi
+  [ -z "$OPT_REF" ] || valid_ref "$OPT_REF" || die "Not a release or branch name: $OPT_REF"
   if [ ${#OPT_SET[@]} -gt 0 ]; then
     if [ "$OPT_UPDATE" = 1 ] || [ "$OPT_UNINSTALL" = 1 ] || [ -n "$OPT_REF" ] || [ -n "$OPT_BINARY" ]; then
       die "--set does not go with --update, --uninstall, --ref or --binary." \

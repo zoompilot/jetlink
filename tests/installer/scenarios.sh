@@ -2502,6 +2502,58 @@ expect_no_file /etc/jetlink
 expect_no_file /opt/jetlink
 expect_out "sudo apt remove libnvinfer10 libnvonnxparsers10 libnvinfer-plugin10"
 expect_file /mnt/data/jetlink/engines/abc.plan
+scenario "--ref takes a branch's build from its own edge prerelease, and an update keeps to the branch"
+reset_box; jetson 39 2.1
+git -C /tmp/repo branch -f feat/web HEAD
+make_release edge-feat-web 0.12.0-dev.3 edge
+run_installer curl '' --yes --ref feat/web
+expect_rc 0
+expect_ran "https://github.com/zoompilot/jetlink/releases/download/edge-feat-web/jetlink-server-edge-linux-aarch64.tar.gz"
+expect_link /opt/jetlink/current /opt/jetlink/0.12.0-dev.3
+expect_in /etc/jetlink/install.conf "JETLINK_REF=feat/web"
+expect_in /etc/jetlink/install.conf "JETLINK_VERSION=feat/web"
+: >"$FAKE_LOG"
+cli update
+expect_rc 0
+expect_out "Getting the newest Jetlink (feat/web)"
+expect_ran "releases/download/edge-feat-web/jetlink-server-edge-linux-aarch64.tar.gz"
+# a branch with no build stops with the install as it was
+git -C /tmp/repo branch -f no-build HEAD
+: >"$FAKE_LOG"
+cli update --ref no-build
+expect_rc 1
+expect_out "There is no ready-made Jetlink server for no-build."
+expect_not_ran "systemctl stop"
+expect_in /etc/jetlink/install.conf "JETLINK_REF=feat/web"
+cli update --ref main
+expect_rc 0
+expect_ran "releases/download/edge/jetlink-server-edge-linux-aarch64.tar.gz"
+
+scenario "a fork that develops on another branch changes EDGE_BRANCH alone"
+reset_box; jetson 39 2.1
+sed 's/^EDGE_BRANCH=main$/EDGE_BRANCH=develop/' "$SRC/install.sh" >/tmp/install-develop.sh
+bash -s -- --yes --dry-run --ref develop </tmp/install-develop.sh >"$OUT" 2>&1; RC=$?
+expect_rc 0
+bash -s -- --dry-run </tmp/install-develop.sh >"$OUT" 2>&1; RC=$?
+expect_rc 1
+expect_out "zoompilot/jetlink/develop/install.sh | bash -s -- --yes"
+jetson 39 2.2
+mv /tmp/releases/v0.9.0 /tmp/held
+FAKE_LATEST=v0.9.0 bash -s -- --yes </tmp/install-develop.sh >"$OUT" 2>&1; RC=$?
+mv /tmp/held /tmp/releases/v0.9.0
+expect_rc 1
+expect_out "zoompilot/jetlink/develop/install.sh | bash -s -- --ref develop"
+
+scenario "a --ref that is not a tag or branch name is refused, and nothing changes"
+reset_box; jetson 39 2.1
+for bad in "x'; reboot; '" "v1'; reboot; '" 'a b' ../x a/../b -x /x x/ x.lock 'x;reboot' $'x\nreboot'; do
+  run_installer curl '' --yes --ref "$bad"
+  expect_rc 1
+  expect_out "Not a release or branch name: "
+done
+check "something ran" test ! -s "$FAKE_LOG"
+expect_no_file /etc/jetlink
+
 scenario "JETLINK_GITHUB_REPO installs from another repository, and updates stay on it"
 # GitHub's clone URLs, each repository its own: example's has a file more
 unset JETLINK_REPO_URL
