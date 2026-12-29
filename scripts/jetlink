@@ -15,7 +15,11 @@ UNIT_FILE=/etc/systemd/system/$UNIT.service
 # the server does not suspend while anyone holds a shared lock on this; it
 # makes the file, readable by all, when it starts
 AWAKE_LOCK="${JETLINK_TEST_AWAKE_LOCK:-/run/jetlink-awake.lock}"
-INSTALLER_URL_BASE="https://raw.githubusercontent.com/zoompilot/jetlink"
+# the GitHub repository updates come from: the one install.conf saved (load),
+# or the one `update --repo` moves to
+GITHUB_REPO=zoompilot/jetlink
+NEW_REPO=''
+INSTALLER_URL_BASE="https://raw.githubusercontent.com/$GITHUB_REPO"
 # the last release that ran the server in Docker
 DOCKER_LAST=v0.6.0
 
@@ -52,6 +56,8 @@ load() {
     echo "  curl -fsSL $INSTALLER_URL_BASE/main/install.sh | bash"
     exit 1
   fi
+  # local, so the installer sees it only from `update --repo`
+  local JETLINK_GITHUB_REPO=''
   set -a
   # shellcheck disable=SC1090
   . "$CONF"
@@ -60,6 +66,13 @@ load() {
   # the unit's own default, for a server.env from before the installer wrote it
   : "${JETLINK_BACKEND:=trt}"
   set +a
+  if valid_repo "$JETLINK_GITHUB_REPO"; then GITHUB_REPO=$JETLINK_GITHUB_REPO; fi
+  INSTALLER_URL_BASE="https://raw.githubusercontent.com/$GITHUB_REPO"
+}
+
+# an owner/name, which goes into URLs and git commands, as install.sh's set_repo takes it
+valid_repo() {
+  [[ $1 =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] && [[ $1 != */. ]] && [[ $1 != */.. ]]
 }
 
 as_root() {
@@ -273,7 +286,7 @@ read_secret() {
 # finds it: GitHub's latest release, else the highest vX.Y.Z tag.
 latest_release() {
   local json re='"tag_name"[[:space:]]*:[[:space:]]*"(v[0-9]+\.[0-9]+\.[0-9]+)"'
-  json="$(curl -fsSL --max-time 20 https://api.github.com/repos/zoompilot/jetlink/releases/latest 2>/dev/null || true)"
+  json="$(curl -fsSL --max-time 20 "https://api.github.com/repos/$GITHUB_REPO/releases/latest" 2>/dev/null || true)"
   if [[ $json =~ $re ]]; then
     echo "${BASH_REMATCH[1]}"
     return 0
@@ -389,12 +402,17 @@ cmd_power() {
 # update, setup and uninstall are the installer's: it is the one place that
 # knows what it changed on this computer. An update runs the installer of the
 # version it moves to; one with --binary keeps the source it has, as the
-# installer does.
+# installer does. So does one with --repo: the installer here gets the source
+# from the repository named, and saves it once the server from there runs.
 run_installer() {
   load
+  if [ -n "$NEW_REPO" ]; then
+    export JETLINK_GITHUB_REPO=$NEW_REPO
+    INSTALLER_URL_BASE="https://raw.githubusercontent.com/$NEW_REPO"
+  fi
   local src="${JETLINK_SOURCE_DIR:-}" ref="${JETLINK_REF:-main}"
   if [ "${JETLINK_SOURCE:-git}" = git ] && [ -d "$src/.git" ]; then
-    if [ "$1" = --update ] && ! has_option --binary "$@"; then
+    if [ "$1" = --update ] && [ -z "$NEW_REPO" ] && ! has_option --binary "$@"; then
       # with no answer the installer looks again, and says what it found
       if [ "$ref" = latest ]; then ref="$(latest_release "$src")"; fi
       has_option --ref "$@" || stay_native "$ref"
@@ -460,7 +478,19 @@ main() {
         echo "$tag"
         exit 0
       fi
-      as_root update "$@"; run_installer --update "$@" ;;
+      as_root update "$@"
+      # --repo is this command's alone: the installer gets it in JETLINK_GITHUB_REPO
+      local args=()
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --repo|--repo=*)
+            if [ "$1" = --repo ]; then shift; NEW_REPO="${1:-}"; else NEW_REPO="${1#--repo=}"; fi
+            valid_repo "$NEW_REPO" || { echo "Not a GitHub repository (owner/name): $NEW_REPO" >&2; exit 2; } ;;
+          *) args+=("$1") ;;
+        esac
+        shift
+      done
+      run_installer --update "${args[@]}" ;;
     setup|configure|reconfigure) as_root setup "$@"; run_installer --reconfigure "$@" ;;
     password|passwd) as_root password "$@"; cmd_password "$@" ;;
     uninstall|remove) as_root uninstall "$@"; run_installer --uninstall "$@" ;;

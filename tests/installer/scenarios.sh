@@ -2502,6 +2502,104 @@ expect_no_file /etc/jetlink
 expect_no_file /opt/jetlink
 expect_out "sudo apt remove libnvinfer10 libnvonnxparsers10 libnvinfer-plugin10"
 expect_file /mnt/data/jetlink/engines/abc.plan
+scenario "JETLINK_GITHUB_REPO installs from another repository, and updates stay on it"
+# GitHub's clone URLs, each repository its own: example's has a file more
+unset JETLINK_REPO_URL
+rm -rf /tmp/example
+git clone -q /tmp/repo /tmp/example
+echo example >/tmp/example/example.txt
+git -C /tmp/example add example.txt
+git -C /tmp/example -c user.name=test -c user.email=test@example.invalid commit -qm "example's own"
+git -C /tmp/example tag -f v0.10.0 >/dev/null
+git config --global url.file:///tmp/repo.insteadOf https://github.com/zoompilot/jetlink.git
+git config --global url.file:///tmp/example.insteadOf https://github.com/example/jetlink.git
+expect_origin() { check "origin is not $1" test "$(git -C /opt/jetlink/src config remote.origin.url)" = "$1"; }
+reset_box; jetson 39 2.1; unset JETLINK_REPO_URL
+JETLINK_GITHUB_REPO=example/jetlink run_installer curl '' --yes
+expect_rc 0
+expect_ran "https://api.github.com/repos/example/jetlink/releases/latest"
+expect_ran "https://github.com/example/jetlink/releases/download/v0.10.0/jetlink-server-0.10.0-linux-aarch64.tar.gz"
+expect_origin https://github.com/example/jetlink.git
+expect_file /opt/jetlink/src/example.txt
+expect_in /etc/jetlink/install.conf "JETLINK_GITHUB_REPO=example/jetlink"
+cli update
+expect_rc 0
+run_installer curl '' --update
+expect_rc 0
+cli setup --set clocks=off
+expect_rc 0
+cli update --check
+expect_rc 0
+expect_in /etc/jetlink/install.conf "JETLINK_GITHUB_REPO=example/jetlink"
+expect_not_ran "zoompilot/jetlink"
+
+scenario "the commands shown for another repository name it"
+reset_box; jetson 39 2.1
+JETLINK_GITHUB_REPO=example/jetlink run_installer curl ''
+expect_rc 1
+expect_out "curl -fsSL https://raw.githubusercontent.com/example/jetlink/main/install.sh | JETLINK_GITHUB_REPO=example/jetlink bash -s -- --yes"
+run_installer curl ''
+expect_rc 1
+expect_out "curl -fsSL https://raw.githubusercontent.com/zoompilot/jetlink/main/install.sh | bash -s -- --yes"
+
+scenario "jetlink update --repo moves an install to another repository; one that fails leaves it where it was"
+reset_box; jetson 39 2.1; unset JETLINK_REPO_URL
+run_installer curl '' --yes
+expect_rc 0
+expect_origin https://github.com/zoompilot/jetlink.git
+expect_in /etc/jetlink/install.conf "JETLINK_GITHUB_REPO=zoompilot/jetlink"
+: >"$FAKE_LOG"
+FAKE_SERVER_BROKEN=1 cli update --repo example/jetlink
+expect_rc 1
+expect_out "The previous Jetlink server is running again."
+expect_origin https://github.com/zoompilot/jetlink.git
+expect_in /etc/jetlink/install.conf "JETLINK_GITHUB_REPO=zoompilot/jetlink"
+: >"$FAKE_LOG"
+cli update --repo example/jetlink
+expect_rc 0
+expect_origin https://github.com/example/jetlink.git
+expect_file /opt/jetlink/src/example.txt
+expect_in /etc/jetlink/install.conf "JETLINK_GITHUB_REPO=example/jetlink"
+expect_not_ran "zoompilot/jetlink"
+cli update --repo=zoompilot/jetlink --ref v0.9.0
+expect_rc 0
+expect_origin https://github.com/zoompilot/jetlink.git
+expect_no_file /opt/jetlink/src/example.txt
+expect_in /etc/jetlink/install.conf "JETLINK_GITHUB_REPO=zoompilot/jetlink"
+expect_in /etc/jetlink/install.conf "JETLINK_REF=v0.9.0"
+# an origin changed by hand stays while no repository is named
+git -C /opt/jetlink/src remote set-url origin /tmp/repo
+cli update
+expect_rc 0
+expect_origin /tmp/repo
+# with the source gone, the installer comes from the repository named
+rm -rf /opt/jetlink/src
+sed -i 's/^JETLINK_REF=.*/JETLINK_REF=latest/' /etc/jetlink/install.conf
+cli update --repo example/jetlink
+expect_ran "https://raw.githubusercontent.com/example/jetlink/main/install.sh"
+
+scenario "a repository that is not owner/name is refused, and nothing changes"
+reset_box; jetson 39 2.1
+for bad in example a/b/c ../jetlink example/.. "a/b'; reboot; '" https://github.com/example/jetlink; do
+  JETLINK_GITHUB_REPO=$bad run_installer curl '' --yes
+  expect_rc 1
+  expect_out "Not a GitHub repository (owner/name): $bad"
+done
+expect_no_file /etc/jetlink
+run_installer curl '' --yes
+expect_rc 0
+: >"$FAKE_LOG"
+for bad in example a/b/c ../jetlink example/.. "a/b'; reboot; '" ''; do
+  cli update --repo "$bad"
+  expect_rc 2
+  expect_out "Not a GitHub repository (owner/name): $bad"
+done
+cli update --repo
+expect_rc 2
+check "something ran" test ! -s "$FAKE_LOG"
+expect_in /etc/jetlink/install.conf "JETLINK_GITHUB_REPO=zoompilot/jetlink"
+git config --global --remove-section url.file:///tmp/repo
+git config --global --remove-section url.file:///tmp/example
 show_on_failure
 
 echo
