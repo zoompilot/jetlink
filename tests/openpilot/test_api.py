@@ -167,6 +167,16 @@ class LoadTest(OpenpilotTest):
     self.init_device.assert_not_called()
     self.assertTrue(self.op.log.has('no usable gadget (no configfs), staying on the small model'))
 
+  def test_over_wifi_no_gadget_is_needed(self):
+    # the join dials the phone; the owner builds no gadget in this mode, so
+    # after a reboot there is none
+    self.patch(gadget, 'link_configured', return_value=False)
+    self.patch(self.parts.warps, 'built', return_value=True)
+    for mode, joins in (('wifi', True), ('usb', False), ('ios', False)):
+      with self.subTest(mode=mode):
+        self.op.set_mode(mode)
+        self.assertIs(self.jl.prepare(), joins)
+
   def test_the_link_off_says_no_before_any_setup(self):
     with mock.patch.object(self.jl, 'enabled', return_value=False), \
          mock.patch.object(gadget, 'link_configured') as link_configured:
