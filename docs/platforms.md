@@ -67,6 +67,9 @@ Windows 11, 64-bit, and an RTX 20 series or newer with driver 580 or newer.
 that gets TensorRT and the model and shows the state. It is not signed. The
 "Windows" workflow builds it as the artifact `Jetlink-Setup`;
 [the README](../windows/README.txt) in it says how to use it.
+The server can also serve a comma over a
+[network cable](../windows/tray/README.md#the-network-cable). This is not yet
+tested on real hardware.
 
 ### In WSL2
 

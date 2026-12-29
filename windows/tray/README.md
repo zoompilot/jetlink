@@ -51,6 +51,8 @@ life of the app; the menu item **Install USB driver...** opens it at any time. O
 
 ## The network cable
 
+Not yet tested on real hardware.
+
 The comma can also be on a network cable. The server then dials it at
 `169.254.60.1:5599`, a link-local address, beside looking for it on USB:
 

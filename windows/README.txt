@@ -49,6 +49,8 @@ stop and ask who manages the PC.
 
 3. A NETWORK CABLE INSTEAD OF USB
 
+   New in 0.11.2.2, and not yet tested with a real comma and cable.
+
    For a comma whose USB port is taken. It needs a USB hub with an Ethernet port
    at the comma, a network port or a USB Ethernet adapter at the PC (both 1 Gbit/s
    or faster), a network cable between the two, and software on the comma that

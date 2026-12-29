@@ -28,7 +28,7 @@ env:
   # The version is jetlink/__init__.py's, as on the Mac. For a later Windows
   # release of the same version, count this up: 1 makes 0.11.2.1. Back to 0
   # when __version__ changes.
-  WINDOWS_REVISION: "1"
+  WINDOWS_REVISION: "2"
   # The Mac's and Linux's Swift (ci.yml), from swift.org
   SWIFT_VERSION: "6.3.3"
   SWIFT_SHA256: 235626548f249cd516d3d4d90eee980dccad46f3822dac1f8e3119b0fede94b7
