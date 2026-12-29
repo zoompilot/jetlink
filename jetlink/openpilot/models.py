@@ -298,6 +298,12 @@ class Models:
       return default, at
     return None, None
 
+  def picked(self) -> bool:
+    """Has a model been picked here, the default included when it was chosen
+    by emptying the slot? False is selected_model() falling back to the
+    default, or going by the server's pick alone."""
+    return self._own()[0] is not None
+
   def _own_row(self, own: dict) -> dict:
     return self._row(own['name'], own['ref'], own['sha256'])
 

@@ -218,6 +218,7 @@ class TestFetchRun(OpenpilotTest):
     super().setUp()
     self.op.set_mode('usb')
     self.patch(self.parts.models, 'selected_model', return_value=dict(self.MODEL))
+    self.picked = self.patch(self.parts.models, 'picked', return_value=True)
     network.ROUTES.write_text(route_table(('wlan0', 600)))
     self.run_ = fetch.FetchRun(self.parts)
 
@@ -233,6 +234,25 @@ class TestFetchRun(OpenpilotTest):
     with mock.patch.object(self.parts.models, 'fetch_shipped_model') as download:
       self.assertEqual(self.run_.run(), fetch.EXIT_NOTHING)
     download.assert_not_called()
+
+  def test_the_default_waits_for_a_device(self):
+    # nothing picked and nothing ever connected: a new setup must not cost
+    # 0.8 to 1.8 GB for a model nobody asked for
+    from jetlink.comma import gadget
+    self.picked.return_value = False
+    self.assertIsNone(self.run_.wanted())
+    gadget.write_record(gadget.SERVER, {'device': 'orin'})
+    self.assertEqual(self.run_.wanted(), self.MODEL)
+
+  def test_a_model_no_longer_wanted_stops_the_download(self):
+    self.run_.model = self.run_.wanted()
+    self.assertIsNone(self.run_.block())
+    built = self.patch(self.parts.spec, 'engine_ready_for', return_value=True)
+    self.assertEqual(self.run_.block(), 'stopped', 'the Jetson fetched it itself and built it')
+    built.return_value = False
+    self.assertIsNone(self.run_.block())
+    self.parts.models.selected_model.return_value = {**self.MODEL, 'oid': 'c' * 64}
+    self.assertEqual(self.run_.block(), 'stopped', 'another model was picked')
 
   def test_a_download_is_told_of_and_cleared_once_done(self):
     def download(**kw):

@@ -359,6 +359,9 @@ class TestTheFetchRun(OwnerTest):
     self.routes.write_text('Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n'
                            f'{iface}\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\n')
 
+  def no_route(self) -> None:
+    self.routes.write_text('Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n')
+
   def fetching(self):
     o = self.owner()
     o.fetch_argv = ['fetch']
@@ -368,7 +371,7 @@ class TestTheFetchRun(OwnerTest):
       spawned.append(why)
       # what spawn_fetch notes before it starts the run
       o.fetch_seen, o.fetch_offroad = o.settings.marks(), offroad
-      o.fetch_route, o.fetch_poke = owner.network.route_mark(), False
+      o.fetch_route, o.fetch_poke = owner.network.route_mark(), None
       o.fetcher = mock.Mock(**{'poll.return_value': None})
     p = mock.patch.object(o, 'spawn_fetch', side_effect=spawn)
     self.addCleanup(p.stop)
@@ -416,13 +419,65 @@ class TestTheFetchRun(OwnerTest):
   def test_waiting_for_a_network_starts_again_when_it_changes(self):
     o, spawned = self.fetching()
     o.step()
+    self.no_route()
     self.exit(o, 3)
-    o.step()
-    o.step()
-    self.assertEqual(len(spawned), 1, 'nothing changed')
+    for _ in range(3):
+      o.step()
+    self.assertEqual(len(spawned), 1, 'there is still no network')
     self.route('wlan1')
     o.step()
     self.assertEqual(spawned[-1], 'the network changed')
+
+  def test_a_drop_that_is_over_when_the_run_exits_starts_again(self):
+    # its sockets take up to 20 s to give up: by then the same network is back
+    o, spawned = self.fetching()
+    o.step()
+    self.exit(o, 3)
+    o.step()
+    self.assertEqual(spawned[1:], ['the network changed'])
+
+  def test_a_timed_retry_leaves_a_download_alone_with_no_host(self):
+    # every 300 s of it, a slow connection never finishes a 16 MB piece
+    o, _ = self.fetching()
+    o.step()
+    o.unfinished, o.next_worker, o.had_host = True, 0.0, False
+    gadget.host_attached.return_value = False
+    o.step()
+    o.spawn_worker.assert_not_called()
+    o.fetcher.terminate.assert_not_called()
+    # a host to hand the model to, or no download to stop, and it goes ahead
+    o.attached = True
+    o.had_host = True
+    self.assertEqual(o.wanted(), 'the last run left something to do')
+    o.attached, o.fetcher = False, None
+    self.assertEqual(o.wanted(), 'the last run left something to do')
+
+  def test_a_download_that_will_not_stop_is_killed_soon(self):
+    # a stalled read holds the run for up to 20 s, and a power-off may be waiting
+    o = self.make(['provision'], fetcher=['fetch'])
+    run = o.fetcher = mock.Mock(**{'wait.side_effect': owner.subprocess.TimeoutExpired('fetch', owner.POLL)})
+    clock = iter(range(100))
+    with mock.patch.object(owner.time, 'monotonic', side_effect=lambda: float(next(clock))), mock.patch.object(o, 'beat'):
+      o.stop_fetch()
+    run.terminate.assert_called_once()
+    run.kill.assert_called_once()
+    self.assertLessEqual(run.wait.call_count, owner.FETCH_GRACE + 1)
+    self.assertLess(owner.FETCH_GRACE, owner.WORKER_GRACE)
+    self.assertIsNone(o.fetcher)
+
+  def test_the_first_hello_starts_one(self):
+    # with nothing picked, the last run had no device to fetch the default for
+    o, spawned = self.fetching()
+    o.step()
+    self.exit(o, 0)
+    o.step()
+    self.heard(o)
+    o.step()
+    self.assertEqual(len(spawned), 1, 'a device already known is no news')
+    o.server = None
+    self.heard(o)
+    o.step()
+    self.assertEqual(spawned[-1], 'a device said hello')
 
   def test_an_unfinished_one_is_tried_again_on_its_timer(self):
     o, spawned = self.fetching()
