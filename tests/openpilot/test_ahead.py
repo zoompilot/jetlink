@@ -7,6 +7,7 @@ See the LICENSE file in the root directory for more details.
 The early warp: a frame's work is used only when it is exactly that frame's.
 """
 import logging
+import threading
 import time
 
 import numpy as np
@@ -517,7 +518,34 @@ def test_frames_are_timed_by_what_became_of_them(rig):
   assert rig.ahead.summary()['frame_ms'] == {'ahead': (1, 7.0, 12.6), 'replaced': (1, 20.0, 25.0), 'whole': (1, 18.0, 23.0)}
 
 
-def test_stopping_waits_for_nothing_and_ends_the_thread(rig):
+def test_stopping_waits_for_the_gpu_and_no_longer_than_it_may(rig, monkeypatch):
+  # the small model runs next, on the device the early warp is on
+  rig.learn()
+  monkeypatch.setattr(ahead, 'STOP_WAIT', 2.0)
+  busy, finish, done = threading.Event(), threading.Event(), []
+
+  def wait():
+    busy.set()
+    finish.wait(2)
+    done.append(True)
+  monkeypatch.setattr(rig.warp, 'wait', wait)
+  rig.publish(BUFFERS)
+  rig.ahead.take(rig.bufs(BUFFERS), rig.transforms, BUFFERS + 1)
+  rig.ahead.plan(rig.transforms, BUFFERS + 2)
+  assert busy.wait(2)
+  threading.Timer(0.05, finish.set).start()
+  rig.ahead.stop()
+  assert done, 'the warp was still on the GPU'
+
+  # work that does not end costs the frame STOP_WAIT, not the drive
+  monkeypatch.setattr(ahead, 'STOP_WAIT', 0.02)
+  with rig.ahead._lock:
+    started = time.monotonic()
+    rig.ahead.stop()
+    assert time.monotonic() - started < 1.0
+
+
+def test_stopping_ends_the_thread(rig):
   rig.learn()
   parts = len(rig.client.parts)
   rig.ahead.stop()
