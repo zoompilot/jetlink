@@ -15,7 +15,8 @@ parked (or during a drive, while no big model is driving yet). The comma
 downloads over Wi-Fi when it has it and over cellular when it does not, and
 moves to Wi-Fi once it comes up. It downloads in pieces over several
 connections, keeps the pieces it finished when the network drops, and starts
-again as soon as the network changes.
+again as soon as the network changes. The comma deletes its copy, parked, once
+the model is prepared.
 Until a newly picked model is ready,
 the model the device already has loaded drives (on a phone or Mac, the one
 picked in the app), else the last one it prepared; with none, the small model

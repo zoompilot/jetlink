@@ -504,6 +504,39 @@ class TestTheRun(OpenpilotTest):
              mock.patch.object(self.parts.models, 'shipped_model_path', return_value=here):
           self.assertIs(d.needs_download(), want)
 
+  def test_the_commas_model_files_go_once_the_pick_is_built(self):
+    pick = {'name': 'ResAction', 'ref': 'r' * 40, 'oid': 'a' * 64, 'size': 4}
+    self.patch(self.parts.models, 'selected_model', return_value=pick)
+    here = self.parts.models.model_dir()
+    here.mkdir(parents=True, exist_ok=True)
+    ours = ('a' * 16 + '.onnx', 'b' * 16 + '.onnx', 'c' * 16 + '.onnx.fetch', 'c' * 16 + '.onnx.fetch.json', 'd' * 16 + '.onnx.part')
+    kept = ('index.json', 'slot.json', 'notes.onnx')   # jetlink's records, and what is not its own
+    # (work left, is the pick built, did the round finish, stopped for a drive) -> are they deleted?
+    cases = [((False, True, True, False), True),     # built in a drive, and parked since: nothing else to do
+             ((True, True, True, False), True),      # built in this run
+             ((True, False, False, False), False),   # not built: the next run uploads it
+             ((True, True, True, True), False)]      # a drive has started
+    for (work, built, finished, stop), gone in cases:
+      with self.subTest(work=work, built=built, finished=finished, stop=stop):
+        for name in (*ours, *kept):
+          (here / name).write_bytes(b'data')
+        d = self.worker(work=work)
+        d.provision.return_value, d.stop = finished, stop
+        with mock.patch.object(self.parts.spec, 'engine_ready_for', side_effect=lambda oid, built=built: built and oid == pick['oid']):
+          self.assertIs(d.run(), finished)
+        self.assertEqual({p.name for p in here.iterdir()}, set(kept) if gone else {*ours, *kept})
+
+  def test_files_that_cannot_be_deleted_do_not_fail_the_round(self):
+    self.patch(self.parts.models, 'selected_model', return_value={'oid': 'a' * 64})
+    self.patch(self.parts.spec, 'engine_ready_for', return_value=True)
+    d = self.worker(work=False)
+    self.assertIs(d.run(), True, 'no directory yet')
+    self.parts.models.model_dir().mkdir(parents=True, exist_ok=True)
+    (self.parts.models.model_dir() / ('a' * 16 + '.onnx')).write_bytes(b'data')
+    with mock.patch('pathlib.Path.unlink', side_effect=PermissionError('read-only')):
+      self.assertIs(d.run(), True)
+    self.assertEqual(self.op.log.lines('exception'), ["jetlink: could not delete the comma's model files"])
+
   def test_nothing_is_left_behind_in_dev_shm(self):
     # what the owner needs goes over the loan and in the exit status
     d = self.worker(work=False)
