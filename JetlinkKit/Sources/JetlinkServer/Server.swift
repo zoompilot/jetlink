@@ -92,7 +92,7 @@ public final class Server: @unchecked Sendable {
   /// A dial that takes longer has no comma behind it.
   public static let dialTimeout: TimeInterval = 1.0
   public static let dialInterval: TimeInterval = 0.5
-  /// Beside USB: a dialed connection that says nothing for longer is dropped
+  /// Beside USB: a dialed connection with no message for longer is dropped
   /// and dialed again.
   static let dialSilence: TimeInterval = 5.0
   /// Between attempts to listen again after the socket went away.
@@ -422,13 +422,13 @@ public final class Server: @unchecked Sendable {
   private var isTaken: Bool { configuration.usb && dialTarget != nil && currentLink.state == .connected }
 
   /// Whether to serve a dialed connection. Beside USB only once the comma has
-  /// sent something: a proxy or a firewall can accept any connection, and one
+  /// sent a message: a proxy or a firewall can accept any connection, and one
   /// such must not end a USB session or count as a comma.
   private func isComma(_ transport: TCPTransport, _ target: DialTarget) throws -> Bool {
     guard configuration.usb else { return true }
     let end = ProcessInfo.processInfo.systemUptime + Server.dialSilence
     while !isStopped, !isTaken, dialTarget == target {
-      if try transport.hasInput(within: Server.dialInterval) { return !isTaken }
+      if try transport.hasMessage(within: Server.dialInterval) { return !isTaken }
       if ProcessInfo.processInfo.systemUptime > end {
         throw LinkError.timedOut("something accepts the connection, but no comma speaks on it")
       }

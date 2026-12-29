@@ -57,7 +57,7 @@ The comma can also be on a network cable. The server then dials it at
 - It dials about every 1.5 seconds for as long as it runs. Each reason why the
   comma cannot be reached is in the log once until the next session. The
   packets have a TTL of 1, so without such a cable they end at the first router.
-- A connection counts as a comma when the comma has sent something.
+- A connection counts as a comma when the comma has sent a message.
 - The first comma heard from, on USB or on the cable, keeps the server until its
   session ends. A pulled cable ends a session after about 11 seconds at most.
 - The menu and the tooltip then say "over network cable", and the app does not

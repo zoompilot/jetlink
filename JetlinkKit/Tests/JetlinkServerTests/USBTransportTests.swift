@@ -6,6 +6,10 @@ import Testing
 
 @testable import JetlinkServer
 
+#if os(Windows)
+  import JetlinkWindows
+#endif
+
 /// What the Mac sent, message by message: the host keeps the one-byte PADDED rule.
 struct HostFrames {
   struct Frame {
@@ -370,6 +374,31 @@ struct ServerUSBTests {
     #expect(links.all.allSatisfy { $0.state == .waiting }, "\(links.all)")
     let lines = LogRing.shared.lines().filter { $0.contains("cannot reach 127.0.0.1:\(network.port)") }
     #expect(lines.count == 2, "\(lines)")
+  }
+
+  @Test("A dialed peer that sends one byte and goes silent does not keep USB out")
+  func oneByteIsNoComma() throws {
+    let cache = try TemporaryDirectory()
+    let network = try TCPListener(host: "127.0.0.1", port: 0)
+    let gadget = ComingAndGoingGadget()
+    let server = try makeServer(cache, gadget: gadget, dial: DialTarget(host: "127.0.0.1", port: network.port))
+    let links = Recorded<LinkEvent>()
+    server.host.subscribe { if case .link(let link) = $0 { links.append(link) } }
+    try server.start()
+    defer { server.shutdown(); network.close() }
+    let peer = try #require(network.acceptConnection())
+    defer { Sys.close(peer.fd) }
+    var byte: UInt8 = 0x4a
+    let sent = withUnsafeMutableBytes(of: &byte) {
+      var vector = iovec(iov_base: $0.baseAddress, iov_len: 1)
+      return Sys.writev(peer.fd, &vector, 1)
+    }
+    try #require(sent == 1)
+    Thread.sleep(forTimeInterval: 1)
+    let usb = FakeUsbfs()
+    gadget.plug(usb)
+    _ = try GadgetClient(usb).hello(name: "modeld")
+    #expect(links.all.filter { $0.state != .waiting }.map(\.linkMedium) == [.usb3])
   }
 
   /// Linux keeps USB 3 link power management off only while the comma talks.

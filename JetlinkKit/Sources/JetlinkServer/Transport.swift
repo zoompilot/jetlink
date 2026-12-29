@@ -212,14 +212,24 @@ public final class TCPTransport: @unchecked Sendable {
     }
   }
 
-  /// Has the peer sent anything yet? Waits up to `seconds` for it and leaves
-  /// it for `recv()`. Throws when the peer is gone.
-  func hasInput(within seconds: TimeInterval) throws -> Bool {
+  /// Has the peer sent a whole message yet, or 4 KB of a longer one? Waits up
+  /// to `seconds` for it and leaves it for `recv()`. Throws when the peer is
+  /// gone or sent something else.
+  func hasMessage(within seconds: TimeInterval) throws -> Bool {
     var poller = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
     let ready = poll(&poller, 1, Int32(seconds * 1000))
     if ready == 0 || (ready < 0 && errno == EINTR) { return false }
-    guard Sys.peek(fd) > 0 else { throw LinkError.closed("the other end closed the connection and sent nothing") }
-    return true
+    return try withUnsafeTemporaryAllocation(byteCount: 4096, alignment: 8) { room in
+      let n = Sys.peek(fd, room)
+      guard n > 0 else { throw LinkError.closed("the other end closed the connection and sent no message") }
+      if n >= Wire.headerSize {
+        let header = try Wire.unpackHeader(room.baseAddress!)
+        if n >= min(Wire.headerSize + Int(header.length), room.count) { return true }
+      }
+      // `poll` does not wait for the rest.
+      Thread.sleep(forTimeInterval: 0.05)
+      return false
+    }
   }
 
   // MARK: sending
@@ -574,10 +584,9 @@ package enum Sys {
     #endif
   }
 
-  /// Waits for a byte and leaves it in the socket: 1, 0 at the end, -1 for an error.
-  static func peek(_ fd: Int32) -> Int {
-    var byte: UInt8 = 0
-    return recv(fd, &byte, 1, Int32(MSG_PEEK))
+  /// What has arrived, up to `room`, left in the socket: its count, 0 at the end, -1 for an error.
+  static func peek(_ fd: Int32, _ room: UnsafeMutableRawBufferPointer) -> Int {
+    recv(fd, room.baseAddress, room.count, Int32(MSG_PEEK))
   }
 
   /// A vectored write that is an error, never SIGPIPE, on a closed socket.
