@@ -67,7 +67,7 @@ try {
   $server = Get-CimInstance Win32_Process -Filter "Name='jetlink-server.exe'"
   Assert (@($server).Count -eq 1) "$(@($server).Count) servers run"
   Assert ($server.SessionId -eq 0) "the server runs in session $($server.SessionId)"
-  $owner = Invoke-CimMethod $server GetOwner
+  $owner = Invoke-CimMethod -InputObject $server -MethodName GetOwner
   Assert ($owner.User -eq 'Jetlink') "the server runs as $($owner.Domain)\$($owner.User)"
 
   # The service's account can have the comma.
