@@ -13,6 +13,7 @@
 #define JL_WINUSB_H
 
 #include <stdint.h>
+#include <wchar.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -27,9 +28,9 @@ typedef struct jl_winusb jl_winusb;
 // Looks for the comma: 1 and the path for jl_winusb_open, 0 when none is plugged
 // in, -1 when one is and Windows has no WinUSB link to it (its descriptors did
 // not ask for one, or the driver is still being set up).
-int jl_winusb_find(char *path, int capacity);
+int jl_winusb_find(wchar_t *path, int capacity);
 
-jl_winusb *jl_winusb_open(const char *path, jl_winusb_error *err);
+jl_winusb *jl_winusb_open(const wchar_t *path, jl_winusb_error *err);
 // The bus speed by usbfs's numbers: 2 full, 3 high (USB 2), 5 super (USB 3) or faster.
 int jl_winusb_speed(const jl_winusb *dev);
 

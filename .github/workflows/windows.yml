@@ -23,6 +23,9 @@ env:
   # Windows' Direct3D renderer, for the tests: Server 2022's own gets fp16 wrong
   WARP_VERSION: 1.0.23
   WARP_SHA256: 700769c2beeea43561f0a0e4337532fbd712be37db8a005ab72f17823f34f3f5
+  # A USB controller for test_usb.py's emulated comma, signed by Microsoft
+  USBIP_EXE: https://github.com/vadimgrn/usbip-win2/releases/download/v.0.9.8.1/USBip-0.9.8.1-x64.exe
+  USBIP_SHA256: 38cad6d4432b52d5bb9409d9ad03b72fdffc4ada4cd3a48fbeca1a2752a8518a
 
 defaults:
   run:
@@ -152,6 +155,38 @@ jobs:
           /c/Windows/System32/tar.exe -xOf fetched/warp.zip build/native/bin/x64/d3d10warp.dll > "$bin/d3d10warp.dll"
           export JETLINK_LITERT_DIR="$(cygpath -m "$PWD/server/lib/litert")" JETLINK_LITERT_SOFTWARE_GPU=1
           JETLINK_SERVER_BIN="$bin/jetlink-server.exe" swift test --package-path JetlinkKit --skip-build -Xcc -I"$ORT/include"
+
+  usb:
+    name: The server over USB
+    needs: server
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            windows
+            jetlink
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-server
+          path: server
+
+      - name: Install the USB port the emulated comma is plugged into
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = "$env:RUNNER_TEMP\usbip.exe"
+          curl.exe -fsSL --retry 3 -o $setup $env:USBIP_EXE
+          if ((Get-FileHash $setup).Hash -ne $env:USBIP_SHA256) { throw 'usbip.exe does not match its pinned sha256' }
+          Start-Process $setup '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-' -Wait
+          if (-not (Get-PnpDevice -Status OK | Where-Object FriendlyName -match 'USBip')) { throw 'usbip did not install its USB controller' }
+          pip install numpy
+
+      - name: Plug a comma in, take it out, and say hello
+        run: python -u windows/test_usb.py server/bin/jetlink-server.exe
 
   app:
     name: Jetlink.exe

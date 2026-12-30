@@ -72,8 +72,8 @@ final class WinusbPipes: BulkPipes, @unchecked Sendable {
       self.trouble = trouble
     }
 
-    private func find() -> (found: Int32, path: [CChar]) {
-      var path = [CChar](repeating: 0, count: 1024)
+    private func find() -> (found: Int32, path: [CWideChar]) {
+      var path = [CWideChar](repeating: 0, count: 1024)
       return (jl_winusb_find(&path, Int32(path.count)), path)
     }
 

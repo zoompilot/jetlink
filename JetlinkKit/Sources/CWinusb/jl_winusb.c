@@ -70,16 +70,19 @@ static int fail(jl_winusb_error *err, const char *step, DWORD code) {
 
 // --- finding the comma ---------------------------------------------------
 
-int jl_winusb_find(char *path, int capacity) {
+// By the wide calls: in a program whose code page is UTF-8, as the server's is
+// (windows/jetlink-server.manifest), Windows' own CM_..._ListA fail at random,
+// with CR_BUFFER_SMALL for a buffer that has room, and the comma is not found.
+int jl_winusb_find(wchar_t *path, int capacity) {
   // what jetlink/transport/ffs.py tells Windows to register the link under
   GUID link = {0x3C6E7B52, 0x9D1F, 0x4A8B, {0xB0, 0xE4, 0x5F, 0x27, 0xA1, 0xC9, 0xD6, 0x83}};
-  path[0] = '\0';
-  if (CM_Get_Device_Interface_ListA(&link, NULL, path, (ULONG)capacity, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) == CR_SUCCESS && path[0]) {
+  path[0] = L'\0';
+  if (CM_Get_Device_Interface_ListW(&link, NULL, path, (ULONG)capacity, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) == CR_SUCCESS && path[0]) {
     return 1;
   }
-  char nodes[1024] = "";
+  wchar_t nodes[1024] = L"";
   ULONG present = CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT;
-  return CM_Get_Device_ID_ListA("USB\\VID_1209&PID_0001", nodes, sizeof nodes, present) == CR_SUCCESS && nodes[0] ? -1 : 0;
+  return CM_Get_Device_ID_ListW(L"USB\\VID_1209&PID_0001", nodes, ARRAYSIZE(nodes), present) == CR_SUCCESS && nodes[0] ? -1 : 0;
 }
 
 // --- one open link -------------------------------------------------------
@@ -96,7 +99,7 @@ static void destroy(jl_winusb *d) {
   free(d);
 }
 
-static int set_up(jl_winusb *d, const char *path, jl_winusb_error *err) {
+static int set_up(jl_winusb *d, const wchar_t *path, jl_winusb_error *err) {
   d->memory = malloc(SLOTS * SLOT_SIZE);
   if (!d->memory) return fail(err, "allocating the read buffers", ERROR_NOT_ENOUGH_MEMORY);
   bool events = (d->stop = CreateEventA(NULL, TRUE, FALSE, NULL)) != NULL;
@@ -106,7 +109,7 @@ static int set_up(jl_winusb *d, const char *path, jl_winusb_error *err) {
   }
   if (!events) return fail(err, "creating the I/O events", GetLastError());
 
-  d->file = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+  d->file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
                         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, NULL);
   if (d->file == INVALID_HANDLE_VALUE) return fail(err, "opening the comma's USB link", GetLastError());
   if (!WinUsb_Initialize(d->file, &d->usb)) {
@@ -148,7 +151,7 @@ static int set_up(jl_winusb *d, const char *path, jl_winusb_error *err) {
   return 0;
 }
 
-jl_winusb *jl_winusb_open(const char *path, jl_winusb_error *err) {
+jl_winusb *jl_winusb_open(const wchar_t *path, jl_winusb_error *err) {
   jl_winusb *d = calloc(1, sizeof *d);
   if (!d) {
     fail(err, "opening the comma's USB link", ERROR_NOT_ENOUGH_MEMORY);
