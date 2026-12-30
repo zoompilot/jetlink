@@ -36,6 +36,6 @@ public sealed partial class ModelsPage : Page
   private async void AddModel(object sender, RoutedEventArgs e)
   {
     var picker = new FileOpenPicker(App.Window.AppWindow.Id) { FileTypeFilter = { ".onnx" } };
-    if (await picker.PickSingleFileAsync() is { } file) App.Server.Send($"import {file.Path}");
+    if (await picker.PickSingleFileAsync() is { } file) App.Server.Import(file.Path);
   }
 }

@@ -23,8 +23,10 @@ offroad. Keep the comma and PC online, and the PC powered and awake.
    [Releases](https://github.com/zoompilot/jetlink/releases/latest).
 3. Open it. It is not signed, so Windows may say **Windows protected your PC**:
    choose **More info**, then **Run anyway**.
+   It asks when Jetlink should start. **Start when I open it, for me only**
+   needs no administrator. The other choice is [below](#before-sign-in).
 4. With an NVIDIA card, wait while it downloads NVIDIA's TensorRT, 2 GB. It
-   does this once. It does not ask for an administrator.
+   does this once.
 5. Open Jetlink and wait for **Waiting for comma**.
 
 ## 2. Connect the comma
@@ -88,6 +90,35 @@ Closing the window keeps Jetlink running in the notification area, by the
 clock. Right-click its icon to stop the server or quit. **Settings > Open
 Jetlink when you sign in** starts it there with the PC.
 
+<a id="before-sign-in"></a>
+
+### Start before you sign in
+
+Jetlink can also run as a Windows service, which serves the comma from when the
+PC starts, with nobody signed in. **New: no one has tried this with a graphics
+card and a comma yet.** Try it parked, and tell us
+[how it went](https://github.com/zoompilot/jetlink/issues).
+
+1. If Jetlink is installed already, uninstall it in **Settings > Apps >
+   Installed apps**. Your models are kept.
+2. Run the installer and choose **Start with the PC, for all users**. It asks
+   for an administrator, now and for each update. It moves your models over, and
+   downloads TensorRT again for an NVIDIA card.
+3. Restart the PC and leave it at the sign-in screen. Connect the comma and wait
+   for its icon to turn green.
+4. Sign in and open Jetlink: **Logs** has what happened before you did, and
+   **Status** the frame times.
+
+- Any user of the PC can open Jetlink, and change its models. Quitting it leaves
+  the service running; **Stop server** stops it until the PC restarts.
+- In **Power Options**, keep the PC from sleeping before the comma connects: an
+  idle PC sleeps at the sign-in screen too.
+- With BitLocker, a PIN or password asked for as the PC starts still comes first.
+- To go back, uninstall Jetlink and install it with **Start when I open it, for
+  me only**.
+
+### Sleep
+
 Jetlink keeps the PC awake while a comma is connected, except when you close
 the lid. For that, set **Power Options > Choose what closing the lid does** to
 **Do nothing**.
@@ -98,6 +129,7 @@ the lid. For that, set **Power Options > Choose what closing the lid does** to
 | --- | --- |
 | **Failed**, and it needs a graphics card | Install the card's driver from its maker. For NVIDIA, 580 or newer, then run Jetlink's installer again. |
 | **Status** says LiteRT with an NVIDIA card | It is slower than TensorRT, which the installer leaves out without a driver. Install NVIDIA's driver 580 or newer, then run Jetlink's installer again. |
+| **Service not running** | Restart the PC, or run the installer again. |
 | Comma does not connect | Update the comma: an older version does not tell Windows which USB driver it needs. Then check the cable and the comma's **Jetlink** setting. |
 | Slow frames | Check the cable and port, plug in the laptop's charger, then close games and other apps using the GPU. |
 
@@ -111,8 +143,11 @@ the lid. For that, set **Power Options > Choose what closing the lid does** to
 | Log | `%LOCALAPPDATA%\jetlink\logs\jetlink.log` |
 | App | `%LOCALAPPDATA%\Programs\Jetlink` |
 
+[Started with the PC](#before-sign-in), it has its models and `logs` in
+`%ProgramData%\Jetlink` and the app in `%ProgramFiles%\Jetlink`.
+
 To keep the models elsewhere, set the environment variable `JETLINK_CACHE` to
-a folder and reopen Jetlink.
+a folder and reopen Jetlink. The service does not use it.
 
 Uninstall Jetlink in **Settings > Apps > Installed apps**. This keeps the
-downloaded models; delete `%LOCALAPPDATA%\jetlink` to remove them.
+downloaded models; delete the models folder above to remove them.

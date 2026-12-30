@@ -8,7 +8,7 @@ but the Windows app runs the server in its own process and uses `ServerControlle
 | --- | --- |
 | Mac and iPhone apps | Swift calls: `handle(_:)` runs a `ControlCommand`, `events` delivers each `ControlEvent` |
 | Android app | Each command as a JSON object through JNI (`Native.command`), a JSON reply back; the screens draw a snapshot built from the events |
-| Windows app | Runs `jetlink-server app`, which writes the window to draw as a line of JSON and reads the buttons' `send` words ([windows/README.md](../windows/README.md)) |
+| Windows app | Runs `jetlink-server app`, which writes the window to draw as a line of JSON and reads the buttons' `send` words, itself or through its service ([windows/README.md](../windows/README.md)) |
 | Web page (Jetson, PC) | Relays events to browsers as Server-Sent Events; a signed-in page sends some commands as JSON over HTTP |
 
 It has no version number: every caller is built with the server it talks to.

@@ -1,7 +1,7 @@
 # Pictures of the app in each state, and what Narrator finds in each, as CI
 # uploads them (windows.yml): most of us have no Windows PC.
 #   windows\screenshots.ps1 build\windows\app\Jetlink.exe pictures
-param([string]$App, [string]$Out, [switch]$Installed)
+param([string]$App, [string]$Out, [switch]$Installed, [switch]$Service)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing, UIAutomationClient, UIAutomationTypes
 Add-Type @'
@@ -60,6 +60,11 @@ if ($Installed) {
   $env:JETLINK_LITERT_SOFTWARE_GPU = 1
   Save-Window 'installed-litert' '--page', 'Status'
   $env:JETLINK_LITERT_SOFTWARE_GPU = $null
+  return
+}
+# The app beside its service, which test-service.ps1 has serving.
+if ($Service) {
+  foreach ($page in 'Status', 'Settings', 'Logs') { Save-Window "service-$($page.ToLower())" '--page', $page }
   return
 }
 foreach ($theme in 'light', 'dark') {

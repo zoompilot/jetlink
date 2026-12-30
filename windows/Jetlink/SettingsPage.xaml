@@ -19,7 +19,7 @@
           <FontIcon Glyph="&#xE7E8;" />
           <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
             <TextBlock x:Name="SignInTitle" Style="{StaticResource BodyTextBlockStyle}" Text="Open Jetlink when you sign in" />
-            <TextBlock Style="{StaticResource Caption}" Text="It starts in the notification area and serves the comma from there." />
+            <TextBlock x:Name="SignInText" Style="{StaticResource Caption}" Text="It starts in the notification area and serves the comma from there." />
           </StackPanel>
           <ToggleSwitch
               x:Name="SignIn"
@@ -29,6 +29,22 @@
               OffContent=""
               OnContent=""
               Toggled="SetSignIn" />
+        </Grid>
+      </Border>
+
+      <Border Style="{StaticResource Card}">
+        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="16">
+          <FontIcon Glyph="&#xE72E;" />
+          <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+            <TextBlock Style="{StaticResource BodyTextBlockStyle}" Text="Start before you sign in" />
+            <TextBlock x:Name="BootText" Style="{StaticResource Caption}" Text="Off. The installer turns it on." TextWrapping="Wrap" />
+          </StackPanel>
+          <HyperlinkButton
+              Grid.Column="2"
+              VerticalAlignment="Center"
+              AutomationProperties.Name="How to change whether Jetlink starts before you sign in"
+              Content="How to change this"
+              NavigateUri="https://github.com/zoompilot/jetlink/blob/main/docs/windows-app.md#before-sign-in" />
         </Grid>
       </Border>
 

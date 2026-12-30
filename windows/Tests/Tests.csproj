@@ -7,7 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="MSTest" Version="4.5.3" />
-    <Compile Include="../Jetlink/WindowState.cs;../Jetlink/ServerProcess.cs" />
+    <Compile Include="../Jetlink/WindowState.cs;../Jetlink/IServer.cs;../Jetlink/ServerProcess.cs;../Jetlink/ServiceHost.cs;../Jetlink/ServiceClient.cs" />
     <EmbeddedResource Include="../Demo/stopped.json" LogicalName="stopped.json" />
     <Content Include="../Demo/*.json" LinkBase="Demo" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

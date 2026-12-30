@@ -18,6 +18,8 @@
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <SelfContained>true</SelfContained>
+    <!-- Program.cs has it, for the service -->
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
     <!-- resources.pri outside Visual Studio -->
     <EnableMsixTooling>true</EnableMsixTooling>
   </PropertyGroup>
@@ -25,6 +27,7 @@
   <ItemGroup>
     <!-- WinUI alone: the whole Microsoft.WindowsAppSDK package adds its AI and ML runtimes. -->
     <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.2" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.0" />
     <PackageReference Include="WinUIEx" Version="2.10.0" />
   </ItemGroup>
 

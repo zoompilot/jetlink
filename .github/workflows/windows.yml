@@ -224,7 +224,7 @@ jobs:
         if: failure()
         shell: pwsh
         run: |
-          Get-Content "$env:LOCALAPPDATA\jetlink\logs\jetlink.log" -ErrorAction SilentlyContinue
+          Get-Content "$env:LOCALAPPDATA\jetlink\logs\*.log" -ErrorAction SilentlyContinue
           Get-WinEvent -LogName Application -MaxEvents 20 | Where-Object LevelDisplayName -eq Error | Format-List TimeCreated, ProviderName, Message
 
       - name: Upload the pictures
@@ -239,7 +239,7 @@ jobs:
     name: Installer
     needs: [server, app]
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - name: Check out the repository
         uses: actions/checkout@v7
@@ -277,6 +277,10 @@ jobs:
           Start-Process "$app\unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
           if (-not $jetlink.HasExited) { throw 'the uninstaller left Jetlink running' }
           if (Test-Path "$app\Jetlink.exe") { throw 'the uninstaller left the app' }
+
+      - name: Install it for all users, with its service, and remove it
+        shell: pwsh
+        run: windows\test-service.ps1 (Get-Item dist\Jetlink-*-Windows.exe) pictures
 
       - name: Upload its picture
         uses: actions/upload-artifact@v7

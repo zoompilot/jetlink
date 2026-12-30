@@ -13,9 +13,18 @@ runs. `Jetlink.exe` starts `jetlink-server.exe app`, which:
   came with, and stops when its input ends;
 - logs on its error output.
 
+Installed for all users, a Windows service runs the server instead, before
+anyone signs in. It is `Jetlink.exe --service` under an account of its own,
+`NT SERVICE\Jetlink`, and runs the same `ServerProcess` the app does. The app
+finds the service in the registry, starts no server, and talks to the service
+over the named pipe `Jetlink`: a line of JSON each way for a window or log lines
+(`Message`), a button's words back. The service's files are where only an
+administrator can change them, because a program that anyone could replace would
+give them the service's rights.
+
 C# holds no server logic and no wording of the server's: states, tones, model
 lists, buttons and the questions before them all come in that JSON. Nothing
-listens on a port.
+listens on a port, and the pipe refuses other computers.
 
 | Part | What it is |
 | --- | --- |
@@ -23,9 +32,11 @@ listens on a port.
 | `JetlinkKit/jetlink-server/App.swift` | The `app` command |
 | `JetlinkKit/JetlinkWindows`, `CWinusb`, `CWindows` | The comma over WinUSB, and what Windows lacks of POSIX |
 | `Jetlink/` | The app |
+| `Jetlink/Service.cs`, `ServiceHost.cs`, `ServiceClient.cs` | The service, its pipe, and the app's end of it |
 | `Demo/` | Windows in each state. The Swift tests write and check them, and the C# tests read them, so both sides agree on every field |
 | `Tests/` | The C# tests |
 | `Jetlink.iss` | The installer, for [Inno Setup](https://jrsoftware.org/isinfo.php) 6.7 |
+| `test-service.ps1` | Installs for all users and tries the service, for CI |
 | `screenshots.ps1` | Pictures of every state, light, dark and in high contrast |
 
 ## Build
@@ -71,3 +82,10 @@ CI has no GPU and no comma. What to check on a PC with both:
 4. `scripts/verify_parity.py`, captured on the comma with `--ffs`, ends with OK.
    On AMD and Intel this is the check that matters most: Direct3D's math is the
    driver's own.
+5. The service, installed with **Start with the PC, for all users**. CI proves
+   it on Windows' software renderer only, so check on NVIDIA, AMD and Intel:
+   - After a restart with nobody signed in, the log names the card and the comma
+     connects. `NT SERVICE\Jetlink` must be able to open the WinUSB link.
+   - Frame times match the app's own server.
+   - The same after **Shut down** with Fast Startup on, and after sleep.
+   - A model added from Downloads is taken.
