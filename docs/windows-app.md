@@ -1,6 +1,6 @@
 # Set up Jetlink on Windows
 
-**Experimental.** Not tested with a comma yet, so try it parked first. Set up
+**Experimental.** Little tested with a comma so far, so try it parked first. Set up
 offroad. Keep the comma and PC online, and the PC powered and awake.
 
 ## What you need

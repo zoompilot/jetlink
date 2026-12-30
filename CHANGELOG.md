@@ -1,4 +1,11 @@
 <!-- Each release: a "Jetlink vX.Y.Z" heading underlined with =, newest first. A release that changes the fork contract ends with a **Forks** group (docs/publishing.md). -->
+Jetlink v0.12.1
+===============
+**Windows**
+* Fixed the comma often not connecting. Plug it in before or after you open Jetlink, both work now.
+* No more stopping and starting the server to get a connection.
+* Still new with a comma, so try it parked first and let me know how it runs.
+
 Jetlink v0.12.0
 ===============
 **Windows support!**

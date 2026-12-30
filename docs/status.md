@@ -12,7 +12,7 @@ over, especially during the first few seconds. See [daily use](using-jetlink.md)
 Jetson with JetPack 7.2.1 or 7.2.2, Mac, iPhone, and Ubuntu PCs have been
 tested. JetPack 6.2, WSL2, and other supported Linux distributions have not
 been tested on hardware with this release. Android performance is not established.
-The Windows app is not tested with a comma yet, or Quiet Mode on a Jetson.
+The Windows app has had little testing with a comma, and Quiet Mode none on a Jetson.
 
 Use the requirements in your [setup guide](README.md#set-up).
 
