@@ -39,6 +39,11 @@
             <FontIcon Glyph="&#xE7B8;" />
           </NavigationViewItem.Icon>
         </NavigationViewItem>
+        <NavigationViewItem Content="Benchmark" Tag="Benchmark">
+          <NavigationViewItem.Icon>
+            <FontIcon Glyph="&#xE916;" />
+          </NavigationViewItem.Icon>
+        </NavigationViewItem>
         <NavigationViewItem Content="Logs" Tag="Logs">
           <NavigationViewItem.Icon>
             <FontIcon Glyph="&#xE8A5;" />

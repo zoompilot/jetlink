@@ -51,16 +51,33 @@ second**, and no slow frames. Read [daily use](using-jetlink.md) before driving.
 
 To download a model ahead of time, see [Models](models.md#pick-on-the-jetson-or-in-the-app).
 
+<a id="benchmark"></a>
+
+## 3. Check performance
+
+1. Leave the model in use and disconnect the comma.
+2. On a laptop, plug in the charger.
+3. Open **Benchmark** and click **Run for 1 minute**.
+
+**Fast Enough** leaves time for the cable and comma. **Tight** leaves little
+margin; **Too Slow** cannot sustain 20 frames per second. Run **10 minutes**
+to check for slowdowns as the PC heats up. Repeat after changing the model or
+the graphics driver.
+
+The benchmark excludes cable latency. Passing does not validate operation
+with the comma connected.
+
 <a id="amd-and-intel"></a>
 
 ## AMD and Intel graphics cards
 
 On an AMD or Intel card, Jetlink runs the model with Google's LiteRT, through
 Direct3D 12. No one has timed it on a card yet, and a large model may not fit
-in the 50 ms a frame has. Before you drive on it, connect the comma while
-parked and watch **Status**: it should stay near **20 frames per second** with
-no slow frames. Please [report](https://github.com/zoompilot/jetlink/issues)
-the card and the numbers.
+in the 50 ms a frame has. Before you drive on it, run the
+[benchmark](#benchmark), then connect the comma while parked and watch
+**Status**: it should stay near **20 frames per second** with no slow frames.
+Please [report](https://github.com/zoompilot/jetlink/issues) the numbers:
+**Copy report** on the Benchmark page has them with the card's name.
 
 With several graphics cards, Jetlink uses NVIDIA's; without one, the card
 Windows ranks fastest. A new card or driver prepares the model again.

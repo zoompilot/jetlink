@@ -341,7 +341,7 @@ struct VerdictCard: View {
 
   var body: some View {
     let verdict = BenchmarkVerdict(report)
-    SummaryCard(title: "Verdict", systemImage: verdict.symbol, tint: verdict.tone, trailing: report.cancelled ? "Stopped Early" : nil) {
+    SummaryCard(title: "Verdict", systemImage: verdict.symbol, tint: verdict.tone.color, trailing: report.cancelled ? "Stopped Early" : nil) {
       BenchmarkVerdictSummary(report: report)
     }
   }

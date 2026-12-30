@@ -208,6 +208,16 @@ public final class ModelStore {
     perform("import that model") { try await $0.send(.importModel(path: path)) }
   }
 
+  /// Runs the model in use at the comma's pace, with no comma.
+  public func benchmark(seconds: Double) {
+    perform("start the benchmark") { try await $0.send(.benchmark(seconds: seconds)) }
+  }
+
+  /// Not an error when the run had just ended.
+  public func cancelBenchmark() {
+    Task { _ = try? await server.send(.cancelBenchmark) }
+  }
+
   public func clearError() {
     lastError = nil
   }

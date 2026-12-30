@@ -223,6 +223,8 @@ extension EngineHost {
     let period = 1.0 / Double(ModelConstants.runFrequency)
     let warmup = EngineHost.benchmarkWarmup
     let build = EngineHost.buildLine(l.engine)
+    // Said at once, for the button pressed: the first numbers are a second away.
+    emit(.benchmark(BenchmarkEvent(state: "running", elapsed: 0, total: seconds, frames: 0, frame: nil, report: nil, detail: "")))
     let t0 = ProcessInfo.processInfo.systemUptime
     var next = t0
     var windowStart = 0

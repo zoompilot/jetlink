@@ -214,6 +214,98 @@ public enum FrameStage: CaseIterable, Identifiable, Sendable {
   }
 }
 
+/// Fast enough, tight, or too slow: the benchmark's one-word answer, the same
+/// on every platform.
+public enum BenchmarkVerdict: Equatable, Sendable {
+  case good, tight, slow
+  /// Stopped before a frame was measured.
+  case none
+
+  /// A P99 at or under this, with no frame over the budget, leaves room for
+  /// the cable in the 50 ms budget (`FrameBudgetView.budgetMs`).
+  public static let roomyP99Ms = 35.0
+
+  /// A run with no frames is too slow, unless it was stopped first: one
+  /// frame outlasted the whole run.
+  public init(_ report: BenchmarkReport) {
+    if report.frames == 0 {
+      self = report.cancelled ? .none : .slow
+    } else {
+      self.init(p99: report.frame.p99, over50: report.over50)
+    }
+  }
+
+  public init(p99: Double, over50: Int = 0) {
+    if p99 <= BenchmarkVerdict.roomyP99Ms && over50 == 0 {
+      self = .good
+    } else if p99 <= FrameBudgetView.budgetMs {
+      self = .tight
+    } else {
+      self = .slow
+    }
+  }
+
+  public var title: String {
+    switch self {
+    case .good: "Fast Enough"
+    case .tight: "Tight"
+    case .slow: "Too Slow"
+    case .none: "No Frames"
+    }
+  }
+
+  public var detail: String {
+    switch self {
+    case .good: "Room for the cable in the 50 ms budget."
+    case .tight: "Little room left for the cable."
+    case .slow: "Misses 20 frames a second."
+    case .none: "Stopped before a frame was measured."
+    }
+  }
+
+  public var symbol: String {
+    switch self {
+    case .good: "checkmark.seal.fill"
+    case .tight: "exclamationmark.triangle.fill"
+    case .slow: "xmark.octagon.fill"
+    case .none: "stopwatch"
+    }
+  }
+
+  public var tone: StatusBadge.Tone {
+    switch self {
+    case .good: .good
+    case .tight: .warning
+    case .slow: .bad
+    case .none: .neutral
+    }
+  }
+
+  /// The line under the verdict: what it means, or that no frame finished.
+  public func detail(_ report: BenchmarkReport) -> String {
+    report.frames == 0 && self == .slow ? "Not one frame finished in \(BenchmarkClock.text(report.seconds))." : detail
+  }
+}
+
+/// Why a benchmark cannot start now, in a sentence; nil when it can. The
+/// server refuses the same things; this says so before the button is pressed.
+public enum BenchmarkBlocker {
+  public static func reason(serving: Bool, modelLoaded: Bool, commaConnected: Bool) -> String? {
+    if !serving { return "The server is not running." }
+    if !modelLoaded { return "Load a model first." }
+    if commaConnected { return "Disconnect the comma first." }
+    return nil
+  }
+}
+
+public enum BenchmarkClock {
+  /// "1:00" for 60 seconds.
+  public static func text(_ seconds: Double) -> String {
+    let whole = Int(seconds.rounded(.down))
+    return "\(whole / 60):\(String(format: "%02d", whole % 60))"
+  }
+}
+
 /// How a model row reads in an app's list: one line of facts, what Use
 /// Model is about to do, and what the disk holds.
 public enum ModelFormatting {

@@ -1,4 +1,22 @@
 {
+  "benchmark" : {
+    "blocker" : "The server is not running.",
+    "buttons" : [
+      {
+        "send" : "benchmark 60",
+        "title" : "Run for 1 minute"
+      },
+      {
+        "help" : "Shows whether it slows down as it heats up",
+        "send" : "benchmark 600",
+        "title" : "Run for 10 minutes"
+      }
+    ],
+    "figures" : [
+
+    ],
+    "model" : "None loaded"
+  },
   "detail" : "The big model needs an NVIDIA, AMD or Intel graphics card and its maker's driver. Logs says what was tried.",
   "disk" : "",
   "keepAwake" : false,

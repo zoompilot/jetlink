@@ -4,6 +4,8 @@ Jetlink v0.12.1
 **Windows**
 * Fixed the comma often not connecting. Plug it in before or after you open Jetlink, both work now.
 * No more stopping and starting the server to get a connection.
+* **Benchmark:** See if your PC is fast enough before you drive, no comma needed.
+* Status shows slow frames.
 * Still new with a comma, so try it parked first and let me know how it runs.
 
 Jetlink v0.12.0

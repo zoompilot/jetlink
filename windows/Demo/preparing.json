@@ -1,4 +1,22 @@
 {
+  "benchmark" : {
+    "blocker" : "Load a model first.",
+    "buttons" : [
+      {
+        "send" : "benchmark 60",
+        "title" : "Run for 1 minute"
+      },
+      {
+        "help" : "Shows whether it slows down as it heats up",
+        "send" : "benchmark 600",
+        "title" : "Run for 10 minutes"
+      }
+    ],
+    "figures" : [
+
+    ],
+    "model" : "None loaded"
+  },
   "detail" : "The comma is connected over USB 3 and drives on its small model until this is done.",
   "disk" : "Downloads 766.3 MB · Prepared engines 731 MB · 412 GB available",
   "engine" : {

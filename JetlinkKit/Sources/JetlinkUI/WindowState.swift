@@ -78,6 +78,45 @@ public struct WindowState: Encodable, Sendable {
     let models: [Model]
   }
 
+  /// The model in use at the comma's pace on this PC alone, as the Mac app's
+  /// Benchmark has it, less the temperature: Windows gives no one reading of it.
+  struct Benchmark: Encodable, Sendable {
+    struct Fact: Encodable, Sendable {
+      let title: String
+      let text: String
+    }
+
+    /// Ten seconds of the run.
+    struct Interval: Encodable, Sendable {
+      let time: String
+      let text: String
+      /// When they were not fast enough.
+      let badge: Badge?
+    }
+
+    struct Result: Encodable, Sendable {
+      let title: String
+      let verdict: Badge
+      let detail: String
+      let figures: [Fact]
+      let facts: [Fact]
+      let intervals: [Interval]
+      /// To paste into an issue.
+      let report: String
+    }
+
+    let model: String
+    /// What starts a run, which `blocker` is in the way of.
+    let buttons: [Button]
+    let blocker: String?
+    /// While one runs: how far it is, its numbers so far and what stops it.
+    let progress: Progress?
+    let figures: [Fact]
+    let cancel: Button?
+    let failure: String?
+    let result: Result?
+  }
+
   /// The window's headline.
   let summary: Badge
   let detail: String
@@ -94,6 +133,7 @@ public struct WindowState: Encodable, Sendable {
   /// Nil unless the server is up.
   let engine: Engine?
   let frames: Frames?
+  let benchmark: Benchmark
   /// In place of the list while it is empty.
   let placeholder: String?
   let sections: [Section]
@@ -130,7 +170,8 @@ extension WindowState {
     }
     warning = run == .serving ? trouble ?? link.connectedMedium?.advice : nil
     error = models.lastError
-    keepAwake = connected || preparing
+    benchmark = Benchmark(run: run, state: state, models: models)
+    keepAwake = connected || preparing || benchmark.progress != nil
 
     var card = Engine()
     var line = card.title
@@ -211,6 +252,8 @@ extension WindowState {
     case ("refresh", _): models.refreshCatalog()
     case ("import", _): models.importModel(at: URL(fileURLWithPath: words.last ?? ""))
     case ("clear-error", _): models.clearError()
+    case ("benchmark", _): models.benchmark(seconds: words.last.flatMap(Double.init) ?? 60)
+    case ("cancel-benchmark", _): models.cancelBenchmark()
     default: break  // a row that went while its button was pressed
     }
   }
@@ -223,11 +266,73 @@ extension WindowState.Frames {
     budgetMs = FrameBudgetView.budgetMs
     headroom = FrameBudgetView.headroomText(p99: served.p99)
     badge = WindowState.Badge(text: room.title, tone: room.tone)
-    figures = "Average \(FrameBudgetView.ms(served.mean)) · P99 \(FrameBudgetView.ms(served.p99)) · Max \(FrameBudgetView.ms(served.max))"
+    figures =
+      "Average \(FrameBudgetView.ms(served.mean)) · P99 \(FrameBudgetView.ms(served.p99)) · Max \(FrameBudgetView.ms(served.max)) · "
+      + (stats.slow == 0 ? "No slow frames" : stats.slow == 1 ? "1 slow frame" : "\(stats.slow) slow frames")
     stages = FrameStage.allCases.map {
       let ms = $0.value(stats.stagesMs)
       return Stage(title: $0.title, detail: $0.detail, ms: ms, text: FrameBudgetView.ms(ms))
     }
+  }
+}
+
+extension WindowState.Benchmark {
+  @MainActor
+  fileprivate init(run: ServerRunState, state: ServerViewState, models: ModelStore) {
+    let event = state.benchmark
+    let running = event.flatMap { $0.isFinished ? nil : $0 }
+    let sha256 = state.engine.state == .ready ? state.engine.sha256 : nil
+    model = sha256.map { models.row(for: $0)?.displayName ?? "Unknown model \($0.prefix(16))" } ?? "None loaded"
+    buttons = [
+      WindowState.Button(title: "Run for 1 minute", send: "benchmark 60"),
+      WindowState.Button(title: "Run for 10 minutes", help: "Shows whether it slows down as it heats up", send: "benchmark 600"),
+    ]
+    blocker = BenchmarkBlocker.reason(serving: run == .serving, modelLoaded: sha256 != nil, commaConnected: state.link.state == .connected)
+    progress = running.map {
+      WindowState.Progress(
+        $0.elapsed / max($0.total, 1),
+        "\(BenchmarkClock.text($0.elapsed)) of \(BenchmarkClock.text($0.total)), \($0.frames.formatted()) frames")
+    }
+    figures = running?.frame.map { [Self.figure("P50", $0.p50), Self.figure("P99", $0.p99)] } ?? []
+    cancel = running.map { _ in WindowState.Button(title: "Cancel", send: "cancel-benchmark") }
+    failure = event?.state == "failed" ? event?.detail : nil
+    result = event?.report.map(Result.init)
+  }
+
+  fileprivate static func figure(_ title: String, _ ms: Double) -> Fact { Fact(title: title, text: FrameBudgetView.ms(ms)) }
+}
+
+extension WindowState.Benchmark.Result {
+  fileprivate init(_ report: BenchmarkReport) {
+    typealias Benchmark = WindowState.Benchmark
+    let verdict = BenchmarkVerdict(report)
+    title = report.cancelled ? "Result (stopped early)" : "Result"
+    self.verdict = WindowState.Badge(text: verdict.title, tone: verdict.tone)
+    detail = verdict.detail(report)
+    // no frames, no numbers: zeros would read as fast
+    let measured = report.frames > 0
+    figures =
+      measured
+      ? [Benchmark.figure("P99", report.frame.p99), Benchmark.figure("Max", report.frame.max), Benchmark.figure("Mean", report.frame.mean)] : []
+    facts =
+      [Benchmark.Fact(title: "Frames", text: "\(report.frames.formatted()) in \(BenchmarkClock.text(report.seconds))")]
+      + (measured
+        ? [
+          Benchmark.Fact(title: "Over 50 ms", text: report.over50.formatted()),
+          Benchmark.Fact(title: "Over 35 ms", text: report.over35.formatted()),
+          Benchmark.Fact(title: "Model alone", text: "\(FrameBudgetView.ms(report.accelerator.mean)) mean"),
+        ] : [])
+    // one window says no more than the result
+    intervals =
+      report.windows.count < 2
+      ? []
+      : report.windows.map {
+        let verdict = BenchmarkVerdict(p99: $0.frame.p99)
+        return Benchmark.Interval(
+          time: BenchmarkClock.text(Double($0.startSecond)), text: "P99 \(FrameBudgetView.ms($0.frame.p99))",
+          badge: verdict == .good ? nil : WindowState.Badge(text: verdict.title, tone: verdict.tone))
+      }
+    self.report = report.text
   }
 }
 

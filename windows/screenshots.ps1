@@ -66,12 +66,17 @@ foreach ($theme in 'light', 'dark') {
   foreach ($demo in Get-ChildItem $demos) { Save-Window "status-$($demo.BaseName)-$theme" '--demo', $demo.FullName, '--theme', $theme }
   $driving = '--demo', "$demos\driving.json", '--theme', $theme
   foreach ($page in 'Models', 'Settings') { Save-Window "$($page.ToLower())-$theme" ($driving + '--page', $page) }
+  foreach ($demo in 'waiting', 'driving', 'benchmarking', 'benchmarked') {
+    Save-Window "benchmark-$demo-$theme" '--demo', "$demos\$demo.json", '--theme', $theme, '--page', 'Benchmark'
+  }
   Save-Window "models-ask-$theme" ($driving + '--page', 'Models') -Press 'Use model, Springbock Model'
   Save-Window "models-menu-$theme" ($driving + '--page', 'Models') -Press 'More options for Fairy Tale Model v1.1'
 }
 Save-Window 'narrow-status' $driving -Width 480
 Save-Window 'narrow-models' ($driving + '--page', 'Models') -Width 480
+Save-Window 'narrow-benchmark' '--demo', "$demos\benchmarked.json", '--page', 'Benchmark' -Width 480
 [Native]::HighContrast()
 $driving = '--demo', "$demos\driving.json"
 Save-Window 'contrast-status' $driving
 Save-Window 'contrast-models' ($driving + '--page', 'Models')
+Save-Window 'contrast-benchmark' '--demo', "$demos\benchmarked.json", '--page', 'Benchmark'

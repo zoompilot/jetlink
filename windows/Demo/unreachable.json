@@ -1,4 +1,21 @@
 {
+  "benchmark" : {
+    "buttons" : [
+      {
+        "send" : "benchmark 60",
+        "title" : "Run for 1 minute"
+      },
+      {
+        "help" : "Shows whether it slows down as it heats up",
+        "send" : "benchmark 600",
+        "title" : "Run for 10 minutes"
+      }
+    ],
+    "figures" : [
+
+    ],
+    "model" : "Fairy Tale Model v1.1"
+  },
   "detail" : "Connect the comma with a USB 3 cable. Until it connects, it drives on its small model.",
   "disk" : "Downloads 766.3 MB · Prepared engines 731 MB · 412 GB available",
   "engine" : {

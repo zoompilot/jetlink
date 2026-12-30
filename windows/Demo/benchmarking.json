@@ -1,0 +1,110 @@
+{
+  "benchmark" : {
+    "buttons" : [
+      {
+        "send" : "benchmark 60",
+        "title" : "Run for 1 minute"
+      },
+      {
+        "help" : "Shows whether it slows down as it heats up",
+        "send" : "benchmark 600",
+        "title" : "Run for 10 minutes"
+      }
+    ],
+    "cancel" : {
+      "send" : "cancel-benchmark",
+      "title" : "Cancel"
+    },
+    "figures" : [
+      {
+        "text" : "31.3 ms",
+        "title" : "P50"
+      },
+      {
+        "text" : "38.4 ms",
+        "title" : "P99"
+      }
+    ],
+    "model" : "Fairy Tale Model v1.1",
+    "progress" : {
+      "frac" : 0.4,
+      "text" : "0:24 of 1:00, 475 frames"
+    }
+  },
+  "detail" : "Connect the comma with a USB 3 cable. Until it connects, it drives on its small model.",
+  "disk" : "Downloads 766.3 MB · Prepared engines 731 MB · 412 GB available",
+  "engine" : {
+    "badge" : {
+      "text" : "In use",
+      "tone" : "good"
+    },
+    "button" : {
+      "confirm" : {
+        "button" : "Stop using model",
+        "message" : "The comma drives on its small model until a model is in use again.",
+        "title" : "Stop using the model?"
+      },
+      "send" : "unload",
+      "title" : "Stop using model"
+    },
+    "detail" : "Nov 21, 2026 · 766.3 MB · Prepared for TensorRT",
+    "title" : "Fairy Tale Model v1.1"
+  },
+  "keepAwake" : true,
+  "runtime" : "TensorRT 11.3.0 on NVIDIA GeForce RTX 5070",
+  "sections" : [
+    {
+      "models" : [
+        {
+          "badge" : {
+            "text" : "In use",
+            "tone" : "good"
+          },
+          "detail" : "Nov 21, 2026 · 766.3 MB · Prepared for TensorRT",
+          "menu" : [
+            {
+              "confirm" : {
+                "button" : "Stop using model",
+                "message" : "The comma drives on its small model until a model is in use again.",
+                "title" : "Stop using the model?"
+              },
+              "send" : "unload",
+              "title" : "Stop using model"
+            },
+            {
+              "confirm" : {
+                "button" : "Delete",
+                "message" : "Deletes the 766.3 MB model file for Fairy Tale Model v1.1. The prepared engine stays, so the comma can still use this model.",
+                "title" : "Delete the download?"
+              },
+              "send" : "delete-download ref:4444",
+              "title" : "Delete download…"
+            },
+            {
+              "confirm" : {
+                "button" : "Delete",
+                "message" : "Deletes every prepared engine for Fairy Tale Model v1.1, 731 MB in all. Using it again prepares it again, which takes as long as the first time. Jetlink stops using it first.",
+                "title" : "Delete the prepared engines?"
+              },
+              "send" : "delete-engines ref:4444",
+              "title" : "Delete prepared engines…"
+            }
+          ],
+          "name" : "Fairy Tale Model v1.1",
+          "path" : "C:\\Users\\me\\AppData\\Local\\jetlink\\models\\a086d5249fc308bb.onnx",
+          "tags" : [
+            "Default"
+          ]
+        }
+      ]
+    }
+  ],
+  "summary" : {
+    "text" : "Waiting for comma",
+    "tone" : "neutral"
+  },
+  "tray" : [
+    "Waiting for comma",
+    "In use: Fairy Tale Model v1.1"
+  ]
+}

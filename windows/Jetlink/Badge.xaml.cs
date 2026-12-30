@@ -11,6 +11,13 @@ public sealed partial class Badge : UserControl
 
   public Badge() => InitializeComponent();
 
+  /// <summary>Show, for a template's x:Bind.</summary>
+  public Mark? Mark
+  {
+    get => mark;
+    set => Show(value);
+  }
+
   public void Show(Mark? mark)
   {
     if (mark == this.mark) return;

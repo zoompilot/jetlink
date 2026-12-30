@@ -72,6 +72,7 @@ public sealed partial class MainWindow : Window
     var page = args.IsSettingsSelected ? typeof(SettingsPage) : ((NavigationViewItem)args.SelectedItem).Tag switch
     {
       "Models" => typeof(ModelsPage),
+      "Benchmark" => typeof(BenchmarkPage),
       "Logs" => typeof(LogsPage),
       _ => typeof(StatusPage),
     };

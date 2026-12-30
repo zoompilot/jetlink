@@ -21,7 +21,7 @@ public class Tests
       RespectRequiredConstructorParameters = true,
       RespectNullableAnnotations = true,
     };
-    Assert.IsTrue(Demos.Length >= 7);
+    Assert.IsTrue(Demos.Length >= 9);
     foreach (var demo in Demos)
     {
       var state = JsonSerializer.Deserialize<WindowState>(File.ReadAllText(demo), strict);

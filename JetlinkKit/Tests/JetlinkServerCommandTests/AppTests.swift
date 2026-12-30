@@ -53,6 +53,9 @@
       #expect((refused["error"] as? String)?.contains("no such model.onnx") == true)
       input.write(Data("clear-error\n".utf8))
       _ = try window { $0["error"] == nil }
+      #expect((refused["benchmark"] as? [String: Any])?["blocker"] as? String == "Load a model first.")
+      input.write(Data("benchmark 60\n".utf8))
+      _ = try window { ($0["error"] as? String)?.contains("no model is loaded") == true }
       try input.close()
       // The last window is more than a Windows pipe holds: unread, it would keep the server.
       _ = output.fileHandleForReading.readDataToEndOfFile()

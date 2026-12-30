@@ -1,4 +1,22 @@
 {
+  "benchmark" : {
+    "blocker" : "Disconnect the comma first.",
+    "buttons" : [
+      {
+        "send" : "benchmark 60",
+        "title" : "Run for 1 minute"
+      },
+      {
+        "help" : "Shows whether it slows down as it heats up",
+        "send" : "benchmark 600",
+        "title" : "Run for 10 minutes"
+      }
+    ],
+    "figures" : [
+
+    ],
+    "model" : "Fairy Tale Model v1.1"
+  },
   "detail" : "Connected over USB 3, 19.9 frames a second",
   "disk" : "Downloads 766.3 MB · Prepared engines 731 MB · 412 GB available",
   "engine" : {
@@ -24,7 +42,7 @@
       "tone" : "good"
     },
     "budgetMs" : 50,
-    "figures" : "Average 31.6 ms · P99 38.4 ms · Max 41.9 ms",
+    "figures" : "Average 31.6 ms · P99 38.4 ms · Max 41.9 ms · No slow frames",
     "headroom" : "11.6 ms headroom",
     "stages" : [
       {
