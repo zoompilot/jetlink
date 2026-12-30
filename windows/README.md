@@ -83,9 +83,10 @@ CI has no GPU and no comma. What to check on a PC with both:
    On AMD and Intel this is the check that matters most: Direct3D's math is the
    driver's own.
 5. The service, installed with **Start with the PC, for all users**. CI proves
-   it on Windows' software renderer only, so check on NVIDIA, AMD and Intel:
+   it on Windows' software renderer and with an emulated comma, so check on
+   NVIDIA, AMD and Intel:
    - After a restart with nobody signed in, the log names the card and the comma
-     connects. `NT SERVICE\Jetlink` must be able to open the WinUSB link.
+     connects.
    - Frame times match the app's own server.
    - The same after **Shut down** with Fast Startup on, and after sleep.
    - A model added from Downloads is taken.

@@ -1,5 +1,6 @@
 # Installs Jetlink for all users, tries its service and removes it, as CI does
-# (windows.yml). It needs an administrator, and a PC without Jetlink.
+# (windows.yml). It needs an administrator, a PC without Jetlink, and usbip-win2
+# for the comma (install-usbip.ps1).
 #   windows\test-service.ps1 dist\Jetlink-0.12.0-Windows.exe pictures
 param([string]$Setup, [string]$Pictures)
 $ErrorActionPreference = 'Stop'
@@ -68,6 +69,10 @@ try {
   Assert ($server.SessionId -eq 0) "the server runs in session $($server.SessionId)"
   $owner = Invoke-CimMethod $server GetOwner
   Assert ($owner.User -eq 'Jetlink') "the server runs as $($owner.Domain)\$($owner.User)"
+
+  # The service's account can have the comma.
+  python -u "$PSScriptRoot\test_usb.py" service
+  Assert ($LASTEXITCODE -eq 0) 'the service does not serve a comma'
 
   & "$PSScriptRoot\screenshots.ps1" "$app\Jetlink.exe" $Pictures -Service
   Assert ((Get-Service Jetlink).Status -eq 'Running') 'closing the app stopped the service'

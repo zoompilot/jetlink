@@ -6,6 +6,7 @@ The Windows server over real WinUSB, with an emulated comma that comes, goes
 and says hello as one does. Needs Windows, usbip-win2 and administrator rights:
 
     python windows/test_usb.py path/to/jetlink-server.exe [scenario ...]
+    python windows/test_usb.py service    # the installed service's server
 """
 from __future__ import annotations
 
@@ -167,6 +168,16 @@ def server_restarts(program: str) -> str:
   return 'hellos answered in ' + ', '.join(f'{t:.2f}' for t in took) + ' s'
 
 
+def service(_program: str) -> str:
+  """The server that runs already, as the service, has a comma that comes and comes back."""
+  took = []
+  for _ in range(3):
+    plug()
+    took.append(hello()[1])
+    unplug()
+  return 'hellos answered in ' + ', '.join(f'{t:.2f}' for t in took) + ' s'
+
+
 SCENARIOS = [plugged_in_first, plugged_in_later, plugged_in_again, long_idle, comes_and_goes, server_restarts]
 
 
@@ -174,7 +185,7 @@ def main() -> int:
   program, *names = sys.argv[1:]
   results, failed = [], 0
   unplug()   # what an earlier run left
-  for scenario in SCENARIOS:
+  for scenario in [service] if program == 'service' else SCENARIOS:
     if names and scenario.__name__ not in names:
       continue
     print(f'== {scenario.__name__}', flush=True)

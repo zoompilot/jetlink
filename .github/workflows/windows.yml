@@ -176,14 +176,7 @@ jobs:
 
       - name: Install the USB port the emulated comma is plugged into
         shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $setup = "$env:RUNNER_TEMP\usbip.exe"
-          curl.exe -fsSL --retry 3 -o $setup $env:USBIP_EXE
-          if ((Get-FileHash $setup).Hash -ne $env:USBIP_SHA256) { throw 'usbip.exe does not match its pinned sha256' }
-          Start-Process $setup '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-' -Wait
-          if (-not (Get-PnpDevice -Status OK | Where-Object FriendlyName -match 'USBip')) { throw 'usbip did not install its USB controller' }
-          pip install numpy
+        run: windows\install-usbip.ps1
 
       - name: Plug a comma in, take it out, and say hello
         run: python -u windows/test_usb.py server/bin/jetlink-server.exe
@@ -244,7 +237,9 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@v7
         with:
-          sparse-checkout: windows
+          sparse-checkout: |
+            windows
+            jetlink
 
       - uses: actions/download-artifact@v8
         with:
@@ -277,6 +272,10 @@ jobs:
           Start-Process "$app\unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
           if (-not $jetlink.HasExited) { throw 'the uninstaller left Jetlink running' }
           if (Test-Path "$app\Jetlink.exe") { throw 'the uninstaller left the app' }
+
+      - name: Install the USB port the emulated comma is plugged into
+        shell: pwsh
+        run: windows\install-usbip.ps1
 
       - name: Install it for all users, with its service, and remove it
         shell: pwsh
