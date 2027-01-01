@@ -211,6 +211,7 @@
         "page_port": Int(answers.env["JETLINK_STATUS_PORT"] ?? "") ?? 0,
         "cache_dir": answers.env["JETLINK_CACHE_DIR"] ?? "",
         "awake": awake(answers),
+        "sleep": sleep(answers),
         "task": task(),
       ]
     }
@@ -264,6 +265,8 @@
         return try checkUpdate()
       case .keepAwake:
         return try keepAwake(seconds ?? 0)
+      case .sleepOff, .sleepOn:
+        return try sleepUntilBoot(off: action == .sleepOff)
       }
     }
 
@@ -384,6 +387,41 @@
         log.info("web page: no longer holding the Jetson awake")
       }
       return ["awake": awake(answers)]
+    }
+
+    /// What the sleeper says it will do (`Sleeper.stateFile`), with this
+    /// computer's clock so the page can count down on another's, and whether
+    /// sleep is off until the next boot. Not available on a server that
+    /// does not sleep.
+    func sleep(_ answers: Answers) -> [String: Any] {
+      guard answers.sleepAfter > 0, let file = ShellEnv.read(root.path(Sleeper.stateFile)), let state = file["JETLINK_SLEEP"] else {
+        return ["available": false]
+      }
+      var out: [String: Any] = [
+        "available": true, "state": state, "now": Int(Date().timeIntervalSince1970), "off": root.exists(Sleeper.offFile),
+        "comma_seen": file["JETLINK_SLEEP_SEEN"] == "1",
+      ]
+      for (key, name) in [("JETLINK_SLEEP_AT", "at"), ("JETLINK_SLEEP_AFTER", "after"), ("JETLINK_SLEEP_UNTIL_SEEN", "until_seen")] {
+        if let value = file[key].flatMap({ Int($0) }) { out[name] = value }
+      }
+      return out
+    }
+
+    /// Sleep off until the next boot (`Sleeper.offFile`, in /run), or on again.
+    private func sleepUntilBoot(off: Bool) throws(PageSystemError) -> [String: Any] {
+      guard let answers = answers() else { throw .refused("Jetlink is not installed here.") }
+      guard answers.sleepAfter > 0 else { throw .refused("This server does not sleep, so there is nothing to turn off.") }
+      let path = root.path(Sleeper.offFile)
+      if off {
+        guard FileManager.default.createFile(atPath: path, contents: Data("web page\n".utf8)) else {
+          throw .failed("Could not turn sleep off: cannot write \(Sleeper.offFile).")
+        }
+        log.info("web page: sleep off until the next boot")
+      } else {
+        try? FileManager.default.removeItem(atPath: path)
+        log.info("web page: sleep on again")
+      }
+      return ["sleep": sleep(answers)]
     }
 
     private func awake(_ answers: Answers) -> [String: Any] {

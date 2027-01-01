@@ -32,6 +32,12 @@
     @OptionGroup var cache: CacheArguments
     @Option(help: "Suspend after this many seconds with no gadget (Linux, with --usb); 0 never.")
     var sleepAfter = 0.0
+    @Option(
+      help: ArgumentHelp(
+        "With --sleep-after, the seconds without a gadget before suspending while no comma has shown up since boot; 0 waits for one.",
+        valueName: "seconds"))
+    // Sleeper.untilSeenDefault, which is Linux-only
+    var sleepWithoutComma = 600.0
     @Option(help: "Serve the web page on this port; 0 is off.")
     var statusPort = 0
     @Option(
@@ -74,6 +80,7 @@
       guard sleepAfter >= 0 else { throw ValidationError("--sleep-after cannot be negative") }
       // A TCP listener never sees the comma go, so nothing would say when to sleep.
       guard sleepAfter == 0 || usb else { throw ValidationError("--sleep-after needs --usb") }
+      guard sleepWithoutComma >= 0 else { throw ValidationError("--sleep-without-comma cannot be negative") }
       guard (0...65535).contains(statusPort) else { throw ValidationError("--status-port \(statusPort) is not a port") }
       guard clocks == nil || (["on", "off"].contains(clocks) && powerMode != nil) else {
         throw ValidationError("--clocks takes on or off, with --power-mode")
@@ -98,7 +105,7 @@
         // LiteRT runs on.
         gadget = SysfsGadget()
         let gpu = telemetry(for: backend)
-        hooks = LinuxHost.hooks(sleepAfter: sleepAfter, poweroff: poweroff, telemetry: gpu)
+        hooks = LinuxHost.hooks(sleepAfter: sleepAfter, sleepUntilSeen: sleepWithoutComma, poweroff: poweroff, telemetry: gpu)
         // MHz as the installer shows a step, rounded down: the cap is the top
         // of that MHz, so a step such as 624.75 MHz is under a 624 cap
         let cap = quiet ? nil : gpuMax.map { ($0 + 1) * 1_000_000 - 1 }

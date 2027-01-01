@@ -381,6 +381,7 @@ stop any server using the same cache first.
 | `--litert-libs DIR` | `$JETLINK_LITERT_DIR`, else `lib/litert` beside `bin/` if it exists | Where LiteRT's `libLiteRt` and `libLiteRtWebGpuAccelerator` are, on Windows with Microsoft's `dxcompiler.dll` and `dxil.dll`. On a PC, `litert` on the GPU needs them. |
 | `--gpu-timing` | off | TensorRT: time each launch with CUDA events and log their spread every 1,200 frames. |
 | `--sleep-after S` | 0 (never) | Linux, with `--usb` only: suspend after S seconds with no comma on the bus. |
+| `--sleep-without-comma S` | 600 | With `--sleep-after`: the count instead, until a comma has shown up since boot; 0 waits for one. |
 | `--status-port P` | 0 (off) | Serve the [web page](control-protocol.md#the-web-page) on port P. |
 | `--web-auth FILE` | none | The web page's password file. When it is there, the page asks for the password and has the setup and the models; without the flag or the file, it shows the status only. |
 | `--poweroff` | off | Linux: power the machine off when the comma asks (its battery-protection shutdown). Without it the comma is told yes and the machine stays up. |
@@ -572,8 +573,18 @@ the Jetson, sets `--sleep-after 120`, and checks for `deep` in
   one minute has passed.
 - The Jetson sleeps after 120 s without a USB connection. USB connect or
   disconnect wakes it; with no new connection it sleeps again after 120 s.
-- A 30-minute RTC alarm also wakes it, in case a USB wake failed. With no comma
-  it sleeps again after 15 s.
+  Only USB or the power button wakes it.
+- Until a comma has shown up since the Jetson started, the count is 10 minutes
+  instead (`--sleep-without-comma`), so a Jetson on a bench stays up to be
+  worked on, and one that boots in a parked car still sleeps. The server keeps
+  this in `/run`, which a boot empties: restarting the server keeps it.
+- While it counts down, the web page's Status and Settings show when it sleeps, with
+  **Disable sleep until next boot**, and an SSH login says so too
+  (`/etc/update-motd.d/60-jetlink`, which runs `jetlink motd`).
+- `jetlink sleep off` does what the page's button does: no sleep until the
+  next boot (`/run/jetlink-sleep-off`). `jetlink sleep on` undoes it, and
+  `jetlink sleep` says when it will sleep. The server writes what it will do
+  to `/run/jetlink-sleep`.
 - `jetlink caffeinate` keeps an awake Jetson awake, like the Mac's
   `caffeinate`: until Ctrl-C, for `-t SECONDS`, or while `COMMAND` runs. No
   sudo needed. Updates hold it awake on their own.

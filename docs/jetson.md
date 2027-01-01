@@ -107,7 +107,7 @@ Read [daily use](using-jetlink.md) before driving.
 | Installer stopped | Run the install command again. |
 | Icon never turns green (zoompilot) | Run `jetlink status`. Use the Jetson's USB-A port; try another USB 3 data cable. |
 | Jetson will not wake | After a full shutdown, press its power button or reconnect power. Otherwise check **Always on** with `jetlink setup`. |
-| Jetson sleeps while you work on it over SSH | Run `jetlink caffeinate` and keep it running. |
+| Jetson sleeps while you work on it | Until a comma has connected since it started, it waits 10 minutes; the web page and the SSH login say when. `jetlink sleep off` (or **Disable sleep until next boot** on the page) keeps it awake until it restarts; `jetlink caffeinate` holds it while a command runs. |
 | A case display stays lit while the Jetson sleeps | Put a script that clears it at `/usr/lib/systemd/system-sleep/jetlink`. Jetlink runs it with `pre suspend` and `post suspend`, for up to 5 seconds each. |
 | Model fails to prepare or keeps disconnecting | Run `jetlink logs`. Check storage space, power, cable, and cooling. |
 
@@ -128,6 +128,7 @@ jetlink setup       # change the power, desktop or web page answers
 jetlink password    # set a new password for the web page
 jetlink models      # list, download or prepare models (jetlink models --help)
 jetlink caffeinate  # keep it awake until Ctrl-C (-t SECONDS, or while a command runs)
+jetlink sleep       # when it will sleep; off keeps it awake until the next boot, on lets it sleep
 jetlink uninstall   # remove Jetlink
 ```
 

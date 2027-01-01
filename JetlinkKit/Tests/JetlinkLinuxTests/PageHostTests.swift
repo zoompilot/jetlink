@@ -328,6 +328,35 @@
       #expect(throws: PageSystemError.self) { try installed.host.perform(.keepAwake, seconds: 13 * 3600) }
     }
 
+    @Test("The sleeper's countdown for the page, and sleep off until the next boot and on again")
+    func sleepUntilBoot() throws {
+      let installed = Installed()
+      // no state file yet: nothing to show
+      #expect((installed.host.info()["sleep"] as? [String: Any])?["available"] as? Bool == false)
+      installed.tree.write(
+        Sleeper.stateFile,
+        "JETLINK_SLEEP=counting\nJETLINK_SLEEP_AT=1800001800\nJETLINK_SLEEP_SEEN=0\nJETLINK_SLEEP_AFTER=120\nJETLINK_SLEEP_UNTIL_SEEN=600\n")
+      let sleep = try #require(installed.host.info()["sleep"] as? [String: Any])
+      #expect(sleep["available"] as? Bool == true && sleep["state"] as? String == "counting" && sleep["at"] as? Int == 1_800_001_800)
+      #expect(sleep["comma_seen"] as? Bool == false && sleep["after"] as? Int == 120 && sleep["until_seen"] as? Int == 600)
+      #expect(sleep["off"] as? Bool == false)
+      let now = try #require(sleep["now"] as? Int)
+      #expect(abs(Double(now) - Date().timeIntervalSince1970) < 5)
+      // off: the file in /run the sleeper looks for, and it says so
+      let off = try installed.host.perform(.sleepOff, seconds: nil)
+      #expect(installed.tree.read(Sleeper.offFile) != nil)
+      #expect((off["sleep"] as? [String: Any])?["off"] as? Bool == true)
+      #expect(!PageAction.sleepOff.interruptsComma && !PageAction.sleepOn.interruptsComma)
+      let on = try installed.host.perform(.sleepOn, seconds: nil)
+      #expect(installed.tree.read(Sleeper.offFile) == nil)
+      #expect((on["sleep"] as? [String: Any])?["off"] as? Bool == false)
+      // a server that does not sleep has nothing to turn off
+      let switched = Installed()
+      switched.tree.write("/etc/jetlink/server.env", "JETLINK_SLEEP_AFTER=0\nJETLINK_JETSON=1\n")
+      #expect(throws: PageSystemError.self) { try switched.host.perform(.sleepOff, seconds: nil) }
+      #expect((switched.host.info()["sleep"] as? [String: Any])?["available"] as? Bool == false)
+    }
+
     @Test("Only a release newer than this one's is an update")
     func newer() {
       #expect(PageHost.isNewer("v0.7.3", than: "v0.7.2") && PageHost.isNewer("v0.10.0", than: "v0.9.9") && PageHost.isNewer("v1.0.0", than: "v0.99.99"))

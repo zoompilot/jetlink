@@ -27,6 +27,10 @@ export JETLINK_TEST_PCI=/tmp/pci JETLINK_TEST_VULKAN_ICDS=/tmp/icd.d
 # the lock a native server makes to be held awake; none until a scenario says
 export JETLINK_TEST_AWAKE_LOCK=/tmp/jetlink-awake.lock
 LOCK=$JETLINK_TEST_AWAKE_LOCK
+# what the server's sleeper says it will do, and the file that keeps it
+# awake until the next boot
+export JETLINK_TEST_SLEEP_STATE=/tmp/jetlink-sleep JETLINK_TEST_SLEEP_OFF=/tmp/jetlink-sleep-off
+SLEEP_STATE=$JETLINK_TEST_SLEEP_STATE SLEEP_OFF=$JETLINK_TEST_SLEEP_OFF
 # the same questions on every machine: plenty of disk, an 8 GB Orin Nano's
 # memory, and no swap yet
 export JETLINK_TEST_FREE_GB=100 JETLINK_TEST_SWAPS=/tmp/swaps JETLINK_TEST_MEMINFO=/tmp/meminfo
@@ -74,9 +78,9 @@ apt_install() { printf 'apt-get -o DPkg::Lock::Timeout=900 -y install --no-insta
 reset_box() {
   rm -rf /etc/jetlink /usr/local/lib/jetlink /usr/local/bin/jetlink /opt/jetlink /var/lib/jetlink /mnt/data \
     "$UNITS"/jetlink-* /etc/udev/rules.d/99-jetlink-usb-wakeup.rules \
-    /etc/systemd/journald.conf.d/60-jetlink.conf "$FAKE_STATE" "$FAKE_LOG" "$FAKE_BIN" \
+    /etc/systemd/journald.conf.d/60-jetlink.conf /etc/update-motd.d/60-jetlink "$FAKE_STATE" "$FAKE_LOG" "$FAKE_BIN" \
     /etc/nv_tegra_release /etc/nvpmodel.conf /tmp/dt-model /tmp/mem-sleep /etc/apt/sources.list.d/nvidia-container-toolkit.list \
-    "$LOCK" /tmp/secure-boot /tmp/boot /tmp/efivars /tmp/devfreq /tmp/pci /tmp/icd.d /tmp/drivers
+    "$LOCK" "$SLEEP_STATE" "$SLEEP_OFF" /tmp/secure-boot /tmp/boot /tmp/efivars /tmp/devfreq /tmp/pci /tmp/icd.d /tmp/drivers
   cp /tmp/fstab.orig /etc/fstab
   mkdir -p "$FAKE_STATE"
   echo "Linux version 6.8.0-fake (gcc) #1 SMP" >/tmp/proc-version
@@ -506,6 +510,9 @@ expect_file /etc/udev/rules.d/99-jetlink-usb-wakeup.rules
 expect_no_file /usr/local/lib/jetlink
 expect_no_file "$UNITS/jetlink-poweroff.path"
 expect_file /etc/systemd/journald.conf.d/60-jetlink.conf
+# the login message's part, which asks the jetlink command
+expect_in /etc/update-motd.d/60-jetlink "/usr/local/bin/jetlink motd"
+check "the login script is not executable" test -x /etc/update-motd.d/60-jetlink
 expect_in /etc/fstab "/mnt/data/jetlink-swapfile none swap sw 0 0"
 expect_file "$FAKE_STATE/masked-systemd-networkd-wait-online.service"
 expect_ran "systemctl enable jetlink-server"
@@ -612,6 +619,75 @@ rm -f "$LOCK"
 cli caffeinate
 expect_rc 1
 expect_out "The server is not running natively; nothing to hold."
+
+scenario "jetlink sleep and the login message: the countdown, off until the next boot, on again"
+sleep_state() {  # sleep_state STATE SECONDS-LEFT SEEN
+  printf 'JETLINK_SLEEP=%s\nJETLINK_SLEEP_AT=%s\nJETLINK_SLEEP_SEEN=%s\nJETLINK_SLEEP_AFTER=120\nJETLINK_SLEEP_UNTIL_SEEN=600\n' \
+    "$1" $(($(date +%s) + $2)) "$3" >"$SLEEP_STATE"
+}
+quiet() { check "said something: $(head -c 200 "$OUT")" test ! -s "$OUT"; }
+rm -f "$SLEEP_STATE" "$SLEEP_OFF"
+touch "$LOCK"
+# a server that has not said what it will do: nothing at a login
+cli motd
+expect_rc 0
+quiet
+# no comma since the boot: the ten-minute count, and how to keep it awake
+sleep_state counting 500 0
+cli motd
+expect_rc 0
+expect_out "Jetlink: this Jetson goes to sleep in 08:"
+expect_out "No comma has connected since it started, and only the comma or the power button wakes it."
+expect_out "To keep it awake until the next boot: jetlink sleep off"
+cli status
+expect_out "sleeps in 08:"
+expect_out ": no comma has connected since it started"
+cli sleep
+expect_rc 0
+expect_out "Sleep: sleeps in 08:"
+# off until the next boot, which empties /run
+cli sleep off
+expect_rc 0
+expect_out "Sleep is off until the next boot."
+expect_file "$SLEEP_OFF"
+cli motd
+expect_out "Jetlink: sleep is off until the next boot. To let it sleep again: jetlink sleep on"
+expect_no_out "goes to sleep"
+cli status
+expect_out "off until the next boot (jetlink sleep on turns it back on)"
+cli sleep on
+expect_rc 0
+expect_out "Sleep is on again."
+expect_no_file "$SLEEP_OFF"
+# after the comma has gone: the short count
+sleep_state counting 90 1
+cli motd
+expect_out "Jetlink: this Jetson goes to sleep in 01:"
+expect_out "The comma has gone; it wakes when the comma comes back."
+# nothing to say while the comma is here, while held awake, or with the server stopped
+sleep_state comma 0 1
+cli motd
+quiet
+sleep_state counting 600 0
+jetlink caffeinate jetlink motd >"$OUT" 2>&1
+quiet
+touch "$FAKE_STATE/stopped-jetlink-server"
+cli motd
+quiet
+cli sleep
+expect_out "Jetlink is not running, so nothing will put it to sleep."
+rm -f "$FAKE_STATE/stopped-jetlink-server"
+cli sleep sometime
+expect_rc 2
+expect_out "Usage: jetlink sleep [off|on]"
+# switched power: nothing sleeps, so nothing to turn off
+sed -i 's/^JETLINK_SLEEP_AFTER=.*/JETLINK_SLEEP_AFTER=0/' /etc/jetlink/server.env
+cli sleep off
+expect_rc 1
+expect_out "This Jetson does not sleep"
+expect_no_file "$SLEEP_OFF"
+sed -i 's/^JETLINK_SLEEP_AFTER=.*/JETLINK_SLEEP_AFTER=120/' /etc/jetlink/server.env
+rm -f "$SLEEP_STATE" "$LOCK"
 
 scenario "a second run offers to keep the settings"
 run_installer curl 'y\n'
@@ -1320,6 +1396,7 @@ expect_extlinux_as_was
 expect_no_file "$EXTLINUX.jetlink-bak"
 expect_no_file "$UNITS/jetlink-clocks.service"
 expect_no_file /etc/jetlink/web-auth.json
+expect_no_file /etc/update-motd.d/60-jetlink
 
 scenario "a Jetson that starts no desktop is not asked, and uninstall leaves it that way"
 reset_box; jetson 39 2.1

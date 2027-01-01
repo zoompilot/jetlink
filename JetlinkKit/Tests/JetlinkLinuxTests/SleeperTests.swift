@@ -12,6 +12,8 @@
   final class Kernel: @unchecked Sendable {
     let tree = Tree.jetsonCopy()
     let monotonic = Locked(1000.0)
+    /// The wall clock, moving with the monotonic one.
+    let wall = Locked(1_800_000_000.0)
     let lines = Lines()
     /// Each write, as (path under the tree, text).
     let writes = Locked<[(String, String)]>([])
@@ -25,12 +27,26 @@
 
     let commands = FakeCommands()
 
-    init() {
+    /// `seen`: a comma has shown up this boot already, as for a server
+    /// restarted after a drive; the count is `after` from the start.
+    init(seen: Bool = true, untilSeen: TimeInterval = Sleeper.untilSeenDefault) {
       tree.makeDirectory("/run")
+      if seen { tree.write(Sleeper.seenFile, "1800000000\n") }
       sleeper = Sleeper(
-        after: 120, root: tree.root, lockPath: tree.path("/run/jetlink-awake.lock"), monotonic: { [monotonic] in monotonic.value },
+        after: 120, untilSeen: untilSeen, root: tree.root, lockPath: tree.path("/run/jetlink-awake.lock"),
+        monotonic: { [monotonic] in monotonic.value }, wallClock: { [wall] in wall.value },
         runner: commands,
         write: { [unowned self] path, text throws(KernelError) in try kernelWrite(path, text) }, log: lines.log)
+    }
+
+    /// The state file, as a dictionary.
+    var state: [String: String] {
+      var out: [String: String] = [:]
+      for line in (tree.read(Sleeper.stateFile) ?? "").split(separator: "\n") {
+        let parts = line.split(separator: "=", maxSplits: 1)
+        if parts.count == 2 { out[String(parts[0])] = String(parts[1]) }
+      }
+      return out
     }
 
     private func kernelWrite(_ path: String, _ text: String) throws(KernelError) {
@@ -53,6 +69,113 @@
 
     func wait(_ seconds: TimeInterval) {
       monotonic.value += seconds
+      wall.value += seconds
+    }
+  }
+
+  @Suite("Sleeping before the comma")
+  struct BeforeTheCommaTests {
+    @Test("No comma this boot: ten minutes, not two, and the state file says when")
+    func tenMinutes() {
+      let kernel = Kernel(seen: false)
+      #expect(kernel.lines.has(.info, "no comma yet this boot: suspending after 10 min without one"))
+      #expect(!kernel.sleeper.handle(.absent))
+      #expect(kernel.state["JETLINK_SLEEP"] == "counting")
+      #expect(kernel.state["JETLINK_SLEEP_SEEN"] == "0")
+      #expect(kernel.state["JETLINK_SLEEP_AT"] == "1800000600")
+      kernel.wait(120)
+      #expect(!kernel.sleeper.handle(.absent))
+      kernel.wait(479)
+      #expect(!kernel.sleeper.handle(.absent))
+      #expect(kernel.suspends == 0)
+      kernel.wait(1)
+      #expect(kernel.sleeper.handle(.absent))
+      #expect(kernel.suspends == 1)
+      // back on the button: another ten minutes for the comma to show up
+      #expect(kernel.state["JETLINK_SLEEP_AT"] == "\(1_800_000_600 + 600)")
+    }
+
+    @Test("0 waits for a comma: no suspend, however long")
+    func waits() {
+      let kernel = Kernel(seen: false, untilSeen: 0)
+      #expect(kernel.lines.has(.info, "not suspending until one has connected"))
+      #expect(!kernel.sleeper.handle(.absent))
+      kernel.wait(100_000)
+      #expect(!kernel.sleeper.handle(.absent))
+      #expect(kernel.suspends == 0)
+      #expect(kernel.state["JETLINK_SLEEP"] == "waiting")
+      #expect(kernel.state["JETLINK_SLEEP_AT"] == nil)
+    }
+
+    @Test("The first comma: said, written to /run, and from then on two minutes after it goes")
+    func firstComma() {
+      let kernel = Kernel(seen: false)
+      #expect(!kernel.sleeper.handle(.absent))
+      kernel.wait(60)
+      #expect(!kernel.sleeper.handle(.present))
+      #expect(kernel.tree.read(Sleeper.seenFile) != nil)
+      #expect(kernel.lines.count("a comma is here") == 1)
+      #expect(kernel.state["JETLINK_SLEEP"] == "comma")
+      #expect(kernel.state["JETLINK_SLEEP_SEEN"] == "1")
+      // a second visit says nothing new
+      #expect(!kernel.sleeper.handle(.connected))
+      #expect(kernel.lines.count("a comma is here") == 1)
+      kernel.wait(600)
+      #expect(!kernel.sleeper.handle(.absent))
+      #expect(kernel.state["JETLINK_SLEEP"] == "counting")
+      #expect(kernel.state["JETLINK_SLEEP_AT"] == "\(Int(kernel.wall.value) + 120)")
+      kernel.wait(120)
+      #expect(kernel.sleeper.handle(.absent))
+    }
+
+    @Test("A comma over TCP counts as one")
+    func overTCP() {
+      let kernel = Kernel(seen: false)
+      #expect(!kernel.sleeper.handle(.absent))
+      #expect(!kernel.sleeper.handle(.connected))
+      #expect(!kernel.sleeper.handle(.disconnected))
+      kernel.wait(120)
+      #expect(kernel.sleeper.handle(.absent))
+    }
+
+    @Test("A restarted server finds the comma it saw this boot in /run")
+    func restarted() {
+      let kernel = Kernel(seen: true)
+      #expect(!kernel.lines.has(.info, "no comma yet this boot"))
+      #expect(kernel.state["JETLINK_SLEEP_SEEN"] == "1")
+      #expect(!kernel.sleeper.handle(.absent))
+      kernel.wait(120)
+      #expect(kernel.sleeper.handle(.absent))
+    }
+
+    @Test("Off until the next boot: held, said once; on again, the count starts from there")
+    func offUntilBoot() {
+      let kernel = Kernel(seen: false)
+      kernel.tree.write(Sleeper.offFile, "web page\n")
+      #expect(!kernel.sleeper.handle(.absent))
+      kernel.wait(600)
+      #expect(!kernel.sleeper.handle(.absent))
+      kernel.wait(5)
+      #expect(!kernel.sleeper.handle(.absent))
+      #expect(kernel.suspends == 0)
+      #expect(kernel.lines.count("sleep is off until the next boot") == 1)
+      #expect(kernel.state["JETLINK_SLEEP"] == "off")
+      kernel.tree.remove(Sleeper.offFile)
+      #expect(!kernel.sleeper.handle(.absent))
+      #expect(kernel.lines.count("no longer held awake; suspending after 600 s more") == 1)
+      #expect(kernel.state["JETLINK_SLEEP"] == "counting")
+      kernel.wait(599)
+      #expect(!kernel.sleeper.handle(.absent))
+      kernel.wait(1)
+      #expect(kernel.sleeper.handle(.absent))
+    }
+
+    @Test("A server that does not sleep takes away a state file left behind")
+    func noSleeper() {
+      let tree = Tree.jetsonCopy()
+      tree.write(Sleeper.stateFile, "JETLINK_SLEEP=counting\n")
+      _ = LinuxHost.hooks(sleepAfter: 0, poweroff: false, telemetry: nil, root: tree.root)
+      #expect(tree.read(Sleeper.stateFile) == nil)
     }
   }
 

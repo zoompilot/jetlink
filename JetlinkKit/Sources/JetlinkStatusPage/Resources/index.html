@@ -133,6 +133,10 @@ h2 small { min-width: 0; font-size: 13px; font-weight: 400; color: var(--dim); o
 .linkrow .chev { flex: none; margin-left: -4px; }
 .linkrow.danger b { color: var(--bad); }
 .why { color: var(--warn); font-size: 13px; margin-top: 8px; }
+.card.sleep { border-color: var(--warn); }
+.card.sleep h2 { color: var(--warn); }
+.card.sleep.off { border-color: var(--line); }
+.card.sleep.off h2 { color: inherit; }
 
 /* The headline, and the chain from the comma to the model: down the screen
    on a phone, across it on anything wider. */
@@ -346,6 +350,11 @@ dialog[open] { position: fixed; inset: auto 0 0 0; }
   <main>
     <!-- Status -->
     <section class="tab" id="tab-status" aria-label="Status">
+      <section class="card wide sleep" id="sleep-status" aria-live="polite" hidden>
+        <h2 class="sleep-title"></h2>
+        <p class="note first sleep-text"></p>
+        <div class="btns sleep-btns"></div>
+      </section>
       <div class="card hero wide" id="hero">
         <h1 id="hero-t">Connecting</h1>
         <p id="hero-s"></p>
@@ -407,6 +416,11 @@ dialog[open] { position: fixed; inset: auto 0 0 0; }
     <!-- Settings -->
     <section class="tab" id="tab-settings" aria-label="Settings" hidden>
       <div class="card wide" id="settings-off" hidden></div>
+      <section class="card wide sleep" id="sleep-banner" aria-live="polite" hidden>
+        <h2 class="sleep-title"></h2>
+        <p class="note first sleep-text"></p>
+        <div class="btns sleep-btns"></div>
+      </section>
       <section class="card" id="set-power" hidden>
         <h2>Power</h2>
         <div class="setting">
@@ -648,6 +662,7 @@ function situation() {
 }
 
 function drawStatus() {
+  drawSleep();
   drawLive();
   if (S.tab !== 'status') return;
   const now = situation();
@@ -1086,8 +1101,66 @@ const SWITCHES = {
   quiet: { id: 'quiet', on: 'on', off: 'off', said: ['Quiet Mode on', 'Quiet Mode off'] },
 };
 
+// The sleeper's countdown, on this browser's clock: the Jetson's own "now"
+// came with it, so a clock that is off by minutes still counts right.
+function sleepLeft() {
+  const z = (S.system || {}).sleep || {};
+  if (z.state !== 'counting' || !z.at) return null;
+  return Math.max(0, z.at - z.now - (Date.now() - S.sleepLoaded) / 1000);
+}
+
+// The same banner at the top of Status and of Settings.
+const SLEEP_BOXES = ['sleep-status', 'sleep-banner'];
+
+function sleepShown() {
+  const sys = S.system || {}, z = sys.sleep || {};
+  const awake = sys.awake && sys.awake.until && sys.awake.until * 1000 > Date.now();
+  return controls() && !!z.available && (z.off || (sleepLeft() !== null && !awake && !driving()));
+}
+
+function drawSleep() {
+  const z = (S.system || {}).sleep || {}, show = sleepShown();
+  const mins = s => Math.max(1, Math.round(s / 60));
+  for (const id of SLEEP_BOXES) {
+    const box = $(id), btns = box.querySelector('.sleep-btns');
+    box.hidden = !show;
+    if (!show) continue;
+    box.classList.toggle('off', !!z.off);
+    // the button is made again only when what it does changes: it stays where a finger is
+    if (btns.dataset.off !== String(!!z.off)) {
+      btns.dataset.off = String(!!z.off);
+      btns.innerHTML = z.off
+        ? '<button type="button" class="btn" data-sleep="on">Turn sleep back on</button>'
+        : '<button type="button" class="btn primary" data-sleep="off">Disable sleep until next boot</button>';
+    }
+    box.querySelector('.sleep-text').textContent = z.off
+      ? `The ${machine()} stays awake, with or without the comma, until it restarts.`
+      : z.comma_seen
+        ? `The comma has gone, and the ${machine()} sleeps ${z.after >= 120 ? mins(z.after) + ' min' : z.after + ' s'} after it goes. It wakes when the comma comes back, or with its power button.`
+        : `No comma has connected since it started, so it sleeps after ${mins(z.until_seen)} min without one. Only the comma or its power button wakes it.`;
+  }
+  drawSleepCount();
+}
+
+// 09:42, or 1:05:00 from an hour up
+function mmss(seconds) {
+  const s = Math.ceil(seconds), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), pad = n => String(n).padStart(2, '0');
+  return (h ? h + ':' : '') + pad(m) + ':' + pad(s % 60);
+}
+
+// Just the titles, once a second.
+function drawSleepCount() {
+  const z = (S.system || {}).sleep || {}, left = sleepLeft();
+  const title = z.off ? 'Sleep is off until the next boot'
+    : left === null ? ''
+    : left < 1 ? `This ${machine()} is going to sleep`
+    : `This ${machine()} goes to sleep in ${mmss(left)}`;
+  for (const id of SLEEP_BOXES) if (!$(id).hidden) $(id).querySelector('.sleep-title').textContent = title;
+}
+
 function drawSettings() {
   const sys = S.system, off = $('settings-off');
+  drawSleep();
   const ready = controls() && !!sys && sys.installed;
   off.hidden = ready;
   const say = text => `<h2>Settings</h2><p class="note first">${text}</p>`;
@@ -1324,10 +1397,11 @@ async function loadSystem() {
   if (!controls()) { mark('settings', 'system'); return; }
   try {
     S.system = await api('GET', 'api/system');
+    S.sleepLoaded = Date.now();
     if (S.system.task) S.task = S.system.task;
     if (busyTask()) watchTask();
   } catch (_) { /* shown as loading */ }
-  mark('settings', 'system');
+  mark('status', 'settings', 'system');
 }
 
 // A settings or update run restarts the server: follow its output until it
@@ -1486,7 +1560,7 @@ function go(tab) {
   for (const t of TABS) $('tab-' + t).hidden = t !== tab;
   for (const b of $('tabs').children) b.setAttribute('aria-current', b.dataset.tab === tab ? 'page' : 'false');
   if (location.hash.slice(1) !== tab) history.replaceState(null, '', '#' + tab);
-  if (tab === 'settings' || tab === 'system') loadSystem();
+  if (tab === 'status' || tab === 'settings' || tab === 'system') loadSystem();
   mark(...Object.keys(DRAW));
   if (changed) window.scrollTo(0, 0);
 }
@@ -1507,6 +1581,18 @@ async function tapped(t) {
   if (t.dataset.act) return powerAction(t.dataset.act);
   if (t.dataset.bench) {
     try { await command({ cmd: 'benchmark', seconds: Number(t.dataset.bench) }); toast('Speed test started'); } catch (err) { toast(err.message); }
+    return;
+  }
+  if (t.dataset.sleep) {
+    const off = t.dataset.sleep === 'off';
+    t.disabled = true;
+    try {
+      const r = await api('POST', 'api/action', { action: off ? 'sleep_off' : 'sleep_on' });
+      S.system.sleep = r.sleep;
+      S.sleepLoaded = Date.now();
+      mark('status', 'settings');
+      toast(off ? 'It stays awake until the next boot' : 'It can sleep again');
+    } catch (err) { toast(err.message); t.disabled = false; }
     return;
   }
   if (t.dataset.awake) {
@@ -1580,7 +1666,10 @@ function handle(m) {
       if (S.hello && S.hello.version !== m.version) toast('Now running ' + m.version);
       S.hello = m; mark('system'); break;
     case 'server': S.server = m; mark('status', 'system'); break;
-    case 'link': S.link = m; mark('status', 'budget', 'models', 'library', 'bench', 'settings', 'system'); break;
+    case 'link':
+      // a comma coming or going moves the sleeper's count
+      if ((S.tab === 'status' || S.tab === 'settings') && (!S.link || S.link.state !== m.state)) loadSystem();
+      S.link = m; mark('status', 'budget', 'models', 'library', 'bench', 'settings', 'system'); break;
     case 'engine': S.engine = m; mark('status', 'models', 'bench'); break;
     case 'inventory': S.inventory = m; mark('status', 'models', 'library'); break;
     case 'catalog': S.catalog = m; S.libLoading = false; mark('library', 'status'); break;
@@ -1643,6 +1732,10 @@ setInterval(() => {
   const now = driving();
   if (!$('budget').hidden && !statsFresh()) mark('budget', 'status');
   if (S.wasDriving !== now) { S.wasDriving = now; mark('status', 'models', 'library', 'bench', 'settings', 'system'); }
+  if ((S.tab === 'status' || S.tab === 'settings') && !document.hidden) {
+    // shown or hidden as the count runs out or a keep-awake ends; the rest is the title
+    if (sleepShown() === $('sleep-banner').hidden) drawSleep(); else drawSleepCount();
+  }
 }, 1000);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden || !S.signedIn) return;

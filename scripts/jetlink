@@ -15,6 +15,11 @@ UNIT_FILE=/etc/systemd/system/$UNIT.service
 # the server does not suspend while anyone holds a shared lock on this; it
 # makes the file, readable by all, when it starts
 AWAKE_LOCK="${JETLINK_TEST_AWAKE_LOCK:-/run/jetlink-awake.lock}"
+# what the server's sleeper will do (KEY=VALUE lines it rewrites), and the
+# file that keeps it awake until the next boot: both in /run, which a boot
+# empties
+SLEEP_STATE="${JETLINK_TEST_SLEEP_STATE:-/run/jetlink-sleep}"
+SLEEP_OFF="${JETLINK_TEST_SLEEP_OFF:-/run/jetlink-sleep-off}"
 INSTALLER_URL_BASE="https://raw.githubusercontent.com/zoompilot/jetlink"
 # the last release that ran the server in Docker
 DOCKER_LAST=v0.6.0
@@ -40,6 +45,7 @@ ${B}jetlink${N}: manage the Jetlink server on this computer
   ${B}jetlink models${N} ...  list, download or prepare models (${B}jetlink models --help${N})
   ${B}jetlink power${N} ...   a Jetson's power mode and clocks (${B}jetlink power --help${N})
   ${B}jetlink caffeinate${N}  keep it awake until Ctrl-C (or ${B}-t${N} SECONDS, or while COMMAND runs)
+  ${B}jetlink sleep${N} ...   when it will sleep; ${B}off${N} keeps it awake until the next boot, ${B}on${N} lets it sleep
   ${B}jetlink uninstall${N}   remove Jetlink from this computer
 
 Help and troubleshooting: https://github.com/zoompilot/jetlink
@@ -162,8 +168,10 @@ cmd_status() {
     fi
     echo "  power          $power"
   fi
-  if [ -e "$AWAKE_LOCK" ] && ! flock --exclusive --nonblock "$AWAKE_LOCK" true 2>/dev/null; then
+  if held_awake; then
     echo "  sleep          held awake by jetlink caffeinate"
+  elif [ "$state" = active ] && [ -n "$(sleep_sentence)" ]; then
+    echo "  sleep          $(sleep_sentence)"
   fi
   if [ "$state" = active ]; then page_lines; fi
   echo "  starts at boot $(systemctl is-enabled "$UNIT" 2>/dev/null || echo no)"
@@ -192,6 +200,101 @@ cmd_models() {
     -*) exec "$SERVER" models "$@" ;;
     *) exec "$SERVER" models "$1" --cache "$JETLINK_CACHE_DIR" "${trt[@]}" "${@:2}" ;;
   esac
+}
+
+held_awake() {
+  [ -e "$AWAKE_LOCK" ] && ! flock --exclusive --nonblock "$AWAKE_LOCK" true 2>/dev/null
+}
+
+sleep_get() {
+  sed -n "s/^$1=//p" "$SLEEP_STATE" 2>/dev/null | head -n 1
+}
+
+# "in 09:42" (mm:ss), from the sleeper's due time on this computer's clock
+sleep_in() {
+  local at left
+  at="$(sleep_get JETLINK_SLEEP_AT)"
+  [[ $at =~ ^[0-9]+$ ]] || return 1
+  left=$((at - $(date +%s)))
+  if [ "$left" -le 0 ]; then echo "any moment now"
+  elif [ "$left" -ge 3600 ]; then printf 'in %d:%02d:%02d\n' $((left / 3600)) $((left % 3600 / 60)) $((left % 60))
+  else printf 'in %02d:%02d\n' $((left / 60)) $((left % 60)); fi
+}
+
+# What the sleeper will do, in a few words; nothing for a server that does
+# not sleep.
+sleep_sentence() {
+  [ -r "$SLEEP_STATE" ] || return 0
+  if [ -e "$SLEEP_OFF" ]; then
+    echo "off until the next boot (jetlink sleep on turns it back on)"
+    return 0
+  fi
+  case "$(sleep_get JETLINK_SLEEP)" in
+    counting)
+      if [ "$(sleep_get JETLINK_SLEEP_SEEN)" = 1 ]; then
+        echo "sleeps $(sleep_in), since the comma has gone"
+      else
+        echo "sleeps $(sleep_in): no comma has connected since it started"
+      fi ;;
+    comma) echo "awake while the comma is here; sleeps $(sleep_get JETLINK_SLEEP_AFTER) s after it goes" ;;
+    held) echo "held awake by jetlink caffeinate" ;;
+    waiting) echo "awake until a comma has connected" ;;
+    never) echo "cannot sleep (see: jetlink logs)" ;;
+  esac
+}
+
+# jetlink sleep [off|on]: off holds the Jetson awake until it restarts, as the
+# web page's "Disable sleep until next boot" does; the server looks for the
+# file in /run, so a boot clears it.
+cmd_sleep() {
+  case "${1:-}" in
+    off|on) as_root sleep "$@" ;;
+    ''|status) ;;
+    *) echo "Usage: jetlink sleep [off|on]"; exit 2 ;;
+  esac
+  load
+  if [ "${JETLINK_SLEEP_AFTER:-0}" = 0 ]; then
+    if [ "${JETLINK_JETSON:-0}" = 1 ]; then
+      echo "This Jetson does not sleep: Jetlink is set up for switched power, or it cannot deep-sleep."
+    else
+      echo "This computer does not sleep with Jetlink."
+    fi
+    [ -z "${1:-}" ] || [ "$1" = status ] || exit 1
+    return 0
+  fi
+  case "${1:-}" in
+    off)
+      printf 'jetlink sleep off\n' >"$SLEEP_OFF"
+      echo "Sleep is off until the next boot. ${B}jetlink sleep on${N} turns it back on." ;;
+    on)
+      rm -f "$SLEEP_OFF"
+      echo "Sleep is on again." ;;
+  esac
+  if ! systemctl is-active --quiet "$UNIT"; then
+    echo "Jetlink is not running, so nothing will put it to sleep."
+  elif [ -n "$(sleep_sentence)" ]; then
+    echo "Sleep: $(sleep_sentence)."
+  fi
+}
+
+# The login message (/etc/update-motd.d/60-jetlink runs this as root): a
+# Jetson about to sleep says so, and how to keep it awake. Quiet otherwise,
+# and never an error at a login.
+cmd_motd() {
+  [ -r "$SLEEP_STATE" ] && systemctl is-active --quiet "$UNIT" 2>/dev/null || return 0
+  if [ -e "$SLEEP_OFF" ]; then
+    printf '\nJetlink: sleep is off until the next boot. To let it sleep again: jetlink sleep on\n\n'
+    return 0
+  fi
+  [ "$(sleep_get JETLINK_SLEEP)" = counting ] && ! held_awake || return 0
+  local when why
+  when="$(sleep_in)" || return 0
+  if [ "$(sleep_get JETLINK_SLEEP_SEEN)" = 1 ]; then
+    why="The comma has gone; it wakes when the comma comes back."
+  else
+    why="No comma has connected since it started, and only the comma or the power button wakes it."
+  fi
+  printf '\nJetlink: this Jetson goes to sleep %s.\n%s\nTo keep it awake until the next boot: jetlink sleep off\n\n' "$when" "$why"
 }
 
 # Like macOS's caffeinate: hold the server's awake lock until Ctrl-C, for -t
@@ -449,6 +552,8 @@ main() {
     models|model) as_root models "$@"; cmd_models "$@" ;;
     power) cmd_power "$@" ;;
     caffeinate) cmd_caffeinate "$@" ;;
+    sleep) cmd_sleep "$@" ;;
+    motd) cmd_motd || true ;;
     update|upgrade)
       # the newest release's tag alone, as an update would find it: the web
       # page's "Check for updates"
