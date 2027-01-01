@@ -1001,11 +1001,16 @@ enum Patches {
   /// (`Stage.store`, `Session`), and the engine loops the state in whatever
   /// type it is declared.
   ///
+  /// `shared` names the edges the vision trunk is at the other end of
+  /// (`Split.shared`). The two parts run over one buffer there, so those keep
+  /// the type the trunk has for them, with a Cast just inside the policy:
+  /// retyped here alone, the policy read the trunk's fp32 bytes as fp16.
+  ///
   /// Left alone: a part with an fp32 weight, or a node that makes fp32 some
   /// other way than a Cast, since retyping its edges would not make it fp16.
   ///
   /// Not in the Python: this pass is Swift's alone.
-  static func floatEdgesAsFP16(_ g: inout Graph) -> Int {
+  static func floatEdgesAsFP16(_ g: inout Graph, shared: Set<String> = []) -> Int {
     let edges = (g.inputs + g.outputs).filter { $0.elemType == DataType.float }.map(\.key)
     guard !edges.isEmpty, !g.initializers.contains(where: { $0.elementType == DataType.float }) else { return 0 }
     let makers: Set<String> = ["Constant", "ConstantOfShape", "RandomNormal", "RandomUniform", "RandomNormalLike", "RandomUniformLike", "EyeLike"]
@@ -1017,12 +1022,33 @@ enum Patches {
         inputs: n.inputs, outputs: n.outputs, name: n.name, opType: "Cast", domain: n.domain,
         attributes: n.attributes.map { $0.name == "to" ? .int("to", Int64(DataType.float16)) : $0 })
     }
-    let floats = Set((g.inputs + g.valueInfo + g.outputs).filter { $0.elemType == DataType.float }.map(\.key))
+    let kept = shared.intersection(edges)
+    let floats = Set((g.inputs + g.valueInfo + g.outputs).filter { $0.elemType == DataType.float }.map(\.key)).subtracting(kept)
     retype(&g.inputs, floats)
     retype(&g.valueInfo, floats)
     retype(&g.outputs, floats)
+    castInside(&g, kept)
     dropCastsToSameType(&g)
-    return edges.count
+    return edges.count - kept.count
+  }
+
+  /// Puts a Cast between each fp32 edge in `names` and the rest of the graph,
+  /// which then reads or makes the tensor in fp16 as `<name>__fp16`.
+  private static func castInside(_ g: inout Graph, _ names: Set<String>) {
+    func cast(_ from: String, _ to: String, _ type: Int32) -> Node {
+      Node(inputs: [from], outputs: [to], name: "\(to)__cast", opType: "Cast", attributes: [.int("to", Int64(type))])
+    }
+    for vi in g.inputs where names.contains(vi.key) {
+      let inside = "\(vi.key)__fp16"
+      rename(&g, inputs: vi.key, to: inside)
+      g.nodes.insert(cast(vi.key, inside, DataType.float16), at: 0)
+    }
+    for vi in g.outputs where names.contains(vi.key) {
+      let inside = "\(vi.key)__fp16"
+      rename(&g, outputs: vi.key, to: inside)
+      rename(&g, inputs: vi.key, to: inside)
+      g.nodes.append(cast(inside, vi.key, DataType.float))
+    }
   }
 
   /// Drops each Cast to fp16 of a tensor the file says is fp16 already, which

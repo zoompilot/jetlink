@@ -30,7 +30,8 @@ import Foundation
 ///    a model of 1 GB of weights or more, and one it does not take runs on
 ///    the CPU. A policy cut off for the Neural Engine then has its fp32
 ///    inputs and outputs retyped to fp16, the queues it shifts among them,
-///    so that all of it runs there. Swift's alone, not Python's;
+///    so that all of it runs there; one it shares with the trunk keeps the
+///    trunk's type. Swift's alone, not Python's;
 /// 8. give each file a COREML_CACHE_KEY in its metadata_props.
 ///
 /// `.plain` is TensorRT's preparation (`onnx_patch.patch_file`, what
@@ -214,8 +215,8 @@ public enum CoreMLPreparation {
     case .split:
       let (vision, wholePolicy) = try Split.visionPolicy(model)
       var policy = wholePolicy
-      if policyOnNeuralEngine, var policyGraph = policy.graph {
-        halved = Patches.floatEdgesAsFP16(&policyGraph)
+      if policyOnNeuralEngine, let trunk = vision.graph, var policyGraph = policy.graph {
+        halved = Patches.floatEdgesAsFP16(&policyGraph, shared: Split.shared(vision: trunk, policy: policyGraph))
         policy.graph = policyGraph
       }
       let pieces = try visionWeightLimit.map { try Split.chunks(vision, limit: $0) } ?? [vision]

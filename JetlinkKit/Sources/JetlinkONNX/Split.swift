@@ -42,6 +42,17 @@ enum Split {
     return (vision, policy)
   }
 
+  /// The policy's inputs and outputs the vision trunk is at the other end of:
+  /// a tensor the trunk hands over, and one half of a state pair (`state_x`
+  /// fed from `next_state_x`) whose other half is the trunk's.
+  static func shared(vision: Graph, policy: Graph) -> Set<String> {
+    let made = Set(vision.outputs.map(\.key))
+    let read = Set(vision.inputs.map(\.key))
+    let inputs = policy.inputs.map(\.key).filter { made.contains($0) || made.contains("next_\($0)") }
+    let outputs = policy.outputs.map(\.key).filter { $0.hasPrefix("next_") && read.contains(String($0.dropFirst(5))) }
+    return Set(inputs + outputs)
+  }
+
   /// The vision trunk cut into pieces of at most `limit` weight bytes each,
   /// run in order, each cut where exactly one tensor crosses: as few pieces
   /// as fit, each cut the one nearest an even share of the weight. Apple cuts

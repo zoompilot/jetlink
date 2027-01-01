@@ -161,7 +161,9 @@ the Neural Engine:
 - for `ane-both`, retypes the policy's fp32 inputs and outputs to fp16, the
   state queues among them, so the queue shifts run on the Neural Engine too.
   The values are the same: each was fp16 before it was cast to fp32 on the way
-  out and is cast to fp16 again on the way in;
+  out and is cast to fp16 again on the way in. A tensor the policy shares with
+  the vision half (handed over, or a state one half writes and the other reads)
+  keeps the type the vision half has for it;
 - writes a Gather by a few runs of consecutive indices (the desire history's 9
   windows of 25 rows) as a Slice each and a Concat.
 

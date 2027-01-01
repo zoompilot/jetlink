@@ -107,6 +107,8 @@ public final class OrtEngine: EngineCore, @unchecked Sendable {
     self.chain = chain
     self.providers = chain.map(\.label)
 
+    try OrtEngine.checkTypes(chain.map { ($0.inputs, $0.outputs) })
+
     // What the host stages: every session's inputs no earlier session
     // produces. What it can read: every session's outputs no later one reads.
     var produced = Set<String>()
@@ -145,6 +147,20 @@ public final class OrtEngine: EngineCore, @unchecked Sendable {
 
   deinit {
     close()
+  }
+
+  /// The sessions run over one buffer per tensor, and a looped next_state_
+  /// output writes its state_ input's, so both ends must agree on it: nothing
+  /// below converts, and a wider writer runs past the buffer's end. An
+  /// artifact that disagrees was prepared wrong, and is rebuilt.
+  static func checkTypes(_ sessions: [(inputs: [TensorSpec], outputs: [TensorSpec])]) throws {
+    let written = Dictionary(sessions.flatMap(\.outputs).map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+    for read in sessions.flatMap(\.inputs) {
+      for name in [read.name, ModelConstants.stateOutputPrefix + read.name] {
+        guard let made = written[name], made.type != read.type || made.count != read.count else { continue }
+        throw ArtifactInvalid("\(name) is written as \(made.type.name) \(made.shape) and read as \(read.type.name) \(read.shape)")
+      }
+    }
   }
 
   /// The state_ inputs double-buffered, the bindings made again to swap them.

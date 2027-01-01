@@ -155,7 +155,13 @@ let package = Package(
     .target(name: "JetlinkTestSupport", dependencies: ["JetlinkRegistry", "JetlinkServer", win32], path: "Tests/JetlinkTestSupport"),
     .testTarget(name: "JetlinkKitTests", dependencies: ["JetlinkKit", "JetlinkUI", "JetlinkTestSupport"], resources: [.copy("Fixtures")]),
     // The fixtures are read in place through #filePath, so they are not resources.
-    .testTarget(name: "JetlinkONNXTests", dependencies: ["JetlinkONNX", "JetlinkTestSupport", crypto], exclude: ["Fixtures"]),
+    .testTarget(
+      name: "JetlinkONNXTests",
+      dependencies: [
+        "JetlinkONNX", "JetlinkTestSupport", crypto,
+        // SharedStateTests runs what it prepares
+        .target(name: "JetlinkORT", condition: .when(platforms: apple)), .target(name: "JetlinkServer", condition: .when(platforms: apple)),
+      ], exclude: ["Fixtures"]),
     .testTarget(name: "JetlinkRegistryTests", dependencies: ["JetlinkRegistry", "JetlinkTestSupport", crypto]),
     // The server's tests run it on onnxruntime's CPU provider, and on LiteRT
     // where $JETLINK_LITERT_DIR has its libraries.

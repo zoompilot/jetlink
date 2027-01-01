@@ -223,6 +223,20 @@ struct OrtBackendTests {
     #expect(eventually { warm.looks > rested })
   }
 
+  @Test("Sessions that disagree on a shared tensor's type are an artifact to rebuild")
+  func sharedTypes() throws {
+    func spec(_ name: String, _ type: ElementType) -> TensorSpec { TensorSpec(name: name, type: type, shape: [1, 8]) }
+    func check(feat: ElementType, state: ElementType) throws {
+      try OrtEngine.checkTypes([
+        (inputs: [spec("new_img", .float16)], outputs: [spec("feat", .float), spec("next_state_feat", .float)]),
+        (inputs: [spec("feat", feat), spec("state_feat", state)], outputs: [spec("outputs", .float16)]),
+      ])
+    }
+    try check(feat: .float, state: .float)
+    #expect(throws: ArtifactInvalid.self) { try check(feat: .float16, state: .float) }
+    #expect(throws: ArtifactInvalid.self) { try check(feat: .float, state: .float16) }
+  }
+
   #if canImport(CoreML)
     @Test("CoreML sessions run natively on CPUOnly when validated and fall back when disabled")
     func nativeCoreMLSessionAndManifestDecision() throws {

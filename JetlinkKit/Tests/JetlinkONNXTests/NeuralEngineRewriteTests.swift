@@ -356,6 +356,17 @@ import Testing
     #expect(g.outputs.map(\.key) == ["outputs", "next_state_q"])
   }
 
+  /// An edge the trunk is at the other end of keeps its type, a Cast inside it.
+  @Test func aSharedEdgeKeepsItsType() throws {
+    var g = Self.policy().graph
+    #expect(Patches.floatEdgesAsFP16(&g, shared: ["state_q", "next_state_q", "features"]) == 1)
+    #expect(g.inputs.map(\.elemType) == [Self.f16, Self.f32])
+    #expect(g.outputs.map(\.elemType) == [Self.f16, Self.f32])
+    #expect(g.nodes.map(\.op) == ["Cast", "Slice", "ReduceMean", "Add", "Unsqueeze", "Concat", "Cast"])
+    #expect(g.nodes[1].inputs[0] == "state_q__fp16" && g.nodes[0].outputs == ["state_q__fp16"])
+    #expect(g.nodes[5].outputs == ["next_state_q__fp16"] && g.nodes[6].outputs == ["next_state_q"])
+  }
+
   /// An fp32 weight, or nothing in fp32 at the edges, leaves the part as it is.
   @Test func aPartThatComputesInFP32IsLeftAlone() throws {
     var b = Self.policy()
