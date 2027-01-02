@@ -103,9 +103,10 @@ BEHIND = 'jetlink fell behind'
 # a NaN or an inf in an output: a host that answers, wrongly. A lag and not a
 # drop, the link is kept, and the next swap starts the host from a reset
 BAD_OUTPUT = 'jetlink output not finite'
-# what modeld_v2 builds the frame's inputs from: the small bundle's desire
-# name and optional slots, read off the small model whichever drives
-SMALL_READS = ('desire_key', 'numpy_inputs')
+# what modeld builds the frame from: the small bundle's camera names, and
+# modeld_v2's desire name and optional slots, read off the small model
+# whichever drives. run() may hand the frame back to it
+SMALL_READS = ('vision_input_names', 'desire_key', 'numpy_inputs')
 # why a built model was let go before it drove
 NOT_UP = 'could not bring up the large model'
 # and as the leave says it to the server (protocol.Msg.LEAVE)
@@ -223,14 +224,14 @@ class JoiningModelState:
 
   # -- what modeld reads ------------------------------------------------------
   # A read not defined here follows the model that is driving (__getattr__):
-  # vision_input_names, and modeld_v2's constants, smoothing and action
-  # function, which sunnypilot keeps on the ModelState so a custom small bundle
-  # can carry its own. Swaps and demotes happen inside run(), so what is read
-  # after it belongs to the model whose output it is. What the loop writes
-  # lands on both, but for what only this reads. The frame's inputs are built
-  # for the small bundle (SMALL_READS, off the small model whichever drives);
-  # the large model reads the desire under any name and the loop always
-  # supplies what it needs, so a swap can land on any frame
+  # modeld_v2's constants, smoothing and action function, which sunnypilot
+  # keeps on the ModelState so a custom small bundle can carry its own. Swaps
+  # and demotes happen inside run(), so what is read after it belongs to the
+  # model whose output it is. What the loop writes lands on both, but for what
+  # only this reads. The frame is built for the small bundle (SMALL_READS, off
+  # the small model whichever drives); the large model gets the cameras under
+  # its own names (_large_names), reads the desire under any and the loop
+  # always supplies what it needs, so a swap can land on any frame
 
   @property
   def big_model_available(self) -> bool:
@@ -357,7 +358,7 @@ class JoiningModelState:
     big = self._big
     started = time.monotonic()
     try:
-      result = big.run(bufs, transforms, inputs, after_enqueue)
+      result = big.run(*self._large_names(bufs, transforms), inputs, after_enqueue)
     except Exception as e:
       failed = time.monotonic()
       self._log.exception("jetlink: large model failed mid-drive, back to the small model")
@@ -391,6 +392,21 @@ class JoiningModelState:
       self._handed_over()
       self._log.warning("jetlink: large model %s, the small model drives from the next", big.behind)
     return result
+
+  def _large_names(self, bufs, transforms):
+    """The frame's buffers and transforms under the large model's names, img
+    and big_img: sunnypilot's legacy bundles call theirs input_imgs and
+    big_input_imgs. The wide camera is the name with 'big' in it, the test
+    modeld filled both dicts by; the order of the names is the graph's. By the
+    small model's names and not the dicts' keys: modeld_v2's transforms hold
+    one that is no camera's."""
+    names = getattr(self._small, 'vision_input_names', ('img', 'big_img'))
+    road, wide = [n for n in names if 'big' not in n], [n for n in names if 'big' in n]
+    if len(road) != 1 or len(wide) != 1:
+      raise ValueError(f"the small model's camera inputs {list(names)} are not one road and one wide camera")
+    if (road, wide) == (['img'], ['big_img']):
+      return bufs, transforms
+    return tuple({'img': d[road[0]], 'big_img': d[wide[0]]} for d in (bufs, transforms))
 
   def _maybe_swap(self) -> None:
     """Build the large model state from a join that has landed and swap it in,
